@@ -1,6 +1,7 @@
 //! DVD-Video elementary stream parsers, compliance validators, and SPU packet encoder.
 
 pub mod audio;
+pub mod cc;
 pub mod menu_modes;
 pub mod mpeg2;
 pub mod mpeg2_decode;

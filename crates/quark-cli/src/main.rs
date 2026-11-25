@@ -93,6 +93,8 @@ fn main() -> ExitCode {
         "export-ddp" => cmd_export_ddp(&args[1..]),
         "encode-video" => cmd_encode_video(&args[1..]),
         "decode-video" => cmd_decode_video(&args[1..]),
+        "inject-cc" => cmd_inject_cc(&args[1..]),
+        "extract-cc" => cmd_extract_cc(&args[1..]),
         "gen-fixture" => {
             let Some(target) = args.get(1) else {
                 eprintln!("error: missing output directory for `gen-fixture`");
@@ -159,6 +161,8 @@ fn print_usage() {
          \tquark build-iso <VIDEO_TS_DIR> -o <DISC.ISO> [--volume <NAME>]\n\
          \tquark chapters <VIDEO.m2v> [--celltimes <CellTimes.txt>]\n\
          \tquark encode-spu <INPUT.sst|.son|.png|.bmp> -o <OUT.sup> [--standard ntsc|pal] [--x N] [--y N] [--forced]\n\
+         \tquark inject-cc <IN.m2v> --scc <CAPTIONS.scc> -o <OUT.m2v>\n\
+         \tquark extract-cc <IN.m2v> -o <OUT.scc>\n\
          \tquark inject-bov <IN.VOB> -o <OUT.VOB> --start <PTM> --end <PTM> [--select-end <PTM>] [--rect x1,y1,x2,y2] [--cmd <QVM>]\n\
          \tquark mux-angles -o <OUT.VOB> <ANGLE1.m2v> <ANGLE2.m2v> [...]\n\
          \tquark export-ddp <DISC.ISO> -o <DDP_DIR> --layer0 <SECTORS> [--otp|--ptp] [--volume <ID>] [--mds <OUT.mds>]\n\
@@ -368,6 +372,12 @@ fn cmd_probe(path: &Path) -> ExitCode {
             vid.total_duration_ticks / 90_000,
             (vid.total_duration_ticks % 90_000) / 900
         );
+        if vid.line21_cc_field1 || vid.line21_cc_field2 {
+            println!(
+                "  Line-21 CC : Field1={} Field2={}",
+                vid.line21_cc_field1, vid.line21_cc_field2
+            );
+        }
         for issue in &vid.issues {
             println!("  {issue}");
         }
@@ -2265,6 +2275,119 @@ fn cmd_decode_video(args: &[String]) -> ExitCode {
         frames[0].height,
         out_path.display(),
         y4m.len()
+    );
+    ExitCode::SUCCESS
+}
+
+fn cmd_inject_cc(args: &[String]) -> ExitCode {
+    let Some(in_m2v) = args.first() else {
+        eprintln!("error: `inject-cc` requires <IN.m2v> --scc <CAPTIONS.scc> -o <OUT.m2v>");
+        return ExitCode::FAILURE;
+    };
+    let mut scc_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--scc" => {
+                scc_path = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            "-o" | "--out" | "--output" => {
+                out_path = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}`");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let (Some(scc_path), Some(out_path)) = (scc_path, out_path) else {
+        eprintln!("error: `inject-cc` requires --scc <CAPTIONS.scc> and -o <OUT.m2v>");
+        return ExitCode::FAILURE;
+    };
+    let m2v = match fs::read(in_m2v) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: read {in_m2v}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scc_text = match fs::read_to_string(&scc_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: read {}: {e}", scc_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let track = match quark_es::cc::parse_scc(&scc_text) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("error: parse .scc: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let injected = match quark_es::cc::inject_cc_into_mpeg2(&m2v, &track) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: inject Line-21 CC: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = fs::write(&out_path, &injected) {
+        eprintln!("error: write {}: {e}", out_path.display());
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "Injected {} Line-21 EIA-608 caption frame pair(s) -> {} ({} bytes)",
+        track.field1.len(),
+        out_path.display(),
+        injected.len()
+    );
+    ExitCode::SUCCESS
+}
+
+fn cmd_extract_cc(args: &[String]) -> ExitCode {
+    let Some(in_m2v) = args.first() else {
+        eprintln!("error: `extract-cc` requires <IN.m2v> -o <OUT.scc>");
+        return ExitCode::FAILURE;
+    };
+    let mut out_path: Option<PathBuf> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" | "--output" => {
+                out_path = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unknown option `{other}`");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(out_path) = out_path else {
+        eprintln!("error: `extract-cc` requires -o <OUT.scc>");
+        return ExitCode::FAILURE;
+    };
+    let m2v = match fs::read(in_m2v) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: read {in_m2v}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (f1, f2) = quark_es::cc::detect_mpeg2_line21_cc(&m2v);
+    let scc = quark_es::cc::extract_scc_from_mpeg2(&m2v);
+    if let Err(e) = fs::write(&out_path, &scc) {
+        eprintln!("error: write {}: {e}", out_path.display());
+        return ExitCode::FAILURE;
+    }
+    println!(
+        "Extracted Line-21 CC (Field1={f1}, Field2={f2}) -> {} ({} bytes)",
+        out_path.display(),
+        scc.len()
     );
     ExitCode::SUCCESS
 }

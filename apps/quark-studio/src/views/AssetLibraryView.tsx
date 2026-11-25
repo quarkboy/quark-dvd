@@ -286,6 +286,11 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) 
                           {a.probe.compliant ? "Compliant" : "Check Spec"}
                         </span>
                       )}
+                      {(a.probe?.line21CcField1 || a.probe?.line21CcField2) && (
+                        <span className="badge ok" title="DVD-Video Line-21 EIA-608 Closed Captions detected">
+                          Line-21 CC
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 11, color: "var(--muted)" }}>{a.path}</div>
                     <div style={{ fontSize: 12 }}>{formatProbe(a.probe)}</div>

@@ -209,7 +209,7 @@ pub fn probe_asset_json(path: &Path) -> Result<String, String> {
 
     if let Ok(vid) = analyze_mpeg2_video(&bytes) {
         return Ok(format!(
-            "{{\"kind\":\"video\",\"codec\":\"{}\",\"standard\":\"{:?}\",\"width\":{},\"height\":{},\"bitrateKbps\":{},\"gops\":{},\"frames\":{},\"compliant\":{}}}",
+            "{{\"kind\":\"video\",\"codec\":\"{}\",\"standard\":\"{:?}\",\"width\":{},\"height\":{},\"bitrateKbps\":{},\"gops\":{},\"frames\":{},\"line21CcField1\":{},\"line21CcField2\":{},\"compliant\":{}}}",
             if vid.is_mpeg2 { "MPEG-2" } else { "MPEG-1" },
             vid.standard,
             vid.width,
@@ -217,6 +217,8 @@ pub fn probe_asset_json(path: &Path) -> Result<String, String> {
             vid.bitrate_bps / 1000,
             vid.gops.len(),
             vid.total_frames,
+            vid.line21_cc_field1,
+            vid.line21_cc_field2,
             vid.is_dvd_compliant()
         ));
     }
@@ -2042,6 +2044,7 @@ pub struct StudioEncodeRequest {
     pub bt709_to_bt601: bool,
     pub ffmpeg_path: Option<String>,
     pub vspipe_path: Option<String>,
+    pub scc_path: Option<String>,
     pub filters: quark_mpeg2::filters::FilterConfig,
 }
 
@@ -2229,6 +2232,29 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
         encoder.encode_stream(&mut reader, &mut writer)
     }
     .map_err(|e| format!("MPEG-2 encode failed: {e}"))?;
+    std::io::Write::flush(&mut writer).map_err(|e| format!("flush output: {e}"))?;
+    drop(writer);
+
+    let mut line21_cc_pairs = 0usize;
+    let mut final_bytes = stats.total_bytes;
+    if let Some(scc_str) = req
+        .scc_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let scc_text =
+            fs::read_to_string(scc_str).map_err(|e| format!("read .scc `{scc_str}`: {e}"))?;
+        let track = quark_es::cc::parse_scc(&scc_text)
+            .map_err(|e| format!("parse .scc `{scc_str}`: {e}"))?;
+        let raw_m2v = fs::read(output_path).map_err(|e| format!("read encoded .m2v: {e}"))?;
+        let injected = quark_es::cc::inject_cc_into_mpeg2(&raw_m2v, &track)
+            .map_err(|e| format!("inject Line-21 CC: {e}"))?;
+        fs::write(output_path, &injected).map_err(|e| format!("write CC .m2v: {e}"))?;
+        line21_cc_pairs = track.field1.len();
+        final_bytes = injected.len();
+    }
+
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let fps = if elapsed_ms > 0.0 {
         f64::from(u32::try_from(stats.frames_encoded).unwrap_or(u32::MAX)) / (elapsed_ms / 1000.0)
@@ -2239,14 +2265,14 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"ok\":true,\"outputPath\":\"{}\",\"framesEncoded\":{},\"iFrames\":{},\"pFrames\":{},\"bFrames\":{},\"sceneCuts\":{},\"totalBytes\":{},\"avgBitrateMbps\":{:.3},\"peak1sBitrateMbps\":{:.3},\"minVbvBits\":{},\"maxVbvBits\":{},\"vbvUnderflows\":{},\"vbvReencodes\":{},\"avgQScale\":{:.3},\"avgPsnrY\":{:.3},\"elapsedMs\":{:.1},\"fps\":{:.2}",
+        "{{\"ok\":true,\"outputPath\":\"{}\",\"framesEncoded\":{},\"iFrames\":{},\"pFrames\":{},\"bFrames\":{},\"sceneCuts\":{},\"totalBytes\":{},\"avgBitrateMbps\":{:.3},\"peak1sBitrateMbps\":{:.3},\"minVbvBits\":{},\"maxVbvBits\":{},\"vbvUnderflows\":{},\"vbvReencodes\":{},\"avgQScale\":{:.3},\"avgPsnrY\":{:.3},\"elapsedMs\":{:.1},\"fps\":{:.2},\"line21CcPairs\":{}",
         json_escape(&req.output_path),
         stats.frames_encoded,
         stats.i_frames,
         stats.p_frames,
         stats.b_frames,
         stats.scene_cuts,
-        stats.total_bytes,
+        final_bytes,
         f64::from(stats.avg_bitrate_bps) / 1_000_000.0,
         f64::from(stats.peak_1s_bitrate_bps) / 1_000_000.0,
         stats.min_vbv_bits,
@@ -2256,7 +2282,8 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
         stats.avg_q_scale,
         stats.avg_psnr_y,
         elapsed_ms,
-        fps
+        fps,
+        line21_cc_pairs
     );
     if let Some(p) = &stats.profile {
         let _ = write!(
@@ -2277,6 +2304,50 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
     }
     out.push('}');
     Ok(out)
+}
+
+/// Losslessly injects a `.scc` EIA-608 Closed Caption file into an existing `.m2v` file.
+pub fn inject_line21_cc_json(
+    m2v_path: &Path,
+    scc_path: &Path,
+    out_path: &Path,
+) -> Result<String, String> {
+    let m2v = fs::read(m2v_path).map_err(|e| format!("read {}: {e}", m2v_path.display()))?;
+    let scc =
+        fs::read_to_string(scc_path).map_err(|e| format!("read {}: {e}", scc_path.display()))?;
+    let track = quark_es::cc::parse_scc(&scc).map_err(|e| format!("parse .scc: {e}"))?;
+    let injected = quark_es::cc::inject_cc_into_mpeg2(&m2v, &track)
+        .map_err(|e| format!("inject Line-21 CC: {e}"))?;
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
+    }
+    fs::write(out_path, &injected).map_err(|e| format!("write {}: {e}", out_path.display()))?;
+    Ok(format!(
+        "{{\"ok\":true,\"outputPath\":\"{}\",\"captionPairs\":{},\"totalBytes\":{}}}",
+        json_escape(&out_path.to_string_lossy()),
+        track.field1.len(),
+        injected.len()
+    ))
+}
+
+/// Extracts DVD-Video Line-21 Closed Captions from an `.m2v` file into a `.scc` file.
+pub fn extract_line21_cc_json(m2v_path: &Path, out_scc_path: &Path) -> Result<String, String> {
+    let m2v = fs::read(m2v_path).map_err(|e| format!("read {}: {e}", m2v_path.display()))?;
+    let (f1, f2) = quark_es::cc::detect_mpeg2_line21_cc(&m2v);
+    let scc = quark_es::cc::extract_scc_from_mpeg2(&m2v);
+    if let Some(parent) = out_scc_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
+    }
+    fs::write(out_scc_path, &scc).map_err(|e| format!("write {}: {e}", out_scc_path.display()))?;
+    Ok(format!(
+        "{{\"ok\":true,\"outputPath\":\"{}\",\"field1\":{f1},\"field2\":{f2},\"totalBytes\":{}}}",
+        json_escape(&out_scc_path.to_string_lossy()),
+        scc.len()
+    ))
 }
 
 fn json_escape(s: &str) -> String {

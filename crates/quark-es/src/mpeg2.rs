@@ -65,6 +65,8 @@ pub struct Mpeg2VideoInfo {
     pub gops: Vec<GopInfo>,
     pub total_frames: usize,
     pub total_duration_ticks: u64,
+    pub line21_cc_field1: bool,
+    pub line21_cc_field2: bool,
     pub issues: Vec<ComplianceIssue>,
 }
 
@@ -87,8 +89,8 @@ impl Mpeg2VideoInfo {
             aspect_ratio: self.aspect_ratio,
             permit_pan_scan: false,
             permit_letterbox: self.aspect_ratio == AspectRatio::Ratio16x9,
-            line21_cc_field1: false,
-            line21_cc_field2: false,
+            line21_cc_field1: self.line21_cc_field1,
+            line21_cc_field2: self.line21_cc_field2,
             cbr: false,
             picture_size,
             letterboxed: false,
@@ -297,6 +299,8 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
     let total_frames = gops.iter().map(|g| g.pictures.len()).sum();
     let total_duration_ticks = gops.iter().map(|g| u64::from(g.duration_ticks)).sum();
 
+    let (line21_cc_field1, line21_cc_field2) = crate::cc::detect_mpeg2_line21_cc(data);
+
     Ok(Mpeg2VideoInfo {
         is_mpeg2,
         width,
@@ -309,6 +313,8 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
         gops,
         total_frames,
         total_duration_ticks,
+        line21_cc_field1,
+        line21_cc_field2,
         issues,
     })
 }

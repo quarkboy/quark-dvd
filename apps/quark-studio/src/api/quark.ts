@@ -234,6 +234,8 @@ export interface AssetProbe {
   events?: number;
   bytes?: number;
   dvdResolutionMatch?: boolean;
+  line21CcField1?: boolean;
+  line21CcField2?: boolean;
   compliant: boolean;
 }
 
@@ -925,6 +927,7 @@ export interface Mpeg2EncodeRequest {
   bt709ToBt601: boolean;
   ffmpegPath?: string | null;
   vspipePath?: string | null;
+  sccPath?: string | null;
   filters: VideoFilterConfig;
 }
 
@@ -961,6 +964,7 @@ export interface Mpeg2EncodeReport {
   avgPsnrY: number;
   elapsedMs: number;
   fps: number;
+  line21CcPairs?: number;
   profile?: Mpeg2EncodeProfile;
 }
 
@@ -1097,6 +1101,7 @@ export async function encodeMpeg2Video(req: Mpeg2EncodeRequest): Promise<Mpeg2En
     bt709ToBt601: req.bt709ToBt601,
     ffmpegPath: req.ffmpegPath?.trim() || null,
     vspipePath: req.vspipePath?.trim() || null,
+    sccPath: req.sccPath?.trim() || null,
     stabEnabled: req.filters.stabEnabled,
     stabMaxShift: req.filters.stabMaxShift,
     despotEnabled: req.filters.despotEnabled,
@@ -1118,4 +1123,42 @@ export async function encodeMpeg2Video(req: Mpeg2EncodeRequest): Promise<Mpeg2En
     chromaShiftY: req.filters.chromaShiftY,
   });
   return JSON.parse(raw) as Mpeg2EncodeReport;
+}
+
+export interface InjectCcReport {
+  ok: boolean;
+  outputPath: string;
+  captionPairs: number;
+  totalBytes: number;
+}
+
+export interface ExtractCcReport {
+  ok: boolean;
+  outputPath: string;
+  field1: boolean;
+  field2: boolean;
+  totalBytes: number;
+}
+
+export async function injectLine21Cc(
+  m2vPath: string,
+  sccPath: string,
+  outputPath: string
+): Promise<InjectCcReport> {
+  if (!isTauri()) {
+    return { ok: true, outputPath, captionPairs: 42, totalBytes: 128_000 };
+  }
+  const raw = await invoke<string>("inject_line21_cc", { m2vPath, sccPath, outputPath });
+  return JSON.parse(raw) as InjectCcReport;
+}
+
+export async function extractLine21Cc(
+  m2vPath: string,
+  outputSccPath: string
+): Promise<ExtractCcReport> {
+  if (!isTauri()) {
+    return { ok: true, outputPath: outputSccPath, field1: true, field2: false, totalBytes: 512 };
+  }
+  const raw = await invoke<string>("extract_line21_cc", { m2vPath, outputSccPath });
+  return JSON.parse(raw) as ExtractCcReport;
 }

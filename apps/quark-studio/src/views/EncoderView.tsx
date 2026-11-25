@@ -11,7 +11,9 @@ import {
   VideoFilterConfig,
   detectEncoderTools,
   encodeMpeg2Video,
+  extractLine21Cc,
   getQuantMatrixPresets,
+  injectLine21Cc,
   probeAsset,
 } from "../api/quark";
 
@@ -230,6 +232,12 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [customVspipePath, setCustomVspipePath] = useState("");
   const [inputPath, setInputPath] = useState("./input.mp4");
   const [outputPath, setOutputPath] = useState("./output.m2v");
+  const [sccPath, setSccPath] = useState("");
+  const [ccM2vPath, setCcM2vPath] = useState("./output.m2v");
+  const [ccSccPath, setCcSccPath] = useState("./captions.scc");
+  const [ccOutPath, setCcOutPath] = useState("./output_cc.m2v");
+  const [ccBusy, setCcBusy] = useState(false);
+  const [ccStatus, setCcStatus] = useState("");
   const [scaleMode, setScaleMode] = useState<"stretch" | "letterbox" | "crop">("stretch");
   const [bt709ToBt601, setBt709ToBt601] = useState(true);
 
@@ -391,6 +399,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         bt709ToBt601,
         ffmpegPath: customFfmpegPath.trim() || null,
         vspipePath: customVspipePath.trim() || null,
+        sccPath: sccPath.trim() || null,
         filters,
       };
       const res = await encodeMpeg2Video(req);
@@ -669,6 +678,39 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           >
             {encoding ? "Encoding…" : "Encode MPEG-2"}
           </button>
+        </div>
+
+        {/* Optional Line-21 Closed Captions (.scc) during encode */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "end" }}>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
+              OPTIONAL LINE-21 CLOSED CAPTIONS (.scc — EIA-608 GOP User Data)
+            </label>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="mono"
+                style={{ flex: 1 }}
+                value={sccPath}
+                onChange={(e) => setSccPath(e.target.value)}
+                placeholder="(Optional) /path/to/captions.scc — auto-injected into encoded .m2v"
+              />
+              <button
+                className="secondary"
+                onClick={() =>
+                  onBrowse("Select Line-21 Closed Captions (.scc)", "file", sccPath || ".", (picked) => {
+                    setSccPath(picked);
+                  })
+                }
+              >
+                Browse…
+              </button>
+              {sccPath && (
+                <button className="secondary" onClick={() => setSccPath("")}>
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* FFmpeg Input Preprocessing Row (hidden for raw .y4m / .vpy) */}
@@ -1461,6 +1503,108 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 </div>
               ))}
             </div>
+          )}
+        </div>
+      </div>
+
+      {/* Standalone Lossless Line-21 Closed Captions (.scc) Inject / Extract */}
+      <div className="card" style={{ display: "grid", gap: 10 }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Line-21 Closed Captions Tool (Lossless .m2v ↔ .scc)</h3>
+          <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+            Inject or extract DVD-Video EIA-608 GOP user_data (0x000001B2) on any existing .m2v without re-encoding.
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+          <label style={{ display: "grid", gap: 4, fontSize: 11 }}>
+            <span style={{ color: "var(--muted)" }}>MPEG-2 Video (.m2v)</span>
+            <div style={{ display: "flex", gap: 4 }}>
+              <input
+                className="mono"
+                style={{ flex: 1, fontSize: 11 }}
+                value={ccM2vPath}
+                onChange={(e) => setCcM2vPath(e.target.value)}
+              />
+              <button
+                className="secondary"
+                style={{ padding: "3px 7px", fontSize: 11 }}
+                onClick={() => onBrowse("Select .m2v", "file", ccM2vPath, setCcM2vPath)}
+              >
+                …
+              </button>
+            </div>
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: 11 }}>
+            <span style={{ color: "var(--muted)" }}>Captions (.scc)</span>
+            <div style={{ display: "flex", gap: 4 }}>
+              <input
+                className="mono"
+                style={{ flex: 1, fontSize: 11 }}
+                value={ccSccPath}
+                onChange={(e) => setCcSccPath(e.target.value)}
+              />
+              <button
+                className="secondary"
+                style={{ padding: "3px 7px", fontSize: 11 }}
+                onClick={() => onBrowse("Select .scc", "file", ccSccPath, setCcSccPath)}
+              >
+                …
+              </button>
+            </div>
+          </label>
+          <label style={{ display: "grid", gap: 4, fontSize: 11 }}>
+            <span style={{ color: "var(--muted)" }}>Output .m2v (for Inject)</span>
+            <input
+              className="mono"
+              style={{ fontSize: 11 }}
+              value={ccOutPath}
+              onChange={(e) => setCcOutPath(e.target.value)}
+            />
+          </label>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            className="secondary"
+            disabled={ccBusy || !ccM2vPath.trim() || !ccSccPath.trim() || !ccOutPath.trim()}
+            onClick={async () => {
+              setCcBusy(true);
+              setCcStatus("");
+              try {
+                const res = await injectLine21Cc(ccM2vPath.trim(), ccSccPath.trim(), ccOutPath.trim());
+                setCcStatus(`Injected ${res.captionPairs} caption frame pairs → ${res.outputPath}`);
+                onStatus?.(`Injected Line-21 CC into ${res.outputPath}`);
+              } catch (e) {
+                setCcStatus(`Inject failed: ${String(e)}`);
+              } finally {
+                setCcBusy(false);
+              }
+            }}
+          >
+            Inject .scc → .m2v
+          </button>
+          <button
+            className="secondary"
+            disabled={ccBusy || !ccM2vPath.trim() || !ccSccPath.trim()}
+            onClick={async () => {
+              setCcBusy(true);
+              setCcStatus("");
+              try {
+                const res = await extractLine21Cc(ccM2vPath.trim(), ccSccPath.trim());
+                setCcStatus(`Extracted Line-21 CC (F1=${res.field1}, F2=${res.field2}) → ${res.outputPath}`);
+                onStatus?.(`Extracted Line-21 CC to ${res.outputPath}`);
+              } catch (e) {
+                setCcStatus(`Extract failed: ${String(e)}`);
+              } finally {
+                setCcBusy(false);
+              }
+            }}
+          >
+            Extract .m2v → .scc
+          </button>
+          {ccStatus && (
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
+              {ccStatus}
+            </span>
           )}
         </div>
       </div>

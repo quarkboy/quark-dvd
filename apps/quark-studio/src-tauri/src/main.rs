@@ -9,10 +9,11 @@ use quark_studio_bridge::{
     AuthoringBuildSpec, AuthoringButton, StudioEncodeRequest, StudioFilterConfig, StudioVmSession,
     build_authoring_disc_json, build_project_json, compile_script_json,
     decode_disc_menu_preview_data_url, decode_mpeg2_preview_data_url, decode_subtitle_preview_json,
-    detect_encoder_tools_json, encode_mpeg2_video_json, extract_menus_json, extract_nav_graph_json,
-    get_quant_matrix_presets_json, inspect_disc_json, list_dir_entries_json, load_text_file,
-    plan_layer_break_json, probe_asset_json, read_file_data_url, save_text_file,
-    scan_asset_folder_json, snap_chapters_json, verify_disc_json,
+    detect_encoder_tools_json, encode_mpeg2_video_json, extract_line21_cc_json, extract_menus_json,
+    extract_nav_graph_json, get_quant_matrix_presets_json, inject_line21_cc_json,
+    inspect_disc_json, list_dir_entries_json, load_text_file, plan_layer_break_json,
+    probe_asset_json, read_file_data_url, save_text_file, scan_asset_folder_json,
+    snap_chapters_json, verify_disc_json,
 };
 use tauri::State;
 
@@ -243,6 +244,7 @@ async fn encode_mpeg2_video(
     bt709_to_bt601: bool,
     ffmpeg_path: Option<String>,
     vspipe_path: Option<String>,
+    scc_path: Option<String>,
     stab_enabled: bool,
     stab_max_shift: i32,
     despot_enabled: bool,
@@ -294,6 +296,7 @@ async fn encode_mpeg2_video(
         bt709_to_bt601,
         ffmpeg_path,
         vspipe_path,
+        scc_path,
         filters: StudioFilterConfig {
             stab_enabled,
             stab_max_shift,
@@ -319,6 +322,32 @@ async fn encode_mpeg2_video(
     tauri::async_runtime::spawn_blocking(move || encode_mpeg2_video_json(&req))
         .await
         .map_err(|e| format!("encoder worker task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn inject_line21_cc(
+    m2v_path: String,
+    scc_path: String,
+    output_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        inject_line21_cc_json(
+            Path::new(&m2v_path),
+            Path::new(&scc_path),
+            Path::new(&output_path),
+        )
+    })
+    .await
+    .map_err(|e| format!("CC inject worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn extract_line21_cc(m2v_path: String, output_scc_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extract_line21_cc_json(Path::new(&m2v_path), Path::new(&output_scc_path))
+    })
+    .await
+    .map_err(|e| format!("CC extract worker failed: {e}"))?
 }
 
 fn main() {
@@ -351,7 +380,9 @@ fn main() {
             plan_layer_break,
             get_quant_matrix_presets,
             detect_encoder_tools,
-            encode_mpeg2_video
+            encode_mpeg2_video,
+            inject_line21_cc,
+            extract_line21_cc
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quark DVD Studio");
