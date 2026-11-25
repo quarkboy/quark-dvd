@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "name": "01 - Feature Film (NTSC 16:9)",
+    "author": "Quark DVD Studio Templates",
+    "description": "Full NTSC 16:9 Feature Film template with Motion Root Menu, 4-Chapter Scene Selection, Audio/Subtitle Setup Menu, 3 AC-3 tracks (EN 5.1, ES 2.0, Commentary), 2 SPU subtitle tracks, and Bonus Featurette.",
+    "notes": "Demonstrates multi-menu VTSM navigation, custom Menu & Title PGC_CLUT palettes, 3 HLI color schemes, I-frame chapter snapping, and multi-track audio/subtitle switching."
+  },
+  "settings": {
+    "volumeId": "QUARK_FEATURE_NTSC",
+    "providerId": "QUARK-DVD STUDIO",
+    "standard": "NTSC",
+    "aspect": "16:9",
+    "targetMedia": "DVD-5",
+    "defaultLanguage": "en",
+    "firstPlayScript": "jump_ss_vtsm(1, 1, 3);",
+    "outputDir": "/home/samuelp/projects/quark-dvd/templates/01_feature_film_ntsc/build",
+    "isoPath": "/home/samuelp/projects/quark-dvd/templates/01_feature_film_ntsc/feature_film_ntsc.iso"
+  },
+  "assets": [
+    { "id": "vid_menu_main", "name": "Main Motion Menu Loop (NTSC 16:9)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_loop_ntsc_16x9.m2v", "notes": "5s looping 720x480 29.97fps MPEG-2" },
+    { "id": "vid_menu_sub", "name": "Sub-Menu Motion Loop (NTSC 16:9)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_chapters_ntsc_16x9.m2v", "notes": "4s looping sub-menu background" },
+    { "id": "vid_feature", "name": "Main Feature (12s 4-Chapter Demo)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/feature_short_ntsc_16x9.m2v", "notes": "4 visually distinct 3s chapters, closed 12-frame GOPs" },
+    { "id": "vid_bonus", "name": "Bonus Featurette (6s)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/bonus_featurette_ntsc_16x9.m2v", "notes": "6s bonus clip" },
+    { "id": "aud_en51", "name": "English 5.1 Surround (448k AC-3)", "category": "audio", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_en_51_48k.ac3", "notes": "48 kHz 5.1 AC-3" },
+    { "id": "aud_es20", "name": "Spanish 2.0 Stereo (192k AC-3)", "category": "audio", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_es_20_48k.ac3", "notes": "48 kHz 2.0 AC-3" },
+    { "id": "aud_comm", "name": "Director Commentary (192k AC-3)", "category": "audio", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_commentary_48k.ac3", "notes": "48 kHz 2.0 AC-3" },
+    { "id": "sub_en", "name": "English Subtitles (.sup)", "category": "subp", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/english_subs.sup", "notes": "Compiled from english_subs.sst" },
+    { "id": "sub_es", "name": "Spanish Subtitles (.sup)", "category": "subp", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/spanish_subs.sup", "notes": "Compiled from spanish_subs.son" },
+    { "id": "bg_main", "name": "Cinema Background (720x480)", "category": "menu_bg", "path": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_cinema_ntsc_720x480.png", "notes": "" },
+    { "id": "ov_main", "name": "Main Menu SPU Highlight Overlay", "category": "spu_overlay", "path": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/overlays/overlay_main_menu_ntsc.png", "notes": "" }
+  ],
+  "scripts": [
+    { "id": "sc_fp", "name": "First-Play Boot", "domain": "fp", "notes": "Boots directly into VTS 1 Root Menu.", "source": "jump_ss_vtsm(1, 1, 3);" },
+    { "id": "sc_root_pre", "name": "Root Menu Pre-Script", "domain": "vtsm", "notes": "Highlights Play Movie by default.", "source": "set_hl_btn(1);" },
+    { "id": "sc_title_post", "name": "Feature End -> Root Menu", "domain": "vts", "notes": "Returns cleanly to Root Menu after playback.", "source": "call_ss_vtsm(3, 1);" }
+  ],
+  "menus": [
+    {
+      "id": "menu_root",
+      "name": "Main Root Menu",
+      "domain": "VTSM",
+      "vts": 1,
+      "menuId": 3,
+      "stillTime": 0,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_loop_ntsc_16x9.m2v",
+      "backgroundImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_cinema_ntsc_720x480.png",
+      "overlayImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/overlays/overlay_main_menu_ntsc.png",
+      "preScript": "set_hl_btn(1);",
+      "postScript": "link_pgcn(1);",
+      "notes": "Looping motion menu with 4 primary actions.",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "colorSchemes": [[556859136, 1361116928], [824246016, 320929536], [3777003264, 568262400]],
+      "buttons": [
+        { "id": 1, "name": "btn_play", "label": "Play Movie", "x1": 80, "y1": 150, "x2": 350, "y2": 202, "scheme": 1, "up": 4, "down": 2, "left": 1, "right": 1, "command": "JumpVTS_TT 1", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_play.png", "notes": "Starts Main Feature" },
+        { "id": 2, "name": "btn_chapters", "label": "Scene Selection", "x1": 80, "y1": 214, "x2": 350, "y2": 266, "scheme": 2, "up": 1, "down": 3, "left": 2, "right": 2, "command": "LinkPGCN 2", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_chapters.png", "notes": "Opens Chapter Menu" },
+        { "id": 3, "name": "btn_setup", "label": "Audio & Subtitles", "x1": 80, "y1": 278, "x2": 350, "y2": 330, "scheme": 2, "up": 2, "down": 4, "left": 3, "right": 3, "command": "LinkPGCN 3", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_setup.png", "notes": "Opens Setup Menu" },
+        { "id": 4, "name": "btn_bonus", "label": "Bonus Features", "x1": 80, "y1": 342, "x2": 350, "y2": 394, "scheme": 3, "up": 3, "down": 1, "left": 4, "right": 4, "command": "JumpVTS_TT 2", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_bonus.png", "notes": "Plays Bonus Featurette" }
+      ]
+    },
+    {
+      "id": "menu_chapters",
+      "name": "Scene Selection (Chapters 1-4)",
+      "domain": "VTSM",
+      "vts": 1,
+      "menuId": 7,
+      "stillTime": 0,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_chapters_ntsc_16x9.m2v",
+      "backgroundImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_minimal_ntsc_720x480.png",
+      "overlayImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/overlays/overlay_chapters_ntsc.png",
+      "preScript": "set_hl_btn(1);",
+      "postScript": "link_pgcn(2);",
+      "notes": "2x2 chapter grid + Back button.",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "colorSchemes": [[556859136, 1361116928], [824246016, 320929536], [3777003264, 568262400]],
+      "buttons": [
+        { "id": 1, "name": "ch1", "label": "Ch 1: Opening", "x1": 80, "y1": 150, "x2": 330, "y2": 210, "scheme": 1, "up": 5, "down": 3, "left": 2, "right": 2, "command": "jump_vts_ptt(1, 1);", "imagePath": "", "notes": "" },
+        { "id": 2, "name": "ch2", "label": "Ch 2: Cellular", "x1": 390, "y1": 150, "x2": 640, "y2": 210, "scheme": 1, "up": 5, "down": 4, "left": 1, "right": 1, "command": "jump_vts_ptt(1, 2);", "imagePath": "", "notes": "" },
+        { "id": 3, "name": "ch3", "label": "Ch 3: Horizon", "x1": 80, "y1": 240, "x2": 330, "y2": 300, "scheme": 1, "up": 1, "down": 5, "left": 4, "right": 4, "command": "jump_vts_ptt(1, 3);", "imagePath": "", "notes": "" },
+        { "id": 4, "name": "ch4", "label": "Ch 4: Finale", "x1": 390, "y1": 240, "x2": 640, "y2": 300, "scheme": 1, "up": 2, "down": 5, "left": 3, "right": 3, "command": "jump_vts_ptt(1, 4);", "imagePath": "", "notes": "" },
+        { "id": 5, "name": "back", "label": "Back to Main Menu", "x1": 80, "y1": 360, "x2": 290, "y2": 408, "scheme": 3, "up": 3, "down": 1, "left": 5, "right": 5, "command": "LinkPGCN 1", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_back.png", "notes": "" }
+      ]
+    },
+    {
+      "id": "menu_setup",
+      "name": "Audio & Subtitle Setup",
+      "domain": "VTSM",
+      "vts": 1,
+      "menuId": 5,
+      "stillTime": 0,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_chapters_ntsc_16x9.m2v",
+      "backgroundImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_minimal_ntsc_720x480.png",
+      "overlayImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/overlays/overlay_setup_ntsc.png",
+      "preScript": "set_hl_btn(1);",
+      "postScript": "link_pgcn(3);",
+      "notes": "Switches audio tracks (0..2) and subtitle streams (0..1 / off).",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "colorSchemes": [[556859136, 1361116928], [824246016, 320929536], [3777003264, 568262400]],
+      "buttons": [
+        { "id": 1, "name": "aud_en", "label": "English 5.1", "x1": 80, "y1": 150, "x2": 340, "y2": 198, "scheme": 1, "up": 7, "down": 2, "left": 4, "right": 4, "command": "set_audio(0);", "imagePath": "", "notes": "" },
+        { "id": 2, "name": "aud_es", "label": "Spanish 2.0", "x1": 80, "y1": 210, "x2": 340, "y2": 258, "scheme": 1, "up": 1, "down": 3, "left": 5, "right": 5, "command": "set_audio(1);", "imagePath": "", "notes": "" },
+        { "id": 3, "name": "aud_comm", "label": "Director Commentary", "x1": 80, "y1": 270, "x2": 340, "y2": 318, "scheme": 1, "up": 2, "down": 7, "left": 6, "right": 6, "command": "set_audio(2);", "imagePath": "", "notes": "" },
+        { "id": 4, "name": "sub_en", "label": "Subtitles: English", "x1": 380, "y1": 150, "x2": 640, "y2": 198, "scheme": 2, "up": 7, "down": 5, "left": 1, "right": 1, "command": "set_subp(0, true);", "imagePath": "", "notes": "" },
+        { "id": 5, "name": "sub_es", "label": "Subtitles: Spanish", "x1": 380, "y1": 210, "x2": 640, "y2": 258, "scheme": 2, "up": 4, "down": 6, "left": 2, "right": 2, "command": "set_subp(1, true);", "imagePath": "", "notes": "" },
+        { "id": 6, "name": "sub_off", "label": "Subtitles: Off", "x1": 380, "y1": 270, "x2": 640, "y2": 318, "scheme": 2, "up": 5, "down": 7, "left": 3, "right": 3, "command": "set_subp(0, false);", "imagePath": "", "notes": "" },
+        { "id": 7, "name": "back", "label": "Back to Main Menu", "x1": 80, "y1": 360, "x2": 290, "y2": 408, "scheme": 3, "up": 3, "down": 1, "left": 7, "right": 7, "command": "LinkPGCN 1", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_back.png", "notes": "" }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "id": "title_feature",
+      "name": "Main Feature",
+      "vts": 1,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/feature_short_ntsc_16x9.m2v",
+      "preScript": "",
+      "postScript": "call_ss_vtsm(3, 1);",
+      "notes": "4-chapter NTSC 16:9 feature with 3 AC-3 audio tracks and 2 SPU subtitle streams.",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "audioTracks": [
+        { "label": "English 5.1", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_en_51_48k.ac3" },
+        { "label": "Spanish 2.0", "language": "es", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_es_20_48k.ac3" },
+        { "label": "Director Commentary", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_commentary_48k.ac3" }
+      ],
+      "subtitleTracks": [
+        { "label": "English", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/english_subs.sup" },
+        { "label": "Spanish", "language": "es", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/spanish_subs.sup" }
+      ],
+      "chapters": [
+        { "name": "Ch 1: Opening Fractal", "gopIndex": 0 },
+        { "name": "Ch 2: Cellular Motion", "gopIndex": 7 },
+        { "name": "Ch 3: Sunset Horizon", "gopIndex": 15 },
+        { "name": "Ch 4: Technical Slate", "gopIndex": 22 }
+      ]
+    },
+    {
+      "id": "title_bonus",
+      "name": "Bonus Featurette",
+      "vts": 1,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/bonus_featurette_ntsc_16x9.m2v",
+      "preScript": "",
+      "postScript": "call_ss_vtsm(3, 1);",
+      "notes": "6-second bonus featurette.",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "audioTracks": [
+        { "label": "Stereo 2.0", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/bonus_stereo_48k.ac3" }
+      ],
+      "subtitleTracks": [],
+      "chapters": [
+        { "name": "Bonus Start", "gopIndex": 0 }
+      ]
+    }
+  ],
+  "links": [
+    { "id": "lnk_1", "fromNode": "FP", "toNode": "VTSM:1:1", "label": "Boot to Main Menu", "notes": "" },
+    { "id": "lnk_2", "fromNode": "VTSM:1:1", "toNode": "VTS:1:1", "label": "Play Feature", "notes": "" },
+    { "id": "lnk_3", "fromNode": "VTSM:1:1", "toNode": "VTSM:1:2", "label": "Scene Selection", "notes": "" },
+    { "id": "lnk_4", "fromNode": "VTSM:1:1", "toNode": "VTSM:1:3", "label": "Audio & Subtitles", "notes": "" }
+  ]
+}

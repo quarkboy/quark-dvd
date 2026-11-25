@@ -1,0 +1,25 @@
+[package]
+name = "quark-cli"
+description = "Command-line interface for quark-dvd authoring, inspection, and verification"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quark"
+path = "src/main.rs"
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+quark-es = { path = "../quark-es" }
+quark-mux = { path = "../quark-mux" }
+quark-vm = { path = "../quark-vm" }
+quark-ifo = { path = "../quark-ifo" }
+quark-fs = { path = "../quark-fs" }
+quark-verify = { path = "../quark-verify" }
+quark-project = { path = "../quark-project" }
+quark-fixtures = { path = "../quark-fixtures" }
+quark-mpeg2 = { path = "../quark-mpeg2" }
+
+[lints]
+workspace = true

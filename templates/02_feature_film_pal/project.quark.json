@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "name": "02 - European Cinema Release (PAL 720x576 16:9)",
+    "author": "Quark DVD Studio Templates",
+    "description": "Complete PAL 25fps (720x576 16:9) DVD-Video template with PAL motion menu, 4-chapter feature, dual AC-3 audio, English/Spanish subtitles, and Cinema Yellow Title PGC_CLUT.",
+    "notes": "Demonstrates end-to-end PAL authoring and verification."
+  },
+  "settings": {
+    "volumeId": "QUARK_CINEMA_PAL",
+    "providerId": "QUARK-DVD STUDIO",
+    "standard": "PAL",
+    "aspect": "16:9",
+    "targetMedia": "DVD-5",
+    "defaultLanguage": "en",
+    "firstPlayScript": "jump_ss_vtsm(1, 1, 3);",
+    "outputDir": "/home/samuelp/projects/quark-dvd/templates/02_feature_film_pal/build",
+    "isoPath": "/home/samuelp/projects/quark-dvd/templates/02_feature_film_pal/feature_film_pal.iso"
+  },
+  "assets": [
+    { "id": "vid_pal_menu", "name": "PAL Motion Menu (720x576 25fps)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_loop_pal_16x9.m2v", "notes": "" },
+    { "id": "vid_pal_feat", "name": "PAL Feature (12s 25fps 4-Chapter)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/feature_short_pal_16x9.m2v", "notes": "" },
+    { "id": "bg_pal", "name": "PAL Cinema Background (720x576)", "category": "menu_bg", "path": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_cinema_pal_720x576.png", "notes": "" }
+  ],
+  "scripts": [
+    { "id": "sc_fp", "name": "First-Play Boot", "domain": "fp", "notes": "Jumps to VTS 1 PAL Root Menu.", "source": "jump_ss_vtsm(1, 1, 3);" }
+  ],
+  "menus": [
+    {
+      "id": "menu_pal_root",
+      "name": "PAL Main Menu",
+      "domain": "VTSM",
+      "vts": 1,
+      "menuId": 3,
+      "stillTime": 0,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_loop_pal_16x9.m2v",
+      "backgroundImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_cinema_pal_720x576.png",
+      "overlayImagePath": "",
+      "preScript": "set_hl_btn(1);",
+      "postScript": "link_pgcn(1);",
+      "notes": "PAL 720x576 25fps motion menu.",
+      "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "colorSchemes": [[556859136, 1361116928], [824246016, 320929536], [3777003264, 568262400]],
+      "buttons": [
+        { "id": 1, "name": "btn_play", "label": "Play Feature (PAL)", "x1": 80, "y1": 180, "x2": 360, "y2": 236, "scheme": 1, "up": 3, "down": 2, "left": 1, "right": 1, "command": "JumpVTS_TT 1", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_play.png", "notes": "" },
+        { "id": 2, "name": "btn_ch2", "label": "Jump to Chapter 2", "x1": 80, "y1": 252, "x2": 360, "y2": 308, "scheme": 2, "up": 1, "down": 3, "left": 2, "right": 2, "command": "jump_vts_ptt(1, 2);", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_chapters.png", "notes": "" },
+        { "id": 3, "name": "btn_ch3", "label": "Jump to Chapter 3", "x1": 80, "y1": 324, "x2": 360, "y2": 380, "scheme": 2, "up": 2, "down": 1, "left": 3, "right": 3, "command": "jump_vts_ptt(1, 3);", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_chapters.png", "notes": "" }
+      ]
+    }
+  ],
+  "titles": [
+    {
+      "id": "title_pal_feature",
+      "name": "PAL Main Feature",
+      "vts": 1,
+      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/feature_short_pal_16x9.m2v",
+      "preScript": "",
+      "postScript": "call_ss_vtsm(3, 1);",
+      "notes": "PAL 25fps feature with Cinema Yellow subtitle CLUT.",
+      "clut": [1081472, 13766802, 15433856, 4227200, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
+      "audioTracks": [
+        { "label": "English 5.1", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_en_51_48k.ac3" },
+        { "label": "Spanish 2.0", "language": "es", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/feature_es_20_48k.ac3" }
+      ],
+      "subtitleTracks": [
+        { "label": "English", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/english_subs.sup" },
+        { "label": "Spanish", "language": "es", "path": "/home/samuelp/projects/quark-dvd/templates/assets/subtitles/spanish_subs.sup" }
+      ],
+      "chapters": [
+        { "name": "Ch 1: 00:00:00:00", "gopIndex": 0 },
+        { "name": "Ch 2: 00:00:03:00", "gopIndex": 6 },
+        { "name": "Ch 3: 00:00:06:00", "gopIndex": 12 },
+        { "name": "Ch 4: 00:00:09:00", "gopIndex": 18 }
+      ]
+    }
+  ],
+  "links": [
+    { "id": "lnk_pal_1", "fromNode": "FP", "toNode": "VTSM:1:1", "label": "Boot to PAL Menu", "notes": "" }
+  ]
+}

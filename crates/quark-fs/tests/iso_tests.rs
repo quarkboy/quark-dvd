@@ -1,0 +1,287 @@
+use std::fs;
+use std::path::PathBuf;
+
+use quark_es::audio::build_synthetic_ac3_stream;
+use quark_es::mpeg2::build_synthetic_mpeg2_stream;
+use quark_es::spu::{SpuEncodeConfig, encode_spu_packet};
+use quark_fs::layer_break::{DVD9_MAX_L0_SECTORS, plan_dvd9_layer_break};
+use quark_fs::{build_dvd_iso, udf_crc16};
+use quark_ifo::{DiscSpec, MenuSpec, TitleSpec, VtsSpec, compile_disc};
+use quark_mux::MuxSpuEvent;
+use quark_spec::types::{PuoMask, VideoStandard};
+use quark_spec::vm::VmCommand;
+use quark_spec::vob::{ButtonInfo, Hli, HliGi};
+use quark_spec::{DVD_VMG_ID, ECC_BLOCK_SECTORS, SECTOR_SIZE};
+use quark_verify::verify_video_ts;
+
+#[test]
+fn end_to_end_compile_verify_and_master_udf102_iso() {
+    let menu_video = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 1, 6);
+    let title_video = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 6, 12);
+    let title_audio = build_synthetic_ac3_stream(80);
+    let spu_pkt = encode_spu_packet(
+        &vec![1u8; 64 * 16],
+        &SpuEncodeConfig {
+            x_start: 100,
+            y_start: 380,
+            width: 64,
+            height: 16,
+            colors: [3, 2, 1, 0],
+            contrast: [15, 15, 15, 0],
+            forced: false,
+            duration_ticks: Some(45_000),
+        },
+    )
+    .unwrap();
+
+    let menu_hli = Hli {
+        gi: HliGi {
+            hli_ss: 1,
+            hli_s_ptm: 45_000,
+            hli_e_ptm: 0xFFFF_FFFF,
+            btn_se_e_ptm: 0xFFFF_FFFF,
+            btn_md_groups: 1,
+            btn_group_types: [1, 0, 0],
+            btn_offset: 0,
+            nr_of_buttons: 2,
+            nr_of_numeric_buttons: 2,
+            forced_selected_btn: 1,
+            forced_activated_btn: 0,
+        },
+        color_schemes: [(0x1230_FF00, 0x2310_FF00), (0, 0), (0, 0)],
+        buttons: vec![
+            ButtonInfo {
+                color_scheme: 1,
+                x_start: 100,
+                x_end: 300,
+                auto_action: false,
+                y_start: 140,
+                y_end: 190,
+                up: 2,
+                down: 2,
+                left: 1,
+                right: 1,
+                command: VmCommand::jump_vts_tt(1),
+            },
+            ButtonInfo {
+                color_scheme: 1,
+                x_start: 100,
+                x_end: 300,
+                auto_action: false,
+                y_start: 220,
+                y_end: 270,
+                up: 1,
+                down: 1,
+                left: 2,
+                right: 2,
+                command: VmCommand::link_pgcn(1),
+            },
+        ],
+    };
+
+    let spec = DiscSpec {
+        volume_id: "QUARK_E2E_DEMO".to_string(),
+        provider_id: "QUARK-DVD AUTHORING ENGINE".to_string(),
+        standard: VideoStandard::Ntsc,
+        first_play_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
+        vmgm_language: *b"en",
+        vmgm_menus: vec![MenuSpec {
+            menu_id: 2,
+            still_time: 0,
+            pre_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
+            post_script: String::new(),
+            video_es: None,
+            audio_es: None,
+            hli: None,
+            spu_events: Vec::new(),
+            clut: None,
+            uop_ctl: PuoMask(0),
+        }],
+        title_sets: vec![VtsSpec {
+            language_code: *b"en",
+            menus: vec![MenuSpec {
+                menu_id: 3,
+                still_time: 255,
+                pre_script: "set_hl_btn(1);".to_string(),
+                post_script: "link_pgcn(1);".to_string(),
+                video_es: Some(menu_video),
+                audio_es: None,
+                hli: Some(menu_hli),
+                spu_events: Vec::new(),
+                clut: None,
+                uop_ctl: PuoMask(0),
+            }],
+            titles: vec![TitleSpec {
+                video_es: title_video,
+                audio_tracks: vec![(*b"en", title_audio)],
+                spu_events: vec![MuxSpuEvent {
+                    stream_idx: 0,
+                    pts_offset_ticks: 0,
+                    packet: spu_pkt,
+                }],
+                chapter_gops: vec![0, 3],
+                clut: None,
+                pre_script: "set_audio(0);".to_string(),
+                post_script: "call_ss_vtsm(3, 1);".to_string(),
+                uop_ctl: PuoMask(0),
+            }],
+        }],
+    };
+
+    let compiled = compile_disc(&spec).unwrap();
+
+    // 1. Write VIDEO_TS and verify with quark-verify (must pass with 0 errors, 0 warnings!)
+    let dir: PathBuf = std::env::temp_dir().join(format!("quark_e2e_disc_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    compiled.write_video_ts(&dir).unwrap();
+    let report = verify_video_ts(&dir);
+    assert!(
+        report.is_ok() && report.warning_count() == 0,
+        "verification failed: {:#?}",
+        report.diagnostics
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // 2. Master into native ISO 9660 + UDF 1.02 Bridge .iso
+    let iso = build_dvd_iso(&compiled, 0);
+    assert_eq!(iso.bytes.len() % SECTOR_SIZE, 0);
+
+    // Check ISO 9660 PVD at Sector 16 & VDST at Sector 17
+    assert_eq!(
+        &iso.bytes[16 * SECTOR_SIZE..16 * SECTOR_SIZE + 6],
+        b"\x01CD001"
+    );
+    assert_eq!(
+        &iso.bytes[17 * SECTOR_SIZE..17 * SECTOR_SIZE + 6],
+        b"\xFFCD001"
+    );
+
+    // Check UDF 1.02 VRS at Sectors 18..20
+    assert_eq!(
+        &iso.bytes[18 * SECTOR_SIZE + 1..18 * SECTOR_SIZE + 6],
+        b"BEA01"
+    );
+    assert_eq!(
+        &iso.bytes[19 * SECTOR_SIZE + 1..19 * SECTOR_SIZE + 6],
+        b"NSR02"
+    );
+    assert_eq!(
+        &iso.bytes[20 * SECTOR_SIZE + 1..20 * SECTOR_SIZE + 6],
+        b"TEA01"
+    );
+
+    // Check UDF AVDP at Sector 256 (Tag ID 2 + valid ECMA-167 CRC-16 + Tag Checksum)
+    let avdp = &iso.bytes[256 * SECTOR_SIZE..257 * SECTOR_SIZE];
+    assert_eq!(u16::from_le_bytes([avdp[0], avdp[1]]), 2);
+    let stored_crc = u16::from_le_bytes([avdp[8], avdp[9]]);
+    let crc_len = usize::from(u16::from_le_bytes([avdp[10], avdp[11]]));
+    assert_eq!(stored_crc, udf_crc16(&avdp[16..16 + crc_len]));
+    let checksum: u8 = avdp[0..16]
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != 4)
+        .fold(0u8, |acc, (_, &b)| acc.wrapping_add(b));
+    assert_eq!(avdp[4], checksum);
+
+    // Check 32 KiB (16-sector) ECC separation between VIDEO_TS.IFO and VIDEO_TS.BUP
+    let ifo_lba = iso.layout.file_extents[0].1;
+    let bup_lba = iso
+        .layout
+        .file_extents
+        .iter()
+        .find(|(n, _, _)| n == "VIDEO_TS.BUP")
+        .unwrap()
+        .1;
+    assert!(bup_lba - ifo_lba >= ECC_BLOCK_SECTORS);
+
+    // Verify VIDEO_TS.IFO magic sits at its exact physical sector inside the .iso
+    let ifo_start = (ifo_lba as usize) * SECTOR_SIZE;
+    assert_eq!(&iso.bytes[ifo_start..ifo_start + 12], DVD_VMG_ID);
+}
+
+#[test]
+fn dvd9_layer_break_planner_enforces_ecc_and_l0_ge_l1() {
+    let total_sectors = 3_800_000u32;
+    let candidates = [
+        1_500_000, // invalid: L0 < L1
+        1_900_005, // valid with +11 sector ECC padding -> L0 = 1,900,016, L1 = 1,899,995
+        2_000_000, // valid with 0 padding -> L0 = 2,000,000, L1 = 1,800,000
+        2_100_000, // invalid: exceeds DVD9_MAX_L0_SECTORS
+    ];
+    let plan = plan_dvd9_layer_break(&candidates, total_sectors, DVD9_MAX_L0_SECTORS);
+    assert_eq!(plan.len(), 2);
+
+    // Best balanced candidate should be first (1_900_005 + 11 = 1_900_016)
+    let best = plan[0];
+    assert_eq!(best.original_cell_lba, 1_900_005);
+    assert_eq!(best.alignment_pad_sectors, 11);
+    assert_eq!(best.layer0_sectors % ECC_BLOCK_SECTORS, 0);
+    assert!(best.layer0_sectors >= best.layer1_sectors);
+    assert!(best.layer0_sectors <= DVD9_MAX_L0_SECTORS);
+}
+
+#[test]
+fn ddp_2_00_and_mds_descriptor_export() {
+    use quark_fs::ddp::{
+        DdpMasterConfig, MdsLayerBreakDescriptor, export_ddp_2_00, export_mds_descriptor,
+    };
+    use quark_fs::layer_break::TrackPath;
+
+    // 48-sector synthetic dual-layer ISO (L0 = 32 ECC-aligned sectors, L1 = 16 sectors)
+    let total_sectors = 48u32;
+    let l0_sectors = 32u32;
+    let l1_sectors = 16u32;
+    let mut iso_bytes = vec![0u8; (total_sectors as usize) * SECTOR_SIZE];
+    for (i, b) in iso_bytes.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+
+    let out_dir = std::env::temp_dir().join(format!("quark_ddp_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out_dir);
+
+    let cfg = DdpMasterConfig {
+        volume_id: "QUARK_DVD9_MASTER".to_string(),
+        track_path: TrackPath::Otp,
+        layer0_sectors: l0_sectors,
+        layer1_sectors: l1_sectors,
+    };
+    let files = export_ddp_2_00(&iso_bytes, &cfg, &out_dir).unwrap();
+    assert_eq!(files.ddpid.len(), 128);
+    assert_eq!(&files.ddpid[0..8], b"DDP 2.00");
+    assert_eq!(files.ddpms.len(), 128 * 3); // CONTROL.DAT + LAYER0.DAT + LAYER1.DAT
+    assert_eq!(files.control_dat.len(), 16 * SECTOR_SIZE);
+    // Byte 2: dual-layer OTP (layers=1 << 5 | otp=1 << 4 | embossed=1) = 0x31
+    assert_eq!(files.control_dat[2], 0x31);
+
+    let l0_disk = fs::read(out_dir.join("LAYER0.DAT")).unwrap();
+    let l1_disk = fs::read(out_dir.join("LAYER1.DAT")).unwrap();
+    assert_eq!(l0_disk.len() + l1_disk.len(), iso_bytes.len());
+    assert_eq!(&l0_disk[..], &iso_bytes[..l0_disk.len()]);
+    assert_eq!(&l1_disk[..], &iso_bytes[l0_disk.len()..]);
+
+    // Export .mds descriptor and verify header + layer break + ECC flag
+    let mds_path = out_dir.join("master.mds");
+    export_mds_descriptor(
+        MdsLayerBreakDescriptor {
+            layer_break_lba: l0_sectors,
+            total_sectors,
+            track_path: TrackPath::Otp,
+        },
+        &mds_path,
+    )
+    .unwrap();
+    let mds = fs::read(&mds_path).unwrap();
+    assert_eq!(mds.len(), 88);
+    assert_eq!(&mds[0..16], b"MEDIA DESCRIPTOR");
+    assert_eq!(u16::from_le_bytes([mds[22], mds[23]]), 1); // OTP
+    assert_eq!(
+        u32::from_le_bytes([mds[24], mds[25], mds[26], mds[27]]),
+        l0_sectors
+    );
+    assert_eq!(
+        u32::from_le_bytes([mds[36], mds[37], mds[38], mds[39]]),
+        1 // ECC-aligned
+    );
+
+    let _ = fs::remove_dir_all(&out_dir);
+}

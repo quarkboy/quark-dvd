@@ -1,0 +1,12 @@
+[package]
+name = "quark-fixtures"
+description = "Synthetic, copyright-free DVD-Video test fixture generator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+
+[lints]
+workspace = true

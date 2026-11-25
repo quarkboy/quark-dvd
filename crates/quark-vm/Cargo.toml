@@ -1,0 +1,15 @@
+[package]
+name = "quark-vm"
+description = "DVD-Video Virtual Machine 64-bit ISA codec, DVD-Script compiler, and interactive simulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+
+[dev-dependencies]
+quark-fixtures = { path = "../quark-fixtures" }
+
+[lints]
+workspace = true

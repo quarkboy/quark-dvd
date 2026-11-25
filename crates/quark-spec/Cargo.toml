@@ -1,0 +1,9 @@
+[package]
+name = "quark-spec"
+description = "Bit-exact DVD-Video specification structures, binary parsers, and serializers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

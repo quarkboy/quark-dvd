@@ -1,0 +1,198 @@
+use std::fs;
+use std::path::PathBuf;
+
+use quark_fixtures::write_synthetic_disc;
+use quark_spec::types::VideoStandard;
+use quark_vm::VmDomain;
+use quark_vm::isa::{
+    CompareOp, Condition, Instruction, JumpCallOp, LinkOp, LinkSubOp, Operand, Reg, SetOp,
+    SetSystemOp, decode, encode,
+};
+use quark_vm::script::compile_script;
+use quark_vm::sim::{DiscImage, PlayerStatus, RemoteDir, VmSimulator};
+
+#[test]
+fn vm_isa_encode_decode_roundtrip() {
+    let cases = vec![
+        Instruction::Nop,
+        Instruction::Goto {
+            line: 5,
+            cond: Some(Condition {
+                lhs: Reg::Gprm(2),
+                op: CompareOp::Eq,
+                rhs: Operand::Imm(42),
+            }),
+        },
+        Instruction::Break { cond: None },
+        Instruction::Link {
+            link: LinkOp::Pgcn(3),
+            cond: Some(Condition {
+                lhs: Reg::Sprm(8),
+                op: CompareOp::Ge,
+                rhs: Operand::Imm(2048),
+            }),
+        },
+        Instruction::Link {
+            link: LinkOp::Sub {
+                op: LinkSubOp::Rsm,
+                button: 2,
+            },
+            cond: None,
+        },
+        Instruction::JumpCall {
+            op: JumpCallOp::JumpSsVtsm {
+                vts: 2,
+                ttn: 3,
+                menu_id: 3,
+            },
+            cond: None,
+        },
+        Instruction::JumpCall {
+            op: JumpCallOp::CallSsVtsmMenu {
+                menu_id: 3,
+                rsm_cell: 1,
+            },
+            cond: None,
+        },
+        Instruction::SetSystem {
+            op: SetSystemOp::SetStn {
+                audio: Some(Operand::Imm(1)),
+                subp: Some(Operand::Imm(0x40)),
+                angle: Some(Operand::Imm(2)),
+            },
+            cond: None,
+            link: None,
+        },
+        Instruction::SetSystem {
+            op: SetSystemOp::SetHlBtn(Operand::Imm(3 << 10)),
+            cond: None,
+            link: None,
+        },
+        Instruction::Set {
+            dst_gprm: 4,
+            op: SetOp::Add,
+            src: Operand::Imm(10),
+            cond: Some(Condition {
+                lhs: Reg::Gprm(1),
+                op: CompareOp::Ne,
+                rhs: Operand::Imm(0),
+            }),
+            link: None,
+        },
+    ];
+
+    for inst in cases {
+        let raw = encode(inst).unwrap();
+        let decoded = decode(raw).unwrap();
+        assert_eq!(decoded, inst, "roundtrip mismatch for {inst:?} ({raw})");
+    }
+
+    // Verify JumpSS VTSM exact byte layout per docs/Virtual Machine Instruction Set.html line 46:
+    // byte 3 = ttn, byte 4 = vts, byte 5 = 0x80 | menu_id
+    let jss = encode(Instruction::JumpCall {
+        op: JumpCallOp::JumpSsVtsm {
+            vts: 2,
+            ttn: 5,
+            menu_id: 3,
+        },
+        cond: None,
+    })
+    .unwrap();
+    assert_eq!(jss.0, [0x30, 0x06, 0x00, 0x05, 0x02, 0x83, 0x00, 0x00]);
+}
+
+#[test]
+fn dvd_script_compiler_and_domain_validation() {
+    let src = r"
+        // Complex First-Play script with named GPRMs, labels, and conditionals
+        let played = g0;
+        if (played == 1) goto main_menu;
+        played = 1;
+        set_audio(0);
+        set_subp(0, on);
+        jump_tt(1);
+        main_menu:
+        jump_ss_vtsm(1, 1, 3);
+    ";
+    let cmds = compile_script(src, VmDomain::FirstPlay).unwrap();
+    assert_eq!(cmds.len(), 6);
+
+    // Verify VM bytecode -> .qvm decompiler round-trips cleanly back to identical 64-bit bytecode!
+    let qvm = quark_vm::decompile::decompile_to_qvm(&cmds, Some("FP_PGC"));
+    assert!(qvm.contains("line_06:"));
+    assert!(qvm.contains("if (g0 == 1) goto line_06;"));
+    assert!(qvm.contains("jump_ss_vtsm(1, 1, 3);"));
+    let recompiled = compile_script(&qvm, VmDomain::FirstPlay).unwrap();
+    assert_eq!(recompiled, cmds);
+
+    assert_eq!(
+        decode(cmds[0]).unwrap(),
+        Instruction::Goto {
+            line: 6,
+            cond: Some(Condition {
+                lhs: Reg::Gprm(0),
+                op: CompareOp::Eq,
+                rhs: Operand::Imm(1),
+            }),
+        }
+    );
+
+    // Illegal cross-domain jump: JumpTT inside VTSM must be rejected at compile time!
+    assert!(compile_script("jump_tt(1);", VmDomain::Vtsm).is_err());
+    // Illegal cross-domain call: CallSS inside FirstPlay must be rejected!
+    assert!(compile_script("call_ss_vtsm(3, 1);", VmDomain::FirstPlay).is_err());
+    // Illegal cross-domain jump: JumpSS VTSM inside VTSM must be rejected!
+    assert!(compile_script("jump_ss_vtsm(2, 1, 3);", VmDomain::Vtsm).is_err());
+}
+
+#[test]
+fn vm_simulator_full_disc_navigation_flow() {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("quark_vm_sim_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    write_synthetic_disc(&dir, VideoStandard::Ntsc).unwrap();
+
+    let disc = DiscImage::load(&dir).unwrap();
+    let mut sim = VmSimulator::new(disc);
+
+    // 1. Boot -> FP_PGC jumps to VTS 1 Root Menu, Pre command highlights Button 1
+    let status = sim.boot().unwrap();
+    assert_eq!(
+        status,
+        PlayerStatus::MenuWaiting {
+            vts_nr: 1,
+            pgcn: 1,
+            button: 1
+        }
+    );
+
+    // 2. Press Down -> Button 2, Press Up -> Button 1
+    assert_eq!(sim.press_direction(RemoteDir::Down).unwrap(), 2);
+    assert_eq!(sim.press_direction(RemoteDir::Up).unwrap(), 1);
+
+    // 3. Activate Button 1 (`JumpVTS_TT 1`) -> plays Title 1
+    let status = sim.activate_button().unwrap();
+    assert_eq!(
+        status,
+        PlayerStatus::PlayingTitle {
+            vts_nr: 1,
+            title_nr: 1,
+            pgcn: 1,
+            cell: 1
+        }
+    );
+
+    // 4. Finish Title 1 -> Post command (`CallSS VTSM menu=3, rsm=1`) returns to Root Menu
+    let status = sim.finish_title_playback().unwrap();
+    assert_eq!(
+        status,
+        PlayerStatus::MenuWaiting {
+            vts_nr: 1,
+            pgcn: 1,
+            button: 1
+        }
+    );
+    assert!(sim.resume_state.is_some());
+
+    let _ = fs::remove_dir_all(&dir);
+}

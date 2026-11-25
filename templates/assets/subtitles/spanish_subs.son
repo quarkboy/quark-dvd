@@ -1,0 +1,12 @@
+st_format	2
+Display_Start	non_forced
+TV_Type	NTSC
+Pixel_Area	(0 479)
+Directory	.
+Display_Area	(0 0 719 479)
+Color	(3 2 1 0)
+Contrast	(15 15 15 0)
+
+0001	00:00:01:00	00:00:03:15	sub_es_01.bmp
+0002	00:00:04:15	00:00:07:15	sub_es_02.bmp
+0003	00:00:08:15	00:00:11:10	sub_es_03.bmp

@@ -1,0 +1,65 @@
+# quark-dvd
+
+A modern, cross-platform, open-source, pure-Rust (`unsafe_code = "forbid"`) DVD-Video authoring engine, broadcast-grade MPEG-2 encoder/decoder, verifier, DVD-VM toolchain, optical mastering engine, and desktop studio.
+
+Licensed under **GPL-3.0-or-later**.
+
+## Technical Reference
+
+Binary structures, offsets, and DVD-VM semantics are implemented against public, non-NDAed DVD-Video technical documentation at <https://dvd.sourceforge.net/dvdinfo/> and ISO/IEC 13818-2.
+
+## Workspace Architecture
+
+### Core Rust Crates (Zero External Dependencies, `unsafe_code = "forbid"`)
+- **`crates/quark-mpeg2`** — Pure-Rust ISO/IEC 13818-2 MP@ML MPEG-2 software encoder & decoder:
+  - 2-pass VBR rate control, strict 224 KiB VBV compliance, Viterbi Trellis RDO quantization, per-picture Auto-VLC (Table B.14 / B.15), adaptive B-frame placement, interlaced Field-MC + Field-DCT, 3:2 soft telecine pulldown, custom & preset 8×8 quantization matrices, LumGain AQ, forced chapter I-frames, and VBR rate zones.
+  - Constant-memory streaming ingest (native `.y4m`, VapourSynth `.vpy` via `vspipe`, and `.mp4`/`.mkv`/`.mov`/`.avi`/`.avs` via streaming `ffmpeg` pipe with zero temporary disk files).
+  - Pure-Rust AviSynth-inspired streaming cleanup filters (`Stab` stabilization, `DeSpot`, `MDegrain1` motion-compensated degraining, `LSF` halo-free limited sharpening, `f3kdb`-style debanding, and BT.601 Levels/Limiter/ChromaShift).
+- **`crates/quark-spec`** — Bit-exact binary parsers and serializers for `VIDEO_TS.IFO`, `VTS_xx_0.IFO`, `PGC`, `NV_PCK`/`PCI`/`DSI`, `SPU` subpictures, and 64-bit DVD-VM instructions.
+- **`crates/quark-es`** — Elementary stream analyzers & subtitle encoders (`.m2v`, `.ac3`, `.dts`, `.lpcm`, `.mp2`, `.sup`, `.sst`, `.son`, `.png`/`.bmp` → SPU).
+- **`crates/quark-mux`** — DVD-Video Program Stream (`.VOB`) muxer, demuxer, multi-angle interleaver, and Button-Over-Video (BOV) injector.
+- **`crates/quark-vm`** — DVD-VM assembler/compiler (`QVM` / DVD-Script), disassembler, and interactive player simulator.
+- **`crates/quark-ifo`** — Disc/IFO compiler, `CellTimes.txt` GOP chapter snapper, and `Get VTS Sectors` repair utility.
+- **`crates/quark-fs`** — UDF 1.02 / ISO 9660 bridge `.iso` mastering engine, DVD-9 ECC-aligned layer-break planner, and DDP 2.00 / `.mds` exporter.
+- **`crates/quark-verify`** — Standalone DVD-Video compliance verifier and P-STD hardware buffer simulator.
+- **`crates/quark-project`** — `.quark.json` project schema and full disc build orchestrator.
+- **`crates/quark-fixtures`** — Synthetic, copyright-free NTSC/PAL DVD-Video fixture generator for deterministic testing.
+- **`crates/quark-studio-bridge`** — Zero-dependency JSON IPC bridge for the desktop frontend.
+- **`crates/quark-cli`** — Cross-platform `quark` CLI (`encode-video`, `decode-video`, `build`, `inspect`, `verify`, `probe`, `mux`, `demux`, `build-iso`, `export-ddp`, `vm-sim`, etc.).
+
+### Desktop Studio
+- **`apps/quark-studio`** — Tauri v2 + React + TypeScript desktop authoring studio featuring a Navigation Graph, Asset Library, **MPEG-2 Encoder** (with interactive 8×8 custom quantization matrix editor, cleanup filter pipeline, and runtime tool setup), Menu & SPU Designer, Titles & Build timeline, VM Debugger, and P-STD Verifier.
+
+## Quick Start
+
+### Build & Test (Rust CLI & Core Crates)
+```bash
+cargo test --workspace
+cargo build --release -p quark-cli
+```
+
+### Encode a DVD-Video MPEG-2 Stream
+```bash
+# Native .y4m (zero external dependencies) or any .mp4/.mkv/.mov/.vpy/.avs (requires ffmpeg / vspipe on PATH)
+quark encode-video input.mov -o output.m2v \
+  --standard film --aspect 16:9 --bitrate 4000 --maxrate 8500
+
+# With optional AviSynth-inspired cleanup filters
+quark encode-video input.mov -o output.m2v \
+  --standard film --aspect 16:9 --bitrate 4000 \
+  --stab 4 --despot 18 --degrain 300 --sharpen 0.35 --deband 12 --limiter
+```
+
+### Run Quark Studio (Desktop App)
+```bash
+cd apps/quark-studio
+npm install
+npm run tauri dev
+```
+
+### Optional Runtime Tools (for non-`.y4m` video inputs)
+- **FFmpeg** (for `.mp4`, `.mkv`, `.mov`, `.avi`, `.avs`, etc. streaming pipe):
+  - Linux: `sudo apt install ffmpeg`
+  - macOS: `brew install ffmpeg`
+  - Windows: `winget install Gyan.FFmpeg`
+- **VapourSynth (`vspipe`)**: optional, for `.vpy` script ingest.

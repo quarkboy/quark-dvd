@@ -1,0 +1,17 @@
+[package]
+name = "quark-verify"
+description = "DVD-Video structural, navigation, and compliance verifier"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+quark-vm = { path = "../quark-vm" }
+quark-fs = { path = "../quark-fs" }
+
+[dev-dependencies]
+quark-fixtures = { path = "../quark-fixtures" }
+
+[lints]
+workspace = true

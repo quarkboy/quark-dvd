@@ -1,0 +1,879 @@
+//! Complete DVD-Video Subpicture Unit (`SPU`) packet builder & compliance validator.
+
+use quark_spec::io::Writer;
+use quark_spec::spu::{MAX_SPU_PACKET_BYTES, SpuCommand, encode_rle_scanline, write_dcsq_commands};
+
+use crate::{EsError, EsResult};
+
+/// Configuration for encoding a 4-color bitmap into a DVD-Video Subpicture Unit (`SPU`).
+#[derive(Debug, Clone)]
+pub struct SpuEncodeConfig {
+    pub x_start: u16,
+    pub y_start: u16,
+    pub width: u16,
+    pub height: u16,
+    /// 4-entry CLUT color indices `[emp2, emp1, pattern, background]`.
+    pub colors: [u8; 4],
+    /// 4-entry 4-bit alpha contrast `[emp2, emp1, pattern, background]`.
+    pub contrast: [u8; 4],
+    /// If `true`, emits `ForceStartDisplay` (`0x00`, required for menu highlight overlays).
+    pub forced: bool,
+    /// Optional display duration in 90 kHz ticks (if `Some`, appends a second DCSQ with `StopDisplay`).
+    pub duration_ticks: Option<u32>,
+}
+
+/// Encodes a row-major 2-bit indexed bitmap (`pixels.len() == width * height`) into a complete
+/// DVD-Video Subpicture Unit (`SPU`) packet ready for PES packetization.
+pub fn encode_spu_packet(pixels: &[u8], cfg: &SpuEncodeConfig) -> EsResult<Vec<u8>> {
+    let w = usize::from(cfg.width);
+    let h = usize::from(cfg.height);
+    if w == 0 || h == 0 || pixels.len() != w * h {
+        return Err(EsError::InvalidStream {
+            kind: "SPU",
+            message: format!(
+                "bitmap dimensions {w}x{h} do not match pixel buffer length {}",
+                pixels.len()
+            ),
+        });
+    }
+
+    // DVD SPU graphics are interlaced: even lines (0, 2, 4, ...) = top field,
+    // odd lines (1, 3, 5, ...) = bottom field.
+    let mut top_field_rle = Vec::new();
+    let mut bottom_field_rle = Vec::new();
+    for y in 0..h {
+        let row = &pixels[y * w..(y + 1) * w];
+        let encoded = encode_rle_scanline(row)?;
+        if y % 2 == 0 {
+            top_field_rle.extend_from_slice(&encoded);
+        } else {
+            bottom_field_rle.extend_from_slice(&encoded);
+        }
+    }
+
+    let top_field_offset: u16 = 4; // right after 4-byte SPU header (packet_size + dcsqt_offset)
+    let bottom_field_offset = top_field_offset
+        .checked_add(top_field_rle.len() as u16)
+        .ok_or_else(|| EsError::InvalidStream {
+            kind: "SPU",
+            message: "top field RLE exceeds 64 KiB".to_string(),
+        })?;
+    let dcsqt_offset = bottom_field_offset
+        .checked_add(bottom_field_rle.len() as u16)
+        .ok_or_else(|| EsError::InvalidStream {
+            kind: "SPU",
+            message: "RLE pixel data exceeds 64 KiB".to_string(),
+        })?;
+
+    let mut out = Writer::with_capacity(usize::from(dcsqt_offset) + 64);
+    out.write_u16(0); // total SPU size (patched at end)
+    out.write_u16(dcsqt_offset);
+    out.write_bytes(&top_field_rle);
+    out.write_bytes(&bottom_field_rle);
+    debug_assert_eq!(out.len(), usize::from(dcsqt_offset));
+
+    // First SP_DCSQ (immediate at PTS: delay = 0)
+    let first_dcsq_start = out.len() as u16;
+    out.write_u16(0); // SP_DCSQ_STM = 0
+    let next_dcsq_ptr_pos = out.len();
+    out.write_u16(first_dcsq_start); // points to self if last DCSQ, else patched below
+
+    let start_cmd = if cfg.forced {
+        SpuCommand::ForceStartDisplay
+    } else {
+        SpuCommand::StartDisplay
+    };
+    let cmds = [
+        start_cmd,
+        SpuCommand::SetColor(cfg.colors),
+        SpuCommand::SetContrast(cfg.contrast),
+        SpuCommand::SetDisplayArea {
+            x_start: cfg.x_start,
+            x_end: cfg.x_start + cfg.width - 1,
+            y_start: cfg.y_start,
+            y_end: cfg.y_start + cfg.height - 1,
+        },
+        SpuCommand::SetPixelOffsets {
+            top_field: top_field_offset,
+            bottom_field: bottom_field_offset,
+        },
+        SpuCommand::End,
+    ];
+    write_dcsq_commands(&cmds, &mut out);
+
+    // Optional second SP_DCSQ to stop display after `duration_ticks`
+    if let Some(ticks) = cfg.duration_ticks {
+        let second_dcsq_start = out.len() as u16;
+        out.patch_u16(next_dcsq_ptr_pos, second_dcsq_start);
+        // SP_DCSQ_STM is in units of 1024 / 90000 seconds (~11.377 ms)
+        let stm = (ticks / 1024).min(u32::from(u16::MAX)) as u16;
+        out.write_u16(stm);
+        out.write_u16(second_dcsq_start); // points to self (end of chain)
+        write_dcsq_commands(&[SpuCommand::StopDisplay, SpuCommand::End], &mut out);
+    }
+
+    // Pad total SPU packet length to even byte count (per spu_notes.txt)
+    if !out.len().is_multiple_of(2) {
+        out.write_u8(0xFF);
+    }
+
+    if out.len() > MAX_SPU_PACKET_BYTES {
+        return Err(EsError::InvalidStream {
+            kind: "SPU",
+            message: format!(
+                "encoded SPU packet size {} exceeds DVD-Video limit of {MAX_SPU_PACKET_BYTES} bytes",
+                out.len()
+            ),
+        });
+    }
+
+    out.patch_u16(0, out.len() as u16);
+    Ok(out.into_vec())
+}
+
+/// A single timed Subpicture Unit from a `.sup` subtitle stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupEvent {
+    /// Presentation timestamp in 90 kHz DVD clock ticks.
+    pub pts_90khz: u64,
+    /// Complete raw DVD-Video SPU packet bytes (starts with 2-byte big-endian size).
+    pub packet: Vec<u8>,
+}
+
+/// Parses a `.sup` subtitle stream (`"SP"` + 8-byte LE 90 kHz PTS + SPU packet).
+pub fn parse_sup_stream(data: &[u8]) -> EsResult<Vec<SupEvent>> {
+    let mut events = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        if pos + 12 > data.len() {
+            return Err(EsError::InvalidStream {
+                kind: "SUP",
+                message: format!("truncated .sup header at byte offset 0x{pos:X}"),
+            });
+        }
+        if &data[pos..pos + 2] != b"SP" {
+            return Err(EsError::InvalidStream {
+                kind: "SUP",
+                message: format!(
+                    "expected `SP` magic at offset 0x{pos:X}, got {:02X?}",
+                    &data[pos..pos + 2]
+                ),
+            });
+        }
+        let pts_90khz = u64::from_le_bytes([
+            data[pos + 2],
+            data[pos + 3],
+            data[pos + 4],
+            data[pos + 5],
+            data[pos + 6],
+            data[pos + 7],
+            data[pos + 8],
+            data[pos + 9],
+        ]);
+        let pkt_start = pos + 10;
+        let pkt_len = usize::from(u16::from_be_bytes([data[pkt_start], data[pkt_start + 1]]));
+        if !(4..=MAX_SPU_PACKET_BYTES).contains(&pkt_len) {
+            return Err(EsError::InvalidStream {
+                kind: "SUP",
+                message: format!(
+                    "invalid SPU packet size {pkt_len} at offset 0x{pkt_start:X} (valid: 4..={MAX_SPU_PACKET_BYTES})"
+                ),
+            });
+        }
+        if pkt_start + pkt_len > data.len() {
+            return Err(EsError::InvalidStream {
+                kind: "SUP",
+                message: format!(
+                    "truncated SPU packet at offset 0x{pkt_start:X} (needed {pkt_len} bytes)"
+                ),
+            });
+        }
+        events.push(SupEvent {
+            pts_90khz,
+            packet: data[pkt_start..pkt_start + pkt_len].to_vec(),
+        });
+        pos = pkt_start + pkt_len;
+    }
+    Ok(events)
+}
+
+/// Serializes timed SPU packets into the standard `.sup` format.
+pub fn write_sup_stream(events: &[SupEvent]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for ev in events {
+        out.extend_from_slice(b"SP");
+        out.extend_from_slice(&ev.pts_90khz.to_le_bytes());
+        out.extend_from_slice(&ev.packet);
+    }
+    out
+}
+
+/// Decodes an uncompressed BMP image (1/4/8-bit indexed or 24/32-bit RGB/RGBA) into a row-major
+/// 2-bit (`0..=3`) pixel buffer suitable for `encode_spu_packet`.
+pub fn decode_bmp_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
+    if data.len() < 54 || &data[0..2] != b"BM" {
+        return Err(EsError::InvalidStream {
+            kind: "BMP",
+            message: "not a valid BMP file".to_string(),
+        });
+    }
+    let pixel_offset = u32::from_le_bytes([data[10], data[11], data[12], data[13]]) as usize;
+    let width = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
+    let height_raw = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
+    let bpp = u16::from_le_bytes([data[28], data[29]]);
+    let compression = u32::from_le_bytes([data[30], data[31], data[32], data[33]]);
+    if compression != 0 || width <= 0 || height_raw == 0 {
+        return Err(EsError::InvalidStream {
+            kind: "BMP",
+            message: format!("unsupported BMP (compression={compression}, {width}x{height_raw})"),
+        });
+    }
+    let w = width.unsigned_abs() as usize;
+    let h = height_raw.unsigned_abs() as usize;
+    let top_down = height_raw < 0;
+    let row_stride = ((w * usize::from(bpp)).div_ceil(8)).div_ceil(4) * 4;
+    if pixel_offset + row_stride * h > data.len() {
+        return Err(EsError::InvalidStream {
+            kind: "BMP",
+            message: "truncated BMP pixel data".to_string(),
+        });
+    }
+
+    let mut out = vec![0u8; w * h];
+    for row_idx in 0..h {
+        let dst_y = if top_down { row_idx } else { h - 1 - row_idx };
+        let src = &data[pixel_offset + row_idx * row_stride..];
+        for x in 0..w {
+            let idx = match bpp {
+                1 => (src[x / 8] >> (7 - (x % 8))) & 1,
+                4 => {
+                    let b = src[x / 2];
+                    (if x % 2 == 0 { b >> 4 } else { b & 0x0F }) & 0x03
+                }
+                8 => src[x] & 0x03,
+                24 => quantize_rgb_to_2bit(src[x * 3 + 2], src[x * 3 + 1], src[x * 3], 255),
+                32 => {
+                    quantize_rgb_to_2bit(src[x * 4 + 2], src[x * 4 + 1], src[x * 4], src[x * 4 + 3])
+                }
+                other => {
+                    return Err(EsError::InvalidStream {
+                        kind: "BMP",
+                        message: format!("unsupported BMP bit depth {other}"),
+                    });
+                }
+            };
+            out[dst_y * w + x] = idx;
+        }
+    }
+    Ok((w as u16, h as u16, out))
+}
+
+fn quantize_rgb_to_2bit(r: u8, g: u8, b: u8, a: u8) -> u8 {
+    if a < 128 {
+        return 0;
+    }
+    let luma = (u16::from(r) * 30 + u16::from(g) * 59 + u16::from(b) * 11) / 100;
+    if luma < 40 {
+        0 // background
+    } else if luma < 128 {
+        1 // pattern
+    } else if luma < 205 {
+        2 // emphasis 1
+    } else {
+        3 // emphasis 2
+    }
+}
+
+/// Decodes a PNG image (indexed palette, grayscale, RGB, or RGBA — including DEFLATE-compressed
+/// `IDAT` streams) into a row-major 2-bit (`0..=3`) pixel buffer suitable for `encode_spu_packet`.
+pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
+    if data.len() < 33 || !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(EsError::InvalidStream {
+            kind: "PNG",
+            message: "not a valid PNG file".to_string(),
+        });
+    }
+    let mut pos = 8usize;
+    let mut width = 0usize;
+    let mut height = 0usize;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut idat = Vec::new();
+
+    while pos + 12 <= data.len() {
+        let len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        let kind = &data[pos + 4..pos + 8];
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(len);
+        if body_end + 4 > data.len() {
+            break;
+        }
+        let body = &data[body_start..body_end];
+        if kind == b"IHDR" && body.len() >= 13 {
+            width = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as usize;
+            height = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as usize;
+            bit_depth = body[8];
+            color_type = body[9];
+        } else if kind == b"IDAT" {
+            idat.extend_from_slice(body);
+        } else if kind == b"IEND" {
+            break;
+        }
+        pos = body_end + 4;
+    }
+
+    if width == 0 || height == 0 || idat.len() < 2 {
+        return Err(EsError::InvalidStream {
+            kind: "PNG",
+            message: "missing IHDR or IDAT data".to_string(),
+        });
+    }
+    // Strip 2-byte zlib header and inflate RFC 1951 DEFLATE stream
+    let raw = inflate_deflate(&idat[2..])?;
+    let channels: usize = match color_type {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        other => {
+            return Err(EsError::InvalidStream {
+                kind: "PNG",
+                message: format!("unsupported PNG color_type {other}"),
+            });
+        }
+    };
+    let bits_per_pixel = usize::from(bit_depth) * channels;
+    let row_bytes = (width * bits_per_pixel).div_ceil(8);
+    let bpp_bytes = bits_per_pixel.div_ceil(8).max(1);
+
+    let mut prev_row = vec![0u8; row_bytes];
+    let mut cur_row = vec![0u8; row_bytes];
+    let mut out = vec![0u8; width * height];
+    let mut rpos = 0usize;
+
+    for y in 0..height {
+        if rpos + 1 + row_bytes > raw.len() {
+            return Err(EsError::InvalidStream {
+                kind: "PNG",
+                message: "truncated decompressed PNG scanline".to_string(),
+            });
+        }
+        let filter = raw[rpos];
+        rpos += 1;
+        cur_row.copy_from_slice(&raw[rpos..rpos + row_bytes]);
+        rpos += row_bytes;
+
+        for i in 0..row_bytes {
+            let a = if i >= bpp_bytes {
+                cur_row[i - bpp_bytes]
+            } else {
+                0
+            };
+            let b = prev_row[i];
+            let c = if i >= bpp_bytes {
+                prev_row[i - bpp_bytes]
+            } else {
+                0
+            };
+            let recon = match filter {
+                1 => cur_row[i].wrapping_add(a),
+                2 => cur_row[i].wrapping_add(b),
+                3 => cur_row[i].wrapping_add(u8::midpoint(a, b)),
+                4 => cur_row[i].wrapping_add(paeth_predictor(a, b, c)),
+                _ => cur_row[i],
+            };
+            cur_row[i] = recon;
+        }
+
+        for x in 0..width {
+            let idx = match (color_type, bit_depth) {
+                (3, 8) => cur_row[x] & 0x03,
+                (3, 4) => {
+                    let byte = cur_row[x / 2];
+                    (if x % 2 == 0 { byte >> 4 } else { byte & 0x0F }) & 0x03
+                }
+                (3, 2) => (cur_row[x / 4] >> (6 - (x % 4) * 2)) & 0x03,
+                (3, 1) => (cur_row[x / 8] >> (7 - (x % 8))) & 1,
+                (0, 8) => cur_row[x] >> 6,
+                (2, 8) => quantize_rgb_to_2bit(
+                    cur_row[x * 3],
+                    cur_row[x * 3 + 1],
+                    cur_row[x * 3 + 2],
+                    255,
+                ),
+                (6, 8) => quantize_rgb_to_2bit(
+                    cur_row[x * 4],
+                    cur_row[x * 4 + 1],
+                    cur_row[x * 4 + 2],
+                    cur_row[x * 4 + 3],
+                ),
+                _ => cur_row[x.min(row_bytes - 1)] & 0x03,
+            };
+            out[y * width + x] = idx;
+        }
+        prev_row.copy_from_slice(&cur_row);
+    }
+
+    Ok((width as u16, height as u16, out))
+}
+
+fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+    let ia = i32::from(a);
+    let ib = i32::from(b);
+    let ic = i32::from(c);
+    let p = ia + ib - ic;
+    let pa = (p - ia).abs();
+    let pb = (p - ib).abs();
+    let pc = (p - ic).abs();
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+/// Auto-detects a PNG or BMP image and encodes it directly into a DVD-Video `SPU` RLE packet.
+pub fn encode_image_to_spu(image_bytes: &[u8], base_cfg: &SpuEncodeConfig) -> EsResult<Vec<u8>> {
+    let (w, h, pixels) = if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        decode_png_to_2bit(image_bytes)?
+    } else if image_bytes.starts_with(b"BM") {
+        decode_bmp_to_2bit(image_bytes)?
+    } else {
+        return Err(EsError::InvalidStream {
+            kind: "SPU-IMG",
+            message: "unsupported image format (expected PNG or BMP)".to_string(),
+        });
+    };
+    let mut cfg = base_cfg.clone();
+    cfg.width = w;
+    cfg.height = h;
+    encode_spu_packet(&pixels, &cfg)
+}
+
+// --- Compact pure-Rust RFC 1951 DEFLATE decompressor (stored, fixed, and dynamic Huffman) ---
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
+
+    fn read_bits(&mut self, n: usize) -> EsResult<u32> {
+        let mut val = 0u32;
+        for i in 0..n {
+            let byte_idx = self.bit_pos / 8;
+            let bit_idx = self.bit_pos % 8;
+            let byte = *self
+                .data
+                .get(byte_idx)
+                .ok_or_else(|| EsError::InvalidStream {
+                    kind: "DEFLATE",
+                    message: "unexpected EOF in DEFLATE stream".to_string(),
+                })?;
+            val |= u32::from((byte >> bit_idx) & 1) << i;
+            self.bit_pos += 1;
+        }
+        Ok(val)
+    }
+
+    fn align_byte(&mut self) {
+        let rem = self.bit_pos % 8;
+        if rem != 0 {
+            self.bit_pos += 8 - rem;
+        }
+    }
+}
+
+struct HuffTable {
+    counts: [u16; 16],
+    symbols: Vec<u16>,
+}
+
+impl HuffTable {
+    fn from_lengths(lengths: &[u8]) -> Self {
+        let mut counts = [0u16; 16];
+        for &l in lengths {
+            if l > 0 && usize::from(l) < 16 {
+                counts[usize::from(l)] += 1;
+            }
+        }
+        let mut offsets = [0usize; 16];
+        let mut total = 0usize;
+        for bits in 1..16 {
+            offsets[bits] = total;
+            total += usize::from(counts[bits]);
+        }
+        let mut symbols = vec![0u16; total];
+        for (sym, &l) in lengths.iter().enumerate() {
+            if l > 0 && usize::from(l) < 16 {
+                symbols[offsets[usize::from(l)]] = sym as u16;
+                offsets[usize::from(l)] += 1;
+            }
+        }
+        Self { counts, symbols }
+    }
+
+    fn decode(&self, br: &mut BitReader<'_>) -> EsResult<u16> {
+        let mut code = 0u32;
+        let mut first = 0u32;
+        let mut index = 0usize;
+        for len in 1..16 {
+            code |= br.read_bits(1)?;
+            let count = u32::from(self.counts[len]);
+            if code < first + count {
+                return Ok(self.symbols[index + (code - first) as usize]);
+            }
+            index += count as usize;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        Err(EsError::InvalidStream {
+            kind: "DEFLATE",
+            message: "invalid Huffman code".to_string(),
+        })
+    }
+}
+
+fn inflate_deflate(data: &[u8]) -> EsResult<Vec<u8>> {
+    const LEN_BASE: [usize; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LEN_EXTRA: [usize; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DIST_BASE: [usize; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DIST_EXTRA: [usize; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    const CL_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    let mut br = BitReader::new(data);
+    let mut out = Vec::new();
+
+    loop {
+        let bfinal = br.read_bits(1)?;
+        let btype = br.read_bits(2)?;
+        if btype == 0 {
+            br.align_byte();
+            let len = br.read_bits(16)? as usize;
+            let _nlen = br.read_bits(16)?;
+            let start = br.bit_pos / 8;
+            if start + len > data.len() {
+                return Err(EsError::InvalidStream {
+                    kind: "DEFLATE",
+                    message: "truncated stored block".to_string(),
+                });
+            }
+            out.extend_from_slice(&data[start..start + len]);
+            br.bit_pos += len * 8;
+        } else if btype == 1 || btype == 2 {
+            let (lit_tbl, dist_tbl) = if btype == 1 {
+                let mut lit_lens = vec![0u8; 288];
+                lit_lens[0..144].fill(8);
+                lit_lens[144..256].fill(9);
+                lit_lens[256..280].fill(7);
+                lit_lens[280..288].fill(8);
+                let dist_lens = vec![5u8; 32];
+                (
+                    HuffTable::from_lengths(&lit_lens),
+                    HuffTable::from_lengths(&dist_lens),
+                )
+            } else {
+                let hlit = br.read_bits(5)? as usize + 257;
+                let hdist = br.read_bits(5)? as usize + 1;
+                let hclen = br.read_bits(4)? as usize + 4;
+                let mut cl_lens = [0u8; 19];
+                for i in 0..hclen {
+                    cl_lens[CL_ORDER[i]] = br.read_bits(3)? as u8;
+                }
+                let cl_tbl = HuffTable::from_lengths(&cl_lens);
+                let mut lengths = Vec::with_capacity(hlit + hdist);
+                while lengths.len() < hlit + hdist {
+                    let sym = cl_tbl.decode(&mut br)?;
+                    match sym {
+                        0..=15 => lengths.push(sym as u8),
+                        16 => {
+                            let rep = br.read_bits(2)? as usize + 3;
+                            let prev = lengths.last().copied().unwrap_or(0);
+                            lengths.resize(lengths.len() + rep, prev);
+                        }
+                        17 => {
+                            let rep = br.read_bits(3)? as usize + 3;
+                            lengths.resize(lengths.len() + rep, 0);
+                        }
+                        18 => {
+                            let rep = br.read_bits(7)? as usize + 11;
+                            lengths.resize(lengths.len() + rep, 0);
+                        }
+                        _ => break,
+                    }
+                }
+                (
+                    HuffTable::from_lengths(&lengths[..hlit]),
+                    HuffTable::from_lengths(&lengths[hlit..hlit + hdist]),
+                )
+            };
+
+            loop {
+                let sym = lit_tbl.decode(&mut br)?;
+                match sym.cmp(&256) {
+                    std::cmp::Ordering::Less => out.push(sym as u8),
+                    std::cmp::Ordering::Equal => break,
+                    std::cmp::Ordering::Greater => {
+                        let li = usize::from(sym - 257);
+                        let length = LEN_BASE[li] + br.read_bits(LEN_EXTRA[li])? as usize;
+                        let di = usize::from(dist_tbl.decode(&mut br)?);
+                        let dist = DIST_BASE[di] + br.read_bits(DIST_EXTRA[di])? as usize;
+                        if dist == 0 || dist > out.len() {
+                            return Err(EsError::InvalidStream {
+                                kind: "DEFLATE",
+                                message: "invalid back-reference distance".to_string(),
+                            });
+                        }
+                        for _ in 0..length {
+                            let b = out[out.len() - dist];
+                            out.push(b);
+                        }
+                    }
+                }
+            }
+        } else {
+            return Err(EsError::InvalidStream {
+                kind: "DEFLATE",
+                message: "invalid DEFLATE block type 3".to_string(),
+            });
+        }
+        if bfinal != 0 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Decoded DVD-Video Subpicture Unit (`SPU`) ready for live CLUT preview rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedSpu {
+    pub x_start: u16,
+    pub y_start: u16,
+    pub width: u16,
+    pub height: u16,
+    /// `[emp2, emp1, pattern, background]` CLUT indices (`0..=15`).
+    pub colors: [u8; 4],
+    /// `[emp2, emp1, pattern, background]` 4-bit alpha contrast (`0..=15`).
+    pub contrast: [u8; 4],
+    pub forced: bool,
+    /// Row-major `width * height` 2-bit pixel values (`0 = bg, 1 = pattern, 2 = emp1, 3 = emp2`).
+    pub pixels: Vec<u8>,
+}
+
+/// Decodes a DVD-Video SPU packet's `SP_DCSQT` commands and interlaced 2-bit RLE bitmap.
+pub fn decode_spu_packet(packet: &[u8]) -> EsResult<DecodedSpu> {
+    if packet.len() < 8 {
+        return Err(EsError::InvalidStream {
+            kind: "SPU",
+            message: "SPU packet shorter than 8 bytes".to_string(),
+        });
+    }
+    let dcsqt_offset = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+    if dcsqt_offset < 4 || dcsqt_offset + 4 >= packet.len() {
+        return Err(EsError::InvalidStream {
+            kind: "SPU",
+            message: format!("invalid SP_DCSQT offset {dcsqt_offset}"),
+        });
+    }
+
+    let mut r = quark_spec::io::Reader::new(&packet[dcsqt_offset + 4..]);
+    let cmds =
+        quark_spec::spu::parse_dcsq_commands(&mut r).map_err(|e| EsError::InvalidStream {
+            kind: "SPU",
+            message: format!("parse SP_DCSQ: {e}"),
+        })?;
+
+    let mut x_start = 0u16;
+    let mut y_start = 0u16;
+    let mut width = 0u16;
+    let mut height = 0u16;
+    let mut colors = [3u8, 2, 1, 0];
+    let mut contrast = [15u8, 15, 15, 0];
+    let mut forced = false;
+    let mut top_off = 4usize;
+    let mut bot_off = 4usize;
+
+    for cmd in cmds {
+        match cmd {
+            SpuCommand::ForceStartDisplay => forced = true,
+            SpuCommand::SetColor(c) => colors = c,
+            SpuCommand::SetContrast(a) => contrast = a,
+            SpuCommand::SetDisplayArea {
+                x_start: xs,
+                x_end: xe,
+                y_start: ys,
+                y_end: ye,
+            } => {
+                x_start = xs;
+                y_start = ys;
+                width = xe.saturating_sub(xs).saturating_add(1);
+                height = ye.saturating_sub(ys).saturating_add(1);
+            }
+            SpuCommand::SetPixelOffsets {
+                top_field,
+                bottom_field,
+            } => {
+                top_off = usize::from(top_field);
+                bot_off = usize::from(bottom_field);
+            }
+            _ => {}
+        }
+    }
+
+    let w = usize::from(width);
+    let h = usize::from(height);
+    if w == 0 || h == 0 || w > 720 || h > 576 {
+        return Err(EsError::InvalidStream {
+            kind: "SPU",
+            message: format!("invalid SPU display area {w}x{h}"),
+        });
+    }
+
+    let mut pixels = vec![0u8; w * h];
+    let mut top_pos = top_off.min(packet.len());
+    let mut bot_pos = bot_off.min(packet.len());
+
+    for y in 0..h {
+        let pos = if y % 2 == 0 {
+            &mut top_pos
+        } else {
+            &mut bot_pos
+        };
+        if *pos >= dcsqt_offset {
+            break;
+        }
+        if let Ok((line, consumed)) =
+            quark_spec::spu::decode_rle_scanline(&packet[*pos..dcsqt_offset], w)
+        {
+            pixels[y * w..(y + 1) * w].copy_from_slice(&line[..w]);
+            *pos += consumed.max(1);
+        } else {
+            break;
+        }
+    }
+
+    Ok(DecodedSpu {
+        x_start,
+        y_start,
+        width,
+        height,
+        colors,
+        contrast,
+        forced,
+        pixels,
+    })
+}
+
+impl DecodedSpu {
+    /// Renders this decoded SPU bitmap using a 16-entry `PGC_CLUT` (`0x00YYCbCr`) into a
+    /// transparent 32-bit RGBA PNG byte buffer (pure Rust, zero external dependencies).
+    #[allow(clippy::cast_sign_loss)]
+    pub fn to_rgba_png_bytes(&self, clut: &[u32; 16]) -> Vec<u8> {
+        let width = usize::from(self.width);
+        let height = usize::from(self.height);
+
+        // Precompute RGBA for the 4 2-bit pixel values:
+        // pixel 0 -> background (`colors[3]`, `contrast[3]`)
+        // pixel 1 -> pattern    (`colors[2]`, `contrast[2]`)
+        // pixel 2 -> emp1       (`colors[1]`, `contrast[1]`)
+        // pixel 3 -> emp2       (`colors[0]`, `contrast[0]`)
+        let mut lut = [[0u8; 4]; 4];
+        for (px, entry) in lut.iter_mut().enumerate() {
+            let slot = 3 - px;
+            let clut_idx = usize::from(self.colors[slot] & 0x0F);
+            let word = clut[clut_idx];
+            let yv = f64::from((word >> 16) & 0xFF) - 16.0;
+            let cr = f64::from((word >> 8) & 0xFF) - 128.0;
+            let cb = f64::from(word & 0xFF) - 128.0;
+            let red = (1.164 * yv + 1.596 * cr).clamp(0.0, 255.0) as u8;
+            let green = (1.164 * yv - 0.392 * cb - 0.813 * cr).clamp(0.0, 255.0) as u8;
+            let blue = (1.164 * yv + 2.017 * cb).clamp(0.0, 255.0) as u8;
+            let alpha = (self.contrast[slot] & 0x0F) * 17;
+            *entry = [red, green, blue, alpha];
+        }
+
+        // Build raw PNG scanlines (filter byte 0 + RGBA pixels per row)
+        let row_bytes = 1 + width * 4;
+        let mut raw = Vec::with_capacity(row_bytes * height);
+        for y in 0..height {
+            raw.push(0u8); // filter type None
+            for x in 0..width {
+                let px = usize::from(self.pixels[y * width + x] & 0x03);
+                raw.extend_from_slice(&lut[px]);
+            }
+        }
+
+        // Wrap raw scanlines in valid RFC 1950 zlib stream using uncompressed DEFLATE blocks
+        let mut zlib = Vec::with_capacity(raw.len() + 64);
+        zlib.push(0x78); // CMF: DEFLATE, 32K window
+        zlib.push(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0)
+        let mut offset = 0usize;
+        while offset < raw.len() {
+            let chunk_len = (raw.len() - offset).min(65_535);
+            let is_final = u8::from(offset + chunk_len >= raw.len());
+            zlib.push(is_final); // BFINAL | BTYPE=00 (stored)
+            let len16 = chunk_len as u16;
+            zlib.extend_from_slice(&len16.to_le_bytes());
+            zlib.extend_from_slice(&(!len16).to_le_bytes());
+            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
+            offset += chunk_len;
+        }
+        // Adler-32 checksum
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in &raw {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+        let mut png = Vec::with_capacity(zlib.len() + 64);
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&u32::from(self.width).to_be_bytes());
+        ihdr.extend_from_slice(&u32::from(self.height).to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        write_png_chunk(&mut png, *b"IHDR", &ihdr);
+        write_png_chunk(&mut png, *b"IDAT", &zlib);
+        write_png_chunk(&mut png, *b"IEND", &[]);
+        png
+    }
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(data);
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in kind.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}

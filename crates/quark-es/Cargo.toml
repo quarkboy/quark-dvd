@@ -1,0 +1,13 @@
+[package]
+name = "quark-es"
+description = "DVD-Video elementary stream parsers, compliance validators, and SPU packet encoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+quark-mpeg2 = { path = "../quark-mpeg2" }
+
+[lints]
+workspace = true

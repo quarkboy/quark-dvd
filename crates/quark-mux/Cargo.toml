@@ -1,0 +1,16 @@
+[package]
+name = "quark-mux"
+description = "Deterministic P-STD-accurate DVD-Video Program Stream (.VOB) multiplexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+quark-spec = { path = "../quark-spec" }
+quark-es = { path = "../quark-es" }
+
+[dev-dependencies]
+quark-verify = { path = "../quark-verify" }
+
+[lints]
+workspace = true

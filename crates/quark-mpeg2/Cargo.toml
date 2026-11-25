@@ -1,0 +1,11 @@
+[package]
+name = "quark-mpeg2"
+description = "Pure-Rust ISO/IEC 13818-2 MP@ML MPEG-2 software decoder and broadcast-grade DVD-Video encoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
