@@ -314,7 +314,29 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                     if !payload.is_empty() && payload.len() + f.len > max_bytes {
                         break;
                     }
-                    payload.extend_from_slice(&track.data[f.offset..f.offset + f.len]);
+                    let raw = &track.data[f.offset..f.offset + f.len];
+                    if track.info.coding_mode == AudioCodingMode::Lpcm {
+                        // DVD-Video LPCM is big-endian (WAV is little-endian).
+                        match track.info.bits_per_sample {
+                            24 => {
+                                // DVD 24-bit LPCM packs 2 sample groups (6 bytes per sample pair) as
+                                // [Hi0, Mid0, Hi1, Mid1, Lo0, Lo1] per 2-sample pair.
+                                for chunk in raw.as_chunks::<6>().0 {
+                                    payload.extend_from_slice(&[
+                                        chunk[2], chunk[1], chunk[5], chunk[4], chunk[0], chunk[3],
+                                    ]);
+                                }
+                            }
+                            _ => {
+                                for pair in raw.as_chunks::<2>().0 {
+                                    payload.push(pair[1]);
+                                    payload.push(pair[0]);
+                                }
+                            }
+                        }
+                    } else {
+                        payload.extend_from_slice(raw);
+                    }
                     *cursor_pts += u64::from(f.duration_ticks);
                     *cursor_frame += 1;
                     frame_count = frame_count.saturating_add(1);
@@ -339,37 +361,72 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                         0xBD,
                         Some(vec![0x88 + (track_idx as u8), frame_count, 0x00, 0x01]),
                     ),
-                    AudioCodingMode::Lpcm => (
-                        0xBD,
-                        Some(vec![
-                            0xA0 + (track_idx as u8),
-                            frame_count,
-                            0x00,
-                            0x04,
-                            0x00,
-                            (track.info.channels.saturating_sub(1)) & 0x07,
-                            0x80,
-                        ]),
-                    ),
+                    AudioCodingMode::Lpcm => {
+                        let quant = match track.info.bits_per_sample {
+                            20 => 1u8,
+                            24 => 2u8,
+                            _ => 0u8,
+                        };
+                        let fs = u8::from(track.info.sample_rate_hz >= 96_000);
+                        let ch = track.info.channels.saturating_sub(1) & 0x07;
+                        (
+                            0xBD,
+                            Some(vec![
+                                0xA0 + (track_idx as u8),
+                                frame_count,
+                                0x00,
+                                0x04,
+                                0x00,
+                                (quant << 6) | (fs << 4) | ch,
+                                0x80,
+                            ]),
+                        )
+                    }
                     _ => (0xC0 + (track_idx as u8), None),
                 };
 
-                let written = write_pes_pack(
-                    vob_bytes,
-                    PackHeader {
-                        scr_base,
-                        scr_ext,
-                        mux_rate: DVD_MUX_RATE,
-                        stuffing_len: 0,
-                    },
-                    stream_id,
-                    sub_hdr.as_deref(),
-                    Some(first_frame_pts),
-                    None,
-                    &payload,
-                );
-                pstd.push_audio(track_idx, scr_base, first_frame_pts, written);
-                clock.advance_pack();
+                let mut sent = 0usize;
+                while sent < payload.len() {
+                    let (p_scr_base, p_scr_ext) = if sent == 0 {
+                        (scr_base, scr_ext)
+                    } else {
+                        clock.scr()
+                    };
+                    let mut cont_hdr = sub_hdr.clone();
+                    if sent > 0
+                        && let Some(h) = cont_hdr.as_mut()
+                        && h.len() >= 4
+                    {
+                        // Continuation pack: no new frame starts in this pack
+                        h[1] = 0;
+                        h[2] = 0;
+                        h[3] = 0;
+                    }
+                    let written = write_pes_pack(
+                        vob_bytes,
+                        PackHeader {
+                            scr_base: p_scr_base,
+                            scr_ext: p_scr_ext,
+                            mux_rate: DVD_MUX_RATE,
+                            stuffing_len: 0,
+                        },
+                        stream_id,
+                        cont_hdr.as_deref(),
+                        if sent == 0 {
+                            Some(first_frame_pts)
+                        } else {
+                            None
+                        },
+                        None,
+                        &payload[sent..],
+                    );
+                    if written == 0 {
+                        break;
+                    }
+                    pstd.push_audio(track_idx, p_scr_base, first_frame_pts, written);
+                    clock.advance_pack();
+                    sent += written;
+                }
             }
         };
 
@@ -504,8 +561,13 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
         }
 
         let eltm = ticks_to_dvd_time(rec.cell_elapsed_ticks, frame_rate);
-        let hli = if i == 0 {
-            job.hli.clone().unwrap_or_default()
+        let hli = if let Some(base_hli) = &job.hli {
+            let mut copy = base_hli.clone();
+            if i > 0 {
+                // HLI continuation (`hli_ss = 2`) keeps motion-menu buttons active across VOBUs
+                copy.gi.hli_ss = 2;
+            }
+            copy
         } else {
             Hli::default()
         };

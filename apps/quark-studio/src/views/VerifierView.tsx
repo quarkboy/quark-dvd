@@ -33,7 +33,7 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
   const hovered = hoverIdx !== null && samples[hoverIdx] ? samples[hoverIdx] : null;
   const vidPeakPct = ((analysis.peakVideoBufBytes / (232 * 1024)) * 100).toFixed(1);
   const audPeakPct = ((analysis.peakAudioBufBytes / (4 * 1024)) * 100).toFixed(1);
-  const spuPeakPct = ((analysis.peakSpuBufBytes / 53_220) * 100).toFixed(1);
+  const spuPeakPct = ((analysis.peakSpuBufBytes / 53_248) * 100).toFixed(1);
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
@@ -41,10 +41,10 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
         <div>
           <h3 style={{ margin: 0 }}>Hardware Playback P-STD Buffer &amp; Bitrate Analysis</h3>
           <div className="mono" style={{ color: "var(--muted)", fontSize: 11, marginTop: 2 }}>
-            Simulated against DVD-Video Book Part 3 P-STD limits (232 KiB Video · 4 KiB Audio · 53.2 KB SPU · 10.08 Mbps Mux)
+            Simulated against DVD-Video Book Part 3 P-STD limits (232 KiB Video · 4 KiB Audio · 52 KiB SPU · 10.08 Mbps Mux)
           </div>
         </div>
-        <span className={`badge ${analysis.underflowCount === 0 && analysis.overflowCount === 0 && analysis.peakMuxMbps <= 10.1 ? "ok" : "err"}`}>
+        <span className={`badge ${analysis.underflowCount === 0 && analysis.overflowCount === 0 && analysis.peakMuxMbps <= 10.08 ? "ok" : "err"}`}>
           {analysis.underflowCount} Underflow(s) · {analysis.overflowCount} Overflow(s)
         </span>
       </div>
@@ -53,7 +53,7 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
       <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(120px, 1fr))", gap: 8, fontSize: 12 }}>
         <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
           <div style={{ color: "var(--muted)", fontSize: 10.5 }}>PEAK 1s MUX BITRATE</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: analysis.peakMuxMbps > 10.1 ? "var(--err)" : "var(--accent)", marginTop: 2 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: analysis.peakMuxMbps > 10.08 ? "var(--err)" : "var(--accent)", marginTop: 2 }}>
             {analysis.peakMuxMbps.toFixed(2)} <span style={{ fontSize: 11, fontWeight: 400 }}>/ 10.08 Mbps</span>
           </div>
         </div>
@@ -213,23 +213,43 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
 
 export function VerifierView({ discPath }: { discPath: string }) {
   const [report, setReport] = useState<VerifyReport | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string>("");
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState<"all" | "error" | "warning" | "info">("all");
 
   const onRun = async () => {
+    if (!discPath.trim()) {
+      setErrorMsg("Select an .ISO image or VIDEO_TS folder in the top bar first.");
+      return;
+    }
     setRunning(true);
+    setErrorMsg("");
     try {
       setReport(await verifyDisc(discPath));
+    } catch (e) {
+      setErrorMsg(`Verification failed: ${String(e)}`);
     } finally {
       setRunning(false);
     }
   };
 
   useEffect(() => {
+    let cancelled = false;
+    setReport(null);
+    setErrorMsg("");
     // Auto-populate preview telemetry in browser-only preview mode; in desktop app user clicks Run Full Verification
     if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
-      void verifyDisc(discPath).then(setReport);
+      void verifyDisc(discPath)
+        .then((r) => {
+          if (!cancelled) setReport(r);
+        })
+        .catch((e) => {
+          if (!cancelled) setErrorMsg(`Verification failed: ${String(e)}`);
+        });
     }
+    return () => {
+      cancelled = true;
+    };
   }, [discPath]);
 
   const visible = report
@@ -240,6 +260,7 @@ export function VerifierView({ discPath }: { discPath: string }) {
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
+      {errorMsg && <div className="badge err">{errorMsg}</div>}
       <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h3 style={{ margin: 0 }}>DVD-Video Compliance Verifier (quark-verify)</h3>

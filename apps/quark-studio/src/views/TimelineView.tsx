@@ -65,6 +65,11 @@ export function TimelineView({ discPath, project, onChangeProject, onBrowse, onO
   const [selectedClutIdx, setSelectedClutIdx] = useState<number>(1);
 
   useEffect(() => {
+    if (!discPath.trim()) {
+      setActiveDisc(null);
+      setLbReport(null);
+      return;
+    }
     inspectDisc(discPath).then(setActiveDisc).catch(() => setActiveDisc(null));
     planLayerBreak(discPath).then(setLbReport).catch(() => setLbReport(null));
   }, [discPath]);

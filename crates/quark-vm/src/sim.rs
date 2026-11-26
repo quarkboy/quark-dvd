@@ -239,11 +239,13 @@ impl VmSimulator {
                 "not currently playing a title".to_string(),
             ));
         };
-        let post_cmds = self
-            .disc
-            .vts_list
-            .get(usize::from(vts_nr - 1))
-            .and_then(|v| v.pgcit.entries.get(usize::from(pgcn - 1)))
+        let post_cmds = vts_nr
+            .checked_sub(1)
+            .and_then(|vi| self.disc.vts_list.get(usize::from(vi)))
+            .and_then(|v| {
+                pgcn.checked_sub(1)
+                    .and_then(|pi| v.pgcit.entries.get(usize::from(pi)))
+            })
             .map_or_default(|e| e.pgc.commands.post_commands.clone());
         self.trace.push(format!(
             "TITLE END (VTS {vts_nr}, PGC {pgcn}) -> Post commands"

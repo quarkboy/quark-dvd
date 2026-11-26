@@ -1,5 +1,7 @@
 //! `quark` CLI — inspect, verify, and generate synthetic DVD-Video structures.
 
+mod args;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,14 +44,7 @@ fn main() -> ExitCode {
             };
             cmd_inspect(Path::new(target))
         }
-        "verify" => {
-            let Some(target) = args.get(1) else {
-                eprintln!("error: missing path for `verify`");
-                print_usage();
-                return ExitCode::FAILURE;
-            };
-            cmd_verify(Path::new(target))
-        }
+        "verify" => cmd_verify(&args[1..]),
         "probe" => {
             let Some(target) = args.get(1) else {
                 eprintln!("error: missing elementary stream path for `probe`");
@@ -166,7 +161,7 @@ fn print_usage() {
          \tquark inject-bov <IN.VOB> -o <OUT.VOB> --start <PTM> --end <PTM> [--select-end <PTM>] [--rect x1,y1,x2,y2] [--cmd <QVM>]\n\
          \tquark mux-angles -o <OUT.VOB> <ANGLE1.m2v> <ANGLE2.m2v> [...]\n\
          \tquark export-ddp <DISC.ISO> -o <DDP_DIR> --layer0 <SECTORS> [--otp|--ptp] [--volume <ID>] [--mds <OUT.mds>]\n\
-         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
+         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
          \tquark decode-video <IN.m2v|.VOB> -o <OUT.y4m> [--frames N]\n\
          \tquark gen-fixture <OUT_DIR> [--standard ntsc|pal]",
         env!("CARGO_PKG_VERSION")
@@ -897,16 +892,59 @@ fn cmd_vm_sim(path: &Path) -> ExitCode {
     }
 }
 
-fn cmd_verify(path: &Path) -> ExitCode {
-    let report = verify_video_ts(path);
-    for diag in &report.diagnostics {
-        println!("{diag}");
+fn cmd_verify(raw_args: &[String]) -> ExitCode {
+    let mut cursor = args::ArgCursor::new(raw_args);
+    let mut target: Option<&str> = None;
+    let mut json_out = false;
+    while let Some(arg) = cursor.next() {
+        match arg {
+            "--json" => json_out = true,
+            other if other.starts_with('-') => {
+                eprintln!("error: unknown option `{other}` for `verify`");
+                return ExitCode::FAILURE;
+            }
+            path => target = Some(path),
+        }
     }
-    println!(
-        "Verification finished: {} error(s), {} warning(s).",
-        report.error_count(),
-        report.warning_count()
-    );
+    let Some(target) = target else {
+        eprintln!("error: missing path for `verify`");
+        print_usage();
+        return ExitCode::FAILURE;
+    };
+    let report = verify_video_ts(Path::new(target));
+    if json_out {
+        let mut w = quark_json::JsonWriter::new_pretty(2);
+        w.object(|o| {
+            o.field("ok", report.is_ok());
+            o.field("errors", report.error_count());
+            o.field("warnings", report.warning_count());
+            o.field_array("diagnostics", |a| {
+                for d in &report.diagnostics {
+                    let sev = match d.severity {
+                        quark_verify::Severity::Info => "info",
+                        quark_verify::Severity::Warning => "warning",
+                        quark_verify::Severity::Error => "error",
+                    };
+                    a.elem_object(|do_| {
+                        do_.field("severity", sev);
+                        do_.field("code", d.code);
+                        do_.field("location", d.location.as_str());
+                        do_.field("message", d.message.as_str());
+                    });
+                }
+            });
+        });
+        println!("{}", w.finish());
+    } else {
+        for diag in &report.diagnostics {
+            println!("{diag}");
+        }
+        println!(
+            "Verification finished: {} error(s), {} warning(s).",
+            report.error_count(),
+            report.warning_count()
+        );
+    }
     if report.is_ok() {
         ExitCode::SUCCESS
     } else {
@@ -2048,6 +2086,31 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
                     filters.chroma_shift_y = sy.parse().unwrap_or(0);
                 }
                 i += 2;
+            }
+            "--gop-mode" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("error: `--gop-mode` requires `auto` or `closed`");
+                    return ExitCode::FAILURE;
+                };
+                match val.to_ascii_lowercase().as_str() {
+                    "auto" | "variable" | "open" => cfg.closed_gop = false,
+                    "closed" | "strict" => cfg.closed_gop = true,
+                    other => {
+                        eprintln!(
+                            "error: unknown `--gop-mode` `{other}` (expected `auto` or `closed`)"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+                i += 2;
+            }
+            "--open-gop" => {
+                cfg.closed_gop = false;
+                i += 1;
+            }
+            "--closed-gop" => {
+                cfg.closed_gop = true;
+                i += 1;
             }
             "--chapters" => {
                 let Some(path) = args.get(i + 1) else {

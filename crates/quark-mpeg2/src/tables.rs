@@ -34,6 +34,76 @@ pub enum QuantMatrixPreset {
 }
 
 impl QuantMatrixPreset {
+    /// All built-in quantization matrix presets in UI display order.
+    pub const ALL: &'static [Self] = &[
+        Self::HcMpeg,
+        Self::MpegDefault,
+        Self::Hc,
+        Self::Fox1,
+        Self::Avamat6,
+        Self::Qlb,
+        Self::Anime,
+    ];
+
+    /// Stable machine identifier used in CLI flags, `.quark.json`, and Studio IPC.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::HcMpeg => "hc-mpeg",
+            Self::MpegDefault => "mpeg-default",
+            Self::Hc => "hc",
+            Self::Fox1 => "fox1",
+            Self::Avamat6 => "avamat6",
+            Self::Qlb => "qlb",
+            Self::Anime => "anime",
+        }
+    }
+
+    /// Human-readable display label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::HcMpeg => "Quark Balanced (Default)",
+            Self::MpegDefault => "MPEG-2 Standard (ISO 13818-2)",
+            Self::Hc => "DVD General Purpose",
+            Self::Fox1 => "Fox1 (High-Bitrate Cinema)",
+            Self::Avamat6 => "Avamat6 (Mid-Bitrate Balanced)",
+            Self::Qlb => "QLB (Low-Bitrate Smooth)",
+            Self::Anime => "Anime / 2D Cel-Shaded",
+        }
+    }
+
+    /// Short description of when to use this preset.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::HcMpeg => {
+                "Standard intra + gentle 16..33 non-intra roll-off; best all-around 2–8 Mbps."
+            }
+            Self::MpegDefault => {
+                "ISO/IEC 13818-2 standard intra matrix and flat-16 non-intra matrix."
+            }
+            Self::Hc => "General-purpose DVD matrix tuned for balanced detail and compression.",
+            Self::Fox1 => "High-detail preservation for 6–9.8 Mbps cinema masters.",
+            Self::Avamat6 => "Balanced mid-bitrate DVD matrix for 3.5–6 Mbps encodes.",
+            Self::Qlb => "Smooth low-bitrate matrix for 2–4 Mbps; minimizes mosquito noise.",
+            Self::Anime => {
+                "Flat high-freq intra prevents ink-line ringing; clean inter preserves flat cel fills."
+            }
+        }
+    }
+
+    /// Parses a preset from its string ID (accepts common aliases).
+    pub fn from_id(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "hc-mpeg" | "hcmpeg" | "default" | "balanced" => Some(Self::HcMpeg),
+            "mpeg-default" | "mpeg" | "standard" => Some(Self::MpegDefault),
+            "hc" | "general" => Some(Self::Hc),
+            "fox1" | "fox" => Some(Self::Fox1),
+            "avamat6" | "avamat" => Some(Self::Avamat6),
+            "qlb" => Some(Self::Qlb),
+            "anime" | "cel" => Some(Self::Anime),
+            _ => None,
+        }
+    }
+
     pub fn matrices(self) -> ([u8; 64], [u8; 64]) {
         match self {
             Self::HcMpeg => (DEFAULT_INTRA_QM, HC_MPEG_NON_INTRA_QM),

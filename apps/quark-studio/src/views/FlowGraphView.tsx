@@ -3,9 +3,11 @@ import {
   DiscInspect,
   NavGraphData,
   NavGraphNode,
+  QuarkProject,
   extractNavGraph,
   inspectDisc,
 } from "../api/quark";
+import { buildProjectNavGraph } from "../domain/projectNavGraph";
 
 const COL_X: Record<NavGraphNode["domain"], number> = {
   FP: 24,
@@ -25,29 +27,62 @@ const NODE_W = 190;
 const NODE_H = 54;
 const ROW_GAP = 16;
 
-export function FlowGraphView({ discPath }: { discPath: string }) {
+interface FlowGraphProps {
+  discPath: string;
+  project: QuarkProject;
+  onOpenIso?: () => void;
+  onOpenFolder?: () => void;
+  onOpenTemplates?: () => void;
+}
+
+export function FlowGraphView({
+  discPath,
+  project,
+  onOpenIso,
+  onOpenFolder,
+  onOpenTemplates,
+}: FlowGraphProps) {
   const [disc, setDisc] = useState<DiscInspect | null>(null);
-  const [graph, setGraph] = useState<NavGraphData | null>(null);
+  const [discGraph, setDiscGraph] = useState<NavGraphData | null>(null);
+  const [sourceMode, setSourceMode] = useState<"project" | "disc">("project");
   const [error, setError] = useState<string | null>(null);
   const [vtsFilter, setVtsFilter] = useState<number>(0); // 0 = All VTS
   const [selectedId, setSelectedId] = useState<string>("FP");
   const [viewQvm, setViewQvm] = useState<boolean>(false);
 
+  const projectGraph = useMemo(() => buildProjectNavGraph(project), [project]);
+
   useEffect(() => {
     setError(null);
+    if (!discPath.trim()) {
+      setDisc(null);
+      setDiscGraph(null);
+      setSourceMode("project");
+      return;
+    }
+    let cancelled = false;
+    setSourceMode("disc");
     Promise.all([inspectDisc(discPath), extractNavGraph(discPath)])
       .then(([d, g]) => {
+        if (cancelled) return;
         setDisc(d);
-        setGraph(g);
+        setDiscGraph(g);
         setVtsFilter(0);
         setSelectedId("FP");
       })
       .catch((e) => {
+        if (cancelled) return;
         setDisc(null);
-        setGraph(null);
+        setDiscGraph(null);
         setError(String(e));
       });
+    return () => {
+      cancelled = true;
+    };
   }, [discPath]);
+
+  const activeMode: "project" | "disc" = sourceMode === "disc" && discPath.trim() ? "disc" : "project";
+  const graph = activeMode === "disc" ? discGraph : projectGraph;
 
   const { visibleNodes, positions, svgHeight, visibleEdges } = useMemo(() => {
     if (!graph) {
@@ -91,32 +126,89 @@ export function FlowGraphView({ discPath }: { discPath: string }) {
     <div style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 16 }}>
       <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <h3 style={{ margin: 0 }}>
-            DVD-Video Navigation Graph
-            {graph ? ` (${visibleNodes.length} PGCs · ${visibleEdges.length} edges)` : ""}
-          </h3>
-          {graph && graph.vtsCount > 1 && (
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-              <button
-                className={vtsFilter === 0 ? "primary" : "secondary"}
-                style={{ padding: "3px 8px", fontSize: 11 }}
-                onClick={() => setVtsFilter(0)}
-              >
-                All ({graph.vtsCount} VTS)
-              </button>
-              {Array.from({ length: graph.vtsCount }, (_, i) => i + 1).map((v) => (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0 }}>
+              DVD-Video Navigation Graph
+              {graph ? ` (${visibleNodes.length} PGCs · ${visibleEdges.length} edges)` : ""}
+            </h3>
+            <span className={`badge ${activeMode === "disc" ? "ok" : "warn"}`}>
+              {activeMode === "disc" ? "Compiled Disc / ISO" : `Project: ${project.meta.name}`}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+            {discPath.trim() && (
+              <>
                 <button
-                  key={v}
-                  className={vtsFilter === v ? "primary" : "secondary"}
+                  type="button"
+                  className={activeMode === "project" ? "primary" : "secondary"}
                   style={{ padding: "3px 8px", fontSize: 11 }}
-                  onClick={() => setVtsFilter(v)}
+                  onClick={() => setSourceMode("project")}
                 >
-                  VTS {v}
+                  Project
                 </button>
-              ))}
-            </div>
-          )}
+                <button
+                  type="button"
+                  className={activeMode === "disc" ? "primary" : "secondary"}
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() => setSourceMode("disc")}
+                >
+                  Compiled Disc
+                </button>
+              </>
+            )}
+            {onOpenTemplates && (
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: "3px 8px", fontSize: 11 }}
+                onClick={onOpenTemplates}
+              >
+                Templates…
+              </button>
+            )}
+            {!discPath.trim() && onOpenIso && (
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: "3px 8px", fontSize: 11 }}
+                onClick={onOpenIso}
+              >
+                Open ISO…
+              </button>
+            )}
+            {!discPath.trim() && onOpenFolder && (
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: "3px 8px", fontSize: 11 }}
+                onClick={onOpenFolder}
+              >
+                Open Folder…
+              </button>
+            )}
+          </div>
         </div>
+        {graph && graph.vtsCount > 1 && (
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+            <button
+              className={vtsFilter === 0 ? "primary" : "secondary"}
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              onClick={() => setVtsFilter(0)}
+            >
+              All ({graph.vtsCount} VTS)
+            </button>
+            {Array.from({ length: graph.vtsCount }, (_, i) => i + 1).map((v) => (
+              <button
+                key={v}
+                className={vtsFilter === v ? "primary" : "secondary"}
+                style={{ padding: "3px 8px", fontSize: 11 }}
+                onClick={() => setVtsFilter(v)}
+              >
+                VTS {v}
+              </button>
+            ))}
+          </div>
+        )}
 
         {error && <div className="badge err">{error}</div>}
 

@@ -18,6 +18,7 @@ pub enum Mpeg2Error {
     InvalidBitstream(String),
     InvalidInput(String),
     Unsupported(String),
+    Cancelled,
 }
 
 impl fmt::Display for Mpeg2Error {
@@ -26,6 +27,7 @@ impl fmt::Display for Mpeg2Error {
             Self::InvalidBitstream(m) => write!(f, "MPEG-2 bitstream error: {m}"),
             Self::InvalidInput(m) => write!(f, "MPEG-2 input error: {m}"),
             Self::Unsupported(m) => write!(f, "MPEG-2 unsupported feature: {m}"),
+            Self::Cancelled => write!(f, "MPEG-2 encode cancelled"),
         }
     }
 }

@@ -230,9 +230,22 @@ pub fn decode_bmp_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
     }
     let w = width.unsigned_abs() as usize;
     let h = height_raw.unsigned_abs() as usize;
+    if w > 720 || h > 576 {
+        return Err(EsError::InvalidStream {
+            kind: "BMP",
+            message: format!("BMP dimensions {w}x{h} exceed DVD maximum 720x576"),
+        });
+    }
     let top_down = height_raw < 0;
     let row_stride = ((w * usize::from(bpp)).div_ceil(8)).div_ceil(4) * 4;
-    if pixel_offset + row_stride * h > data.len() {
+    let needed = row_stride
+        .checked_mul(h)
+        .and_then(|n| pixel_offset.checked_add(n))
+        .ok_or_else(|| EsError::InvalidStream {
+            kind: "BMP",
+            message: "BMP dimensions overflow buffer size".to_string(),
+        })?;
+    if needed > data.len() {
         return Err(EsError::InvalidStream {
             kind: "BMP",
             message: "truncated BMP pixel data".to_string(),
@@ -323,10 +336,10 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
         pos = body_end + 4;
     }
 
-    if width == 0 || height == 0 || idat.len() < 2 {
+    if width == 0 || height == 0 || width > 720 || height > 576 || idat.len() < 2 {
         return Err(EsError::InvalidStream {
             kind: "PNG",
-            message: "missing IHDR or IDAT data".to_string(),
+            message: format!("invalid PNG dimensions {width}x{height} or missing IDAT data"),
         });
     }
     // Strip 2-byte zlib header and inflate RFC 1951 DEFLATE stream
@@ -635,13 +648,31 @@ fn inflate_deflate(data: &[u8]) -> EsResult<Vec<u8>> {
                     std::cmp::Ordering::Equal => break,
                     std::cmp::Ordering::Greater => {
                         let li = usize::from(sym - 257);
+                        if li >= LEN_BASE.len() {
+                            return Err(EsError::InvalidStream {
+                                kind: "DEFLATE",
+                                message: format!("invalid length symbol {sym}"),
+                            });
+                        }
                         let length = LEN_BASE[li] + br.read_bits(LEN_EXTRA[li])? as usize;
                         let di = usize::from(dist_tbl.decode(&mut br)?);
+                        if di >= DIST_BASE.len() {
+                            return Err(EsError::InvalidStream {
+                                kind: "DEFLATE",
+                                message: format!("invalid distance code {di}"),
+                            });
+                        }
                         let dist = DIST_BASE[di] + br.read_bits(DIST_EXTRA[di])? as usize;
                         if dist == 0 || dist > out.len() {
                             return Err(EsError::InvalidStream {
                                 kind: "DEFLATE",
                                 message: "invalid back-reference distance".to_string(),
+                            });
+                        }
+                        if out.len().saturating_add(length) > 16 * 1024 * 1024 {
+                            return Err(EsError::InvalidStream {
+                                kind: "DEFLATE",
+                                message: "decompressed PNG exceeds 16 MiB safety limit".to_string(),
                             });
                         }
                         for _ in 0..length {

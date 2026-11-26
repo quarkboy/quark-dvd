@@ -90,7 +90,9 @@ impl PackHeader {
             (((mr & 0x3F) << 2) | 0x03) as u8,
         ]);
         w.write_u8(0xF8 | (self.stuffing_len & 0x07));
-        w.write_zeros(usize::from(self.stuffing_len));
+        for _ in 0..usize::from(self.stuffing_len) {
+            w.write_u8(0xFF);
+        }
     }
 }
 
@@ -655,7 +657,8 @@ impl NavPack {
 
         let vec = w.into_vec();
         let mut out = [0u8; SECTOR_SIZE];
-        out.copy_from_slice(&vec);
+        let copy_len = vec.len().min(SECTOR_SIZE);
+        out[..copy_len].copy_from_slice(&vec[..copy_len]);
         out
     }
 }

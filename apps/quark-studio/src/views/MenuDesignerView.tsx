@@ -91,6 +91,11 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
 
   useEffect(() => {
     setImportMsg(null);
+    if (!discPath.trim()) {
+      setDiscMenus([]);
+      if (project.menus[0]) setSourceId(`proj:${project.menus[0].id}`);
+      return;
+    }
     extractMenus(discPath)
       .then((res) => {
         setDiscMenus(res.menus);
@@ -330,16 +335,21 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
 
   const deleteActive = () => {
     if (!active || activeButtons.length <= 1) return;
-    const remaining = activeButtons
-      .filter((b) => b.id !== active.id)
-      .map((b, idx) => ({
+    const kept = activeButtons.filter((b) => b.id !== active.id);
+    const idMap = new Map<number, number>();
+    kept.forEach((b, idx) => idMap.set(b.id, idx + 1));
+    const remap = (targetId: number, selfNewId: number) => idMap.get(targetId) ?? selfNewId;
+    const remaining = kept.map((b, idx) => {
+      const newId = idx + 1;
+      return {
         ...b,
-        id: idx + 1,
-        up: Math.min(b.up, activeButtons.length - 1),
-        down: Math.min(b.down, activeButtons.length - 1),
-        left: Math.min(b.left, activeButtons.length - 1),
-        right: Math.min(b.right, activeButtons.length - 1),
-      }));
+        id: newId,
+        up: remap(b.up, newId),
+        down: remap(b.down, newId),
+        left: remap(b.left, newId),
+        right: remap(b.right, newId),
+      };
+    });
     setActiveButtons(remaining);
     setSelectedId(remaining[0].id);
   };

@@ -25,6 +25,13 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "resources": {
+      "../../../templates/01_feature_film_ntsc/project.quark.json": "templates/01_feature_film_ntsc/project.quark.json",
+      "../../../templates/02_feature_film_pal/project.quark.json": "templates/02_feature_film_pal/project.quark.json",
+      "../../../templates/03_tv_series_boxset_ntsc/project.quark.json": "templates/03_tv_series_boxset_ntsc/project.quark.json",
+      "../../../templates/04_advanced_showcase_ntsc/project.quark.json": "templates/04_advanced_showcase_ntsc/project.quark.json",
+      "../../../templates/assets": "templates/assets"
+    }
   }
 }

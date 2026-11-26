@@ -845,9 +845,15 @@ fn build_levels_luts(cfg: &FilterConfig) -> ([u8; 256], [u8; 256]) {
     let sat = f64::from(cfg.saturation);
 
     for i in 0..256 {
-        // Y: studio range [16..235] normalized for gamma, then contrast around 126 + brightness
-        let norm = ((f64::from(i as u32) - 16.0) / 219.0).clamp(0.0, 1.0);
-        let gam = norm.powf(inv_gamma) * 219.0 + 16.0;
+        // Y: apply gamma only inside studio range [16..235] so super-blacks/super-whites pass through
+        // untouched unless `broadcast_limiter` is explicitly enabled.
+        let y_in = f64::from(i as u32);
+        let gam = if (cfg.gamma - 1.0).abs() > 0.001 && (16.0..=235.0).contains(&y_in) {
+            let norm = (y_in - 16.0) / 219.0;
+            norm.powf(inv_gamma) * 219.0 + 16.0
+        } else {
+            y_in
+        };
         let mut yv = (gam - 126.0) * contrast + 126.0 + bright;
         if cfg.broadcast_limiter {
             yv = yv.clamp(16.0, 235.0);

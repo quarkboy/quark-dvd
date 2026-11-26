@@ -60,11 +60,11 @@ pub fn parse_scc(text: &str) -> EsResult<ClosedCaptionTrack> {
             })?;
 
         for (off, hex_tok) in parts.enumerate() {
-            if hex_tok.len() != 4 {
+            if hex_tok.len() != 4 || !hex_tok.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(EsError::InvalidStream {
                     kind: "SCC Closed Captions",
                     message: format!(
-                        "line {}: expected 4-digit hex pair, got `{hex_tok}`",
+                        "line {}: expected 4-digit ASCII hex pair, got `{hex_tok}`",
                         line_no + 1
                     ),
                 });
@@ -145,8 +145,8 @@ pub fn build_dvd_cc_user_data(f1_pairs: &[[u8; 2]], f2_pairs: Option<&[[u8; 2]]>
     let mut out = Vec::with_capacity(9 + count * 6);
     out.extend_from_slice(&[0x00, 0x00, 0x01, 0xB2]);
     out.extend_from_slice(&DVD_CC_MAGIC);
-    // Attribute byte: bit 7 = 1 (Field 1 first), bits 5..1 = count, bit 0 = 1 (marker)
-    let attr = 0x80 | (((count as u8) & 0x1F) << 1) | 0x01;
+    // Attribute byte: bit 7 = 1 (Field 1 first), bits 5..1 = count, bit 0 = 0 (no extra odd field)
+    let attr = 0x80 | (((count as u8) & 0x1F) << 1);
     out.push(attr);
     for (i, &f1) in f1_pairs.iter().take(count).enumerate() {
         let f2 = f2_pairs

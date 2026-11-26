@@ -964,6 +964,12 @@ fn compile_button_cmd(raw: &str, domain: VmDomain) -> Result<VmCommand, String> 
     };
     let cmds = compile_script(&normalized, domain)
         .map_err(|e| format!("button command `{trimmed}`: {e}"))?;
+    if cmds.len() > 1 {
+        return Err(format!(
+            "button command `{trimmed}` compiled to {} VM commands; DVD-Video HLI allows at most 1 command per button",
+            cmds.len()
+        ));
+    }
     Ok(cmds.into_iter().next().unwrap_or(VmCommand::NOP))
 }
 
@@ -1260,10 +1266,17 @@ fn compile_menu_spec(
             command: cmd,
         });
     }
+    if buttons.len() > 36 {
+        return Err(format!(
+            "menu `{}` has {} buttons, exceeding the DVD-Video hardware maximum of 36",
+            m.name,
+            buttons.len()
+        ));
+    }
     let hli = if buttons.is_empty() {
         None
     } else {
-        let btn_count = buttons.len().min(36) as u8;
+        let btn_count = buttons.len() as u8;
         Some(Hli {
             gi: HliGi {
                 hli_ss: 1,

@@ -10,6 +10,7 @@ name = "quark"
 path = "src/main.rs"
 
 [dependencies]
+quark-json = { path = "../quark-json" }
 quark-spec = { path = "../quark-spec" }
 quark-es = { path = "../quark-es" }
 quark-mux = { path = "../quark-mux" }

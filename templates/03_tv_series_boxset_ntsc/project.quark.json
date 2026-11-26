@@ -14,14 +14,14 @@
     "targetMedia": "DVD-5",
     "defaultLanguage": "en",
     "firstPlayScript": "g0 = 0;\njump_ss_vtsm(1, 1, 3);",
-    "outputDir": "/home/samuelp/projects/quark-dvd/templates/03_tv_series_boxset_ntsc/build",
-    "isoPath": "/home/samuelp/projects/quark-dvd/templates/03_tv_series_boxset_ntsc/tv_series_boxset_ntsc.iso"
+    "outputDir": "./build",
+    "isoPath": "./tv_series_boxset_ntsc.iso"
   },
   "assets": [
-    { "id": "vid_series_menu", "name": "Series Menu Loop (NTSC 16:9)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_series_ntsc_16x9.m2v", "notes": "" },
-    { "id": "vid_ep1", "name": "Episode 01 (6s)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_01_ntsc.m2v", "notes": "" },
-    { "id": "vid_ep2", "name": "Episode 02 (6s)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_02_ntsc.m2v", "notes": "" },
-    { "id": "vid_ep3", "name": "Episode 03 (6s)", "category": "video", "path": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_03_ntsc.m2v", "notes": "" }
+    { "id": "vid_series_menu", "name": "Series Menu Loop (NTSC 16:9)", "category": "video", "path": "../assets/video/menu_series_ntsc_16x9.m2v", "notes": "" },
+    { "id": "vid_ep1", "name": "Episode 01 (6s)", "category": "video", "path": "../assets/video/episode_01_ntsc.m2v", "notes": "" },
+    { "id": "vid_ep2", "name": "Episode 02 (6s)", "category": "video", "path": "../assets/video/episode_02_ntsc.m2v", "notes": "" },
+    { "id": "vid_ep3", "name": "Episode 03 (6s)", "category": "video", "path": "../assets/video/episode_03_ntsc.m2v", "notes": "" }
   ],
   "scripts": [
     { "id": "sc_play_all", "name": "VTSM Play-All Dispatcher", "domain": "vtsm", "notes": "If g0==2/3 auto-chains Ep2/Ep3 (DVD VM Jump requires reg-to-reg compare); otherwise displays Episode Menu.", "source": "g1 = 2;\nif (g0 == g1) jump_vts_tt(2);\ng1 = 3;\nif (g0 == g1) jump_vts_tt(3);\ng0 = 0;\nset_hl_btn(1);" }
@@ -34,19 +34,19 @@
       "vts": 1,
       "menuId": 3,
       "stillTime": 0,
-      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/menu_series_ntsc_16x9.m2v",
-      "backgroundImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/backgrounds/bg_series_ntsc_720x480.png",
-      "overlayImagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/overlays/overlay_main_menu_ntsc.png",
+      "videoPath": "../assets/video/menu_series_ntsc_16x9.m2v",
+      "backgroundImagePath": "../assets/graphics/backgrounds/bg_series_ntsc_720x480.png",
+      "overlayImagePath": "../assets/graphics/overlays/overlay_main_menu_ntsc.png",
       "preScript": "g1 = 2;\nif (g0 == g1) jump_vts_tt(2);\ng1 = 3;\nif (g0 == g1) jump_vts_tt(3);\ng0 = 0;\nset_hl_btn(1);",
       "postScript": "link_pgcn(1);",
       "notes": "Play All sets gprm[0]=2 via PGC 2 dummy router, then chains Ep 1 -> Ep 2 -> Ep 3 automatically.",
       "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
       "colorSchemes": [[556859136, 1361116928], [824246016, 320929536], [3777003264, 568262400]],
       "buttons": [
-        { "id": 1, "name": "btn_play_all", "label": "Play All Episodes", "x1": 80, "y1": 150, "x2": 350, "y2": 202, "scheme": 1, "up": 4, "down": 2, "left": 1, "right": 1, "command": "LinkPGCN 2", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_play_all.png", "notes": "Triggers Play-All mode" },
-        { "id": 2, "name": "btn_ep1", "label": "Episode 01: Pilot", "x1": 80, "y1": 214, "x2": 350, "y2": 266, "scheme": 2, "up": 1, "down": 3, "left": 2, "right": 2, "command": "JumpVTS_TT 1", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_ep1.png", "notes": "" },
-        { "id": 3, "name": "btn_ep2", "label": "Episode 02: Escalation", "x1": 80, "y1": 278, "x2": 350, "y2": 330, "scheme": 2, "up": 2, "down": 4, "left": 3, "right": 3, "command": "JumpVTS_TT 2", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_ep2.png", "notes": "" },
-        { "id": 4, "name": "btn_ep3", "label": "Episode 03: Finale", "x1": 80, "y1": 342, "x2": 350, "y2": 394, "scheme": 2, "up": 3, "down": 1, "left": 4, "right": 4, "command": "JumpVTS_TT 3", "imagePath": "/home/samuelp/projects/quark-dvd/templates/assets/graphics/buttons/btn_ep3.png", "notes": "" }
+        { "id": 1, "name": "btn_play_all", "label": "Play All Episodes", "x1": 80, "y1": 150, "x2": 350, "y2": 202, "scheme": 1, "up": 4, "down": 2, "left": 1, "right": 1, "command": "LinkPGCN 2", "imagePath": "../assets/graphics/buttons/btn_play_all.png", "notes": "Triggers Play-All mode" },
+        { "id": 2, "name": "btn_ep1", "label": "Episode 01: Pilot", "x1": 80, "y1": 214, "x2": 350, "y2": 266, "scheme": 2, "up": 1, "down": 3, "left": 2, "right": 2, "command": "JumpVTS_TT 1", "imagePath": "../assets/graphics/buttons/btn_ep1.png", "notes": "" },
+        { "id": 3, "name": "btn_ep2", "label": "Episode 02: Escalation", "x1": 80, "y1": 278, "x2": 350, "y2": 330, "scheme": 2, "up": 2, "down": 4, "left": 3, "right": 3, "command": "JumpVTS_TT 2", "imagePath": "../assets/graphics/buttons/btn_ep2.png", "notes": "" },
+        { "id": 4, "name": "btn_ep3", "label": "Episode 03: Finale", "x1": 80, "y1": 342, "x2": 350, "y2": 394, "scheme": 2, "up": 3, "down": 1, "left": 4, "right": 4, "command": "JumpVTS_TT 3", "imagePath": "../assets/graphics/buttons/btn_ep3.png", "notes": "" }
       ]
     },
     {
@@ -72,13 +72,13 @@
       "id": "ep_1",
       "name": "Episode 01: Pilot",
       "vts": 1,
-      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_01_ntsc.m2v",
+      "videoPath": "../assets/video/episode_01_ntsc.m2v",
       "preScript": "",
       "postScript": "if (g0 == 1) g0 = 2;\ncall_ss_vtsm(3, 1);",
       "notes": "",
       "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
       "audioTracks": [
-        { "label": "English 2.0", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/episode_stereo_48k.ac3" }
+        { "label": "English 2.0", "language": "en", "path": "../assets/audio/episode_stereo_48k.ac3" }
       ],
       "subtitleTracks": [],
       "chapters": [
@@ -90,13 +90,13 @@
       "id": "ep_2",
       "name": "Episode 02: Escalation",
       "vts": 1,
-      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_02_ntsc.m2v",
+      "videoPath": "../assets/video/episode_02_ntsc.m2v",
       "preScript": "",
       "postScript": "if (g0 == 2) g0 = 3;\ncall_ss_vtsm(3, 1);",
       "notes": "",
       "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
       "audioTracks": [
-        { "label": "English 2.0", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/episode_stereo_48k.ac3" }
+        { "label": "English 2.0", "language": "en", "path": "../assets/audio/episode_stereo_48k.ac3" }
       ],
       "subtitleTracks": [],
       "chapters": [
@@ -108,13 +108,13 @@
       "id": "ep_3",
       "name": "Episode 03: Finale",
       "vts": 1,
-      "videoPath": "/home/samuelp/projects/quark-dvd/templates/assets/video/episode_03_ntsc.m2v",
+      "videoPath": "../assets/video/episode_03_ntsc.m2v",
       "preScript": "",
       "postScript": "g0 = 0;\ncall_ss_vtsm(3, 1);",
       "notes": "",
       "clut": [1081472, 15433856, 13766802, 11183632, 5331696, 9516578, 2748526, 7064286, 4227200, 8421504, 12615808, 12068996, 7649372, 10242104, 6710484, 9996420],
       "audioTracks": [
-        { "label": "English 2.0", "language": "en", "path": "/home/samuelp/projects/quark-dvd/templates/assets/audio/episode_stereo_48k.ac3" }
+        { "label": "English 2.0", "language": "en", "path": "../assets/audio/episode_stereo_48k.ac3" }
       ],
       "subtitleTracks": [],
       "chapters": [

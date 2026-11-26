@@ -29,27 +29,7 @@ interface Props {
   onStatus?: (msg: string) => void;
 }
 
-const DEFAULT_INTRA = [
-  8, 16, 19, 22, 26, 27, 29, 34,
-  16, 16, 22, 24, 27, 29, 34, 37,
-  19, 22, 26, 27, 29, 34, 34, 38,
-  22, 22, 26, 27, 29, 34, 37, 40,
-  22, 26, 27, 29, 32, 35, 40, 48,
-  26, 27, 29, 32, 35, 40, 48, 58,
-  26, 27, 29, 34, 38, 46, 56, 69,
-  27, 29, 35, 38, 46, 56, 69, 83,
-];
-
-const DEFAULT_NON_INTRA = [
-  16, 17, 18, 19, 20, 21, 22, 23,
-  17, 18, 19, 20, 21, 22, 23, 24,
-  18, 19, 20, 21, 22, 23, 24, 25,
-  19, 20, 21, 22, 23, 24, 26, 27,
-  20, 21, 22, 23, 25, 26, 27, 28,
-  21, 22, 23, 24, 26, 27, 28, 30,
-  22, 23, 24, 26, 27, 28, 30, 31,
-  23, 24, 25, 27, 28, 30, 31, 33,
-];
+import { FALLBACK_INTRA_QM as DEFAULT_INTRA, FALLBACK_NON_INTRA_QM as DEFAULT_NON_INTRA } from "../domain/quantMatrices";
 
 function parseFrameList(text: string): number[] {
   return text
@@ -277,19 +257,25 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [addedToAssets, setAddedToAssets] = useState(false);
 
   const refreshTools = (ff = customFfmpegPath, vs = customVspipePath) => {
-    void detectEncoderTools(ff, vs).then(setTools);
+    void detectEncoderTools(ff, vs)
+      .then(setTools)
+      .catch((e) => setErrorMsg(`Tool detection failed: ${String(e)}`));
   };
 
   useEffect(() => {
-    void getQuantMatrixPresets().then((list) => {
-      setPresets(list);
-      const def = list.find((p) => p.id === "hcmpeg") ?? list[0];
-      if (def) {
-        setCustomIntra([...def.intra]);
-        setCustomNonIntra([...def.nonIntra]);
-      }
-    });
-    void detectEncoderTools().then(setTools);
+    void getQuantMatrixPresets()
+      .then((list) => {
+        setPresets(list);
+        const def = list.find((p) => p.id === "hc-mpeg" || p.id === "hcmpeg") ?? list[0];
+        if (def) {
+          setCustomIntra([...def.intra]);
+          setCustomNonIntra([...def.nonIntra]);
+        }
+      })
+      .catch((e) => setErrorMsg(`Failed to load quant presets: ${String(e)}`));
+    void detectEncoderTools()
+      .then(setTools)
+      .catch((e) => setErrorMsg(`Tool detection failed: ${String(e)}`));
   }, []);
 
   const activePresetDef = presets.find((p) => p.id === matrixPreset);
@@ -954,19 +940,32 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             />
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" checked={closedGop} onChange={(e) => setClosedGop(e.target.checked)} />
-              <span>Closed GOPs (DVD Chapter Safe)</span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={adaptiveBFrames}
-                onChange={(e) => setAdaptiveBFrames(e.target.checked)}
-              />
-              <span>Adaptive B-Frames</span>
-            </label>
+          <div style={{ display: "grid", gap: 6 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
+              <label style={{ display: "grid", gap: 4 }}>
+                <span>GOP Mode</span>
+                <select
+                  value={closedGop ? "closed" : "auto"}
+                  onChange={(e) => setClosedGop(e.target.value === "closed")}
+                >
+                  <option value="auto">Auto / Variable (Open, Closed at Chapters &amp; Cuts)</option>
+                  <option value="closed">Strict Closed GOPs (Multi-Angle / Any-GOP Chapter Safe)</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", paddingBottom: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={adaptiveBFrames}
+                  onChange={(e) => setAdaptiveBFrames(e.target.checked)}
+                />
+                <span>Adaptive B-Frames</span>
+              </label>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--muted)" }}>
+              {closedGop
+                ? "Every GOP is self-contained (I B B P…P). Recommended if chapter timestamps are not known before encoding or for multi-angle discs."
+                : "Uses open GOPs (B B I…) during continuous video for ~2–5% better DVD-5 compression, and automatically forces closed GOPs at GOP 0, scene cuts, and Chapter I-Frame Stops below."}
+            </div>
           </div>
         </div>
       </div>

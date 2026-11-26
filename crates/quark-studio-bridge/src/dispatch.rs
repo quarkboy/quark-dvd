@@ -1,0 +1,268 @@
+//! Table-driven JSON IPC dispatcher for Quark DVD Studio.
+//!
+//! Allows the Tauri shell to expose a single `bridge(cmd, request_json)` command so adding
+//! a new Studio feature only requires one handler entry here—no `src-tauri/src/main.rs` churn.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use quark_json::{FromJson, JsonValue, JsonWriter, parse_json};
+
+use crate::assets::{
+    decode_mpeg2_preview_data_url, decode_subtitle_preview_json, probe_asset_json,
+    read_file_data_url, scan_asset_folder_json, snap_chapters_json,
+};
+use crate::disc::{
+    build_project_json, inspect_disc_json, list_verify_rules_json, plan_layer_break_json,
+    verify_disc_json,
+};
+use crate::encoder::{
+    StudioEncodeRequest, detect_encoder_tools_json, encode_mpeg2_video_json,
+    extract_line21_cc_json, get_quant_matrix_presets_json, inject_line21_cc_json,
+};
+use crate::error::{BridgeError, BridgeErrorKind};
+use crate::fs_browser::{
+    get_default_paths_json, list_dir_entries_json, list_templates_json, load_project_resolved,
+    save_text_file,
+};
+use crate::import::import_disc_to_project_json;
+use crate::menus::{decode_disc_menu_preview_data_url, extract_menus_json};
+use crate::nav_graph::extract_nav_graph_json;
+use crate::vm::{StudioVmSession, compile_script_json};
+
+/// Shared backend state managed by Tauri (or tests).
+#[derive(Debug, Default)]
+pub struct StudioState {
+    pub vm: Mutex<Option<StudioVmSession>>,
+    pub templates_dir: Option<PathBuf>,
+}
+
+impl StudioState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_templates_dir(templates_dir: Option<PathBuf>) -> Self {
+        Self {
+            vm: Mutex::new(None),
+            templates_dir,
+        }
+    }
+}
+
+type Handler = fn(&JsonValue, &StudioState) -> Result<String, BridgeError>;
+
+const COMMANDS: &[(&str, Handler)] = &[
+    ("verify_disc", |req, _| {
+        Ok(verify_disc_json(Path::new(req_str(req, "path")?)))
+    }),
+    ("list_verify_rules", |_, _| Ok(list_verify_rules_json())),
+    ("inspect_disc", |req, _| {
+        inspect_disc_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("probe_asset", |req, _| {
+        probe_asset_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("compile_dvd_script", |req, _| {
+        compile_script_json(req_str(req, "source")?, req_str(req, "domain")?)
+            .map_err(BridgeError::from)
+    }),
+    ("vm_boot", |req, state| {
+        let session = StudioVmSession::load_and_boot(Path::new(req_str(req, "path")?))
+            .map_err(BridgeError::from)?;
+        let snap = session.snapshot_json();
+        *state
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session);
+        Ok(snap)
+    }),
+    ("vm_press_dir", |req, state| {
+        let mut guard = state
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::invalid("no active VM session (boot a disc first)"))?;
+        session
+            .press_dir(req_str(req, "dir")?)
+            .map_err(BridgeError::from)
+    }),
+    ("vm_activate", |_, state| {
+        let mut guard = state
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::invalid("no active VM session"))?;
+        session.activate().map_err(BridgeError::from)
+    }),
+    ("vm_finish_title", |_, state| {
+        let mut guard = state
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::invalid("no active VM session"))?;
+        session.finish_title().map_err(BridgeError::from)
+    }),
+    ("save_project_file", |req, _| {
+        save_text_file(Path::new(req_str(req, "path")?), req_str(req, "content")?)
+            .map_err(BridgeError::io)?;
+        Ok("{\"ok\":true}".to_string())
+    }),
+    ("load_project_file", |req, _| {
+        let content = load_project_resolved(Path::new(req_str(req, "path")?), false)
+            .map_err(BridgeError::io)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("content", content.as_str()));
+        Ok(w.finish())
+    }),
+    ("list_templates", |_, state| {
+        Ok(list_templates_json(state.templates_dir.as_deref()))
+    }),
+    ("load_template", |req, _| {
+        let content = load_project_resolved(Path::new(req_str(req, "path")?), true)
+            .map_err(BridgeError::io)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("content", content.as_str()));
+        Ok(w.finish())
+    }),
+    ("import_disc", |req, _| {
+        import_disc_to_project_json(
+            Path::new(req_str(req, "discPath")?),
+            Path::new(req_str(req, "targetDir")?),
+        )
+        .map_err(BridgeError::from)
+    }),
+    ("list_dir_entries", |req, _| {
+        list_dir_entries_json(Path::new(req.get_str("path").unwrap_or(""))).map_err(BridgeError::io)
+    }),
+    ("get_default_paths", |_, _| Ok(get_default_paths_json())),
+    ("build_project", |req, _| {
+        build_project_json(req_str(req, "projectJson")?).map_err(BridgeError::from)
+    }),
+    ("extract_nav_graph", |req, _| {
+        extract_nav_graph_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("extract_menus", |req, _| {
+        extract_menus_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("read_image_data_url", |req, _| {
+        let url =
+            read_file_data_url(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
+    }),
+    ("scan_asset_folder", |req, _| {
+        scan_asset_folder_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("decode_mpeg2_preview", |req, _| {
+        let idx = req.get_u64("iframeIndex").unwrap_or(0) as usize;
+        let url = decode_mpeg2_preview_data_url(Path::new(req_str(req, "path")?), idx)
+            .map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
+    }),
+    ("decode_disc_menu_preview", |req, _| {
+        let vts_nr = req.get_u64("vtsNr").unwrap_or(0) as u16;
+        let vob_id = req.get_u64("vobId").unwrap_or(1) as u16;
+        let cell_id = req.get_u64("cellId").unwrap_or(1) as u8;
+        let url = decode_disc_menu_preview_data_url(
+            Path::new(req_str(req, "discPath")?),
+            vts_nr,
+            vob_id,
+            cell_id,
+        )
+        .map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
+    }),
+    ("decode_subtitle_preview", |req, _| {
+        let idx = req.get_u64("eventIndex").unwrap_or(0) as usize;
+        let mut clut = quark_project::DEFAULT_PGC_CLUT;
+        if let Some(arr) = req.get_array("clut") {
+            for (i, v) in arr.iter().take(16).enumerate() {
+                if let Some(n) = v.as_u64() {
+                    clut[i] = n as u32;
+                }
+            }
+        }
+        decode_subtitle_preview_json(Path::new(req_str(req, "subPath")?), idx, &clut)
+            .map_err(BridgeError::from)
+    }),
+    ("snap_chapters", |req, _| {
+        snap_chapters_json(
+            Path::new(req.get_str("videoPath").unwrap_or("")),
+            req.get_str("celltimesText").unwrap_or(""),
+            req.get_str("standard").unwrap_or("NTSC"),
+        )
+        .map_err(BridgeError::from)
+    }),
+    ("plan_layer_break", |req, _| {
+        plan_layer_break_json(Path::new(req_str(req, "discPath")?)).map_err(BridgeError::from)
+    }),
+    ("get_quant_matrix_presets", |_, _| {
+        Ok(get_quant_matrix_presets_json())
+    }),
+    ("detect_encoder_tools", |req, _| {
+        Ok(detect_encoder_tools_json(
+            req.get_str("customFfmpeg"),
+            req.get_str("customVspipe"),
+        ))
+    }),
+    ("encode_mpeg2_video", |req, _| {
+        let enc_req = StudioEncodeRequest::from_json(req).map_err(BridgeError::invalid)?;
+        encode_mpeg2_video_json(&enc_req).map_err(BridgeError::encode)
+    }),
+    ("inject_line21_cc", |req, _| {
+        inject_line21_cc_json(
+            Path::new(req_str(req, "m2vPath")?),
+            Path::new(req_str(req, "sccPath")?),
+            Path::new(req_str(req, "outputPath")?),
+        )
+        .map_err(BridgeError::from)
+    }),
+    ("extract_line21_cc", |req, _| {
+        extract_line21_cc_json(
+            Path::new(req_str(req, "m2vPath")?),
+            Path::new(req_str(req, "outputSccPath")?),
+        )
+        .map_err(BridgeError::from)
+    }),
+];
+
+fn req_str<'a>(req: &'a JsonValue, key: &str) -> Result<&'a str, BridgeError> {
+    req.get_str(key)
+        .ok_or_else(|| BridgeError::invalid(format!("missing required string field `{key}`")))
+}
+
+/// Dispatches a named Studio IPC command with a JSON request payload.
+pub fn dispatch(cmd: &str, request_json: &str, state: &StudioState) -> Result<String, BridgeError> {
+    let payload = if request_json.trim().is_empty() {
+        JsonValue::Object(std::collections::BTreeMap::new())
+    } else {
+        parse_json(request_json).map_err(BridgeError::parse)?
+    };
+    let (_, handler) = COMMANDS
+        .iter()
+        .find(|(name, _)| *name == cmd)
+        .ok_or_else(|| {
+            BridgeError::new(
+                BridgeErrorKind::NotFound,
+                format!("unknown bridge command `{cmd}`"),
+            )
+        })?;
+    handler(&payload, state)
+}
+
+/// Lists all registered bridge command names.
+pub fn list_commands() -> Vec<&'static str> {
+    COMMANDS.iter().map(|(name, _)| *name).collect()
+}

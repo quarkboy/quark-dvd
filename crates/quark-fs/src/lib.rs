@@ -7,6 +7,9 @@
 pub mod ddp;
 pub mod layer_break;
 pub mod reader;
+pub mod source;
+
+pub use source::DiscSource;
 
 use std::fs;
 use std::io;
@@ -77,12 +80,12 @@ pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> Mast
     for file in &disc.files {
         cur_lba += file.pre_gap_sectors;
         file_extents.push((file.name.clone(), cur_lba, file.data.len() as u32));
-        cur_lba += (file.data.len() / SECTOR_SIZE) as u32;
+        cur_lba += file.data.len().div_ceil(SECTOR_SIZE) as u32;
     }
 
     // Reserve trailing Anchor Volume Descriptor Pointer (AVDP) at last sector + 1
     let total_sectors = cur_lba + 1;
-    let partition_len = total_sectors - PARTITION_START;
+    let partition_len = total_sectors - PARTITION_START - 1;
     let mut img = vec![0u8; (total_sectors as usize) * SECTOR_SIZE];
 
     let vol_id = sanitize_vol_id(&disc.volume_id);
@@ -116,8 +119,8 @@ pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> Mast
 
     // 7. UDF 1.02 Partition Metadata (Sectors 262..)
     write_udf_fsd(&mut img, PARTITION_START, &vol_id, 1);
-    write_udf_dir_fe(&mut img, PARTITION_START + 1, 1, 2, 160);
-    write_udf_root_fids(&mut img, PARTITION_START + 2, 1, 3, 4);
+    let root_fid_len = write_udf_root_fids(&mut img, PARTITION_START + 2, 1, 3, 4);
+    write_udf_dir_fe(&mut img, PARTITION_START + 1, 1, 2, root_fid_len);
     write_udf_dir_fe(&mut img, PARTITION_START + 3, 3, 0, 0);
     let vts_fid_len = write_udf_video_ts_fids(&mut img, PARTITION_START + 5, 1, &file_extents);
     write_udf_dir_fe(&mut img, PARTITION_START + 4, 4, 5, vts_fid_len);
@@ -488,9 +491,9 @@ fn write_udf_fsd(img: &mut [u8], lba: u32, vol_id: &str, root_fe_part_lbn: u32) 
     s[30..32].copy_from_slice(&3u16.to_le_bytes()); // Max Interchange Level
     s[32..36].copy_from_slice(&1u32.to_le_bytes());
     s[36..40].copy_from_slice(&1u32.to_le_bytes());
-    s[49..64].copy_from_slice(b"OSTA Compressed");
+    s[49..72].copy_from_slice(b"OSTA Compressed Unicode");
     write_dstring(&mut s[112..240], vol_id);
-    s[241..256].copy_from_slice(b"OSTA Compressed");
+    s[241..264].copy_from_slice(b"OSTA Compressed Unicode");
     write_dstring(&mut s[304..336], vol_id);
     // Root Directory ICB (LongAD at offset 400)
     s[400..404].copy_from_slice(&(SECTOR_SIZE as u32).to_le_bytes());
@@ -509,12 +512,15 @@ fn write_udf_dir_fe(
     fid_bytes: u32,
 ) {
     let s = sector_mut(img, abs_lba);
+    // ECMA-167 ICBTag occupies bytes 16..36
     s[20..22].copy_from_slice(&4u16.to_le_bytes()); // Strategy Type 4
+    s[24..26].copy_from_slice(&1u16.to_le_bytes()); // MaxEntries = 1
     s[27] = 4; // File Type 4 = Directory
-    s[32..36].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // UID
-    s[36..40].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // GID
-    s[40..44].copy_from_slice(&0x14A5u32.to_le_bytes()); // Read/Exec permissions
-    s[44..46].copy_from_slice(&1u16.to_le_bytes()); // Link count
+    // File Entry fields start at byte 36 (after 20-byte ICBTag)
+    s[36..40].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // UID
+    s[40..44].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // GID
+    s[44..48].copy_from_slice(&0x14A5u32.to_le_bytes()); // Read/Exec permissions
+    s[48..50].copy_from_slice(&1u16.to_le_bytes()); // Link count
     s[56..64].copy_from_slice(&u64::from(fid_bytes).to_le_bytes()); // Information Length
     if fid_bytes > 0 {
         s[64..72].copy_from_slice(&1u64.to_le_bytes()); // Logical Blocks Recorded
@@ -535,12 +541,15 @@ fn write_udf_file_fe(
     byte_len: u32,
 ) {
     let s = sector_mut(img, abs_lba);
+    // ECMA-167 ICBTag occupies bytes 16..36
     s[20..22].copy_from_slice(&4u16.to_le_bytes());
+    s[24..26].copy_from_slice(&1u16.to_le_bytes()); // MaxEntries = 1
     s[27] = 5; // File Type 5 = Regular File
-    s[32..36].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    // File Entry fields start at byte 36 (after 20-byte ICBTag)
     s[36..40].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
-    s[40..44].copy_from_slice(&0x1084u32.to_le_bytes()); // Read permissions
-    s[44..46].copy_from_slice(&1u16.to_le_bytes());
+    s[40..44].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    s[44..48].copy_from_slice(&0x1084u32.to_le_bytes()); // Read permissions
+    s[48..50].copy_from_slice(&1u16.to_le_bytes());
     s[56..64].copy_from_slice(&u64::from(byte_len).to_le_bytes());
     let blocks = u64::from(byte_len.div_ceil(SECTOR_SIZE as u32));
     s[64..72].copy_from_slice(&blocks.to_le_bytes());
@@ -579,12 +588,13 @@ fn write_udf_root_fids(
     root_fe_lbn: u32,
     audio_fe_lbn: u32,
     video_fe_lbn: u32,
-) {
+) -> u32 {
     let s = sector_mut(img, abs_lba);
     let mut pos = 0;
     pos += write_udf_fid(&mut s[pos..], 2, 0x0A, root_fe_lbn, None);
     pos += write_udf_fid(&mut s[pos..], 2, 0x02, audio_fe_lbn, Some("AUDIO_TS"));
-    write_udf_fid(&mut s[pos..], 2, 0x02, video_fe_lbn, Some("VIDEO_TS"));
+    pos += write_udf_fid(&mut s[pos..], 2, 0x02, video_fe_lbn, Some("VIDEO_TS"));
+    pos as u32
 }
 
 fn write_udf_video_ts_fids(

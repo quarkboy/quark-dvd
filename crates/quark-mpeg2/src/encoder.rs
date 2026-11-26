@@ -350,6 +350,7 @@ struct PlannedPic {
     temporal_ref: u16,
     pic_type: u8, // 1 = I, 2 = P, 3 = B
     is_gop_start: bool,
+    is_closed_gop: bool,
     is_scene_cut: bool,
     top_field_first: bool,
     repeat_first_field: bool,
@@ -466,6 +467,7 @@ struct PoolInner {
     job: Option<Arc<SliceJob>>,
     remaining: usize,
     outputs: Vec<Option<SliceOut>>,
+    worker_error: Option<String>,
 }
 
 /// Reusable persistent worker pool with dynamic per-slice work-stealing
@@ -486,6 +488,7 @@ impl SliceWorkerPool {
                 job: None,
                 remaining: 0,
                 outputs: (0..max_slices.max(1)).map(|_| None).collect(),
+                worker_error: None,
             }),
             Condvar::new(),
             Condvar::new(),
@@ -498,9 +501,13 @@ impl SliceWorkerPool {
                 let mut seen_gen = 0u64;
                 loop {
                     let job = {
-                        let mut guard = lock.lock().unwrap();
+                        let mut guard = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         while !guard.shutdown && guard.generation == seen_gen {
-                            guard = work_cv.wait(guard).unwrap();
+                            guard = work_cv
+                                .wait(guard)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                         if guard.shutdown {
                             return;
@@ -511,51 +518,68 @@ impl SliceWorkerPool {
                     let Some(job) = job else {
                         continue;
                     };
-                    let w = job.src.width as usize;
-                    let cw = w / 2;
-                    let mut local_results: Vec<(usize, SliceOut)> = Vec::new();
-                    loop {
-                        let mb_y = job.next_row.fetch_add(1, Ordering::Relaxed);
-                        if mb_y >= job.mb_h {
-                            break;
+                    let work_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let w = job.src.width as usize;
+                        let cw = w / 2;
+                        let mut local_results: Vec<(usize, SliceOut)> = Vec::new();
+                        loop {
+                            let mb_y = job.next_row.fetch_add(1, Ordering::Relaxed);
+                            if mb_y >= job.mb_h {
+                                break;
+                            }
+                            let mut sy = vec![16u8; 16 * w];
+                            let mut scb = vec![128u8; 8 * cw];
+                            let mut scr = vec![128u8; 8 * cw];
+                            let mut local_bw = BitWriterBe::with_capacity(w * 4);
+                            encode_slice_row(
+                                &mut local_bw,
+                                &mut sy,
+                                &mut scb,
+                                &mut scr,
+                                &job.src,
+                                &job.pic,
+                                job.fwd_ref.as_deref(),
+                                job.bwd_ref.as_deref(),
+                                mb_y,
+                                job.base_q_code,
+                                job.f_code,
+                                &job.cfg,
+                                &job.intra_qm,
+                                &job.non_intra_qm,
+                                &job.scan,
+                                job.use_b15,
+                                job.frame_avg_var,
+                                job.prof.as_deref(),
+                            );
+                            local_results.push((
+                                mb_y,
+                                SliceOut {
+                                    bytes: local_bw.into_bytes(),
+                                    y: sy,
+                                    cb: scb,
+                                    cr: scr,
+                                },
+                            ));
                         }
-                        let mut sy = vec![16u8; 16 * w];
-                        let mut scb = vec![128u8; 8 * cw];
-                        let mut scr = vec![128u8; 8 * cw];
-                        let mut local_bw = BitWriterBe::with_capacity(w * 4);
-                        encode_slice_row(
-                            &mut local_bw,
-                            &mut sy,
-                            &mut scb,
-                            &mut scr,
-                            &job.src,
-                            &job.pic,
-                            job.fwd_ref.as_deref(),
-                            job.bwd_ref.as_deref(),
-                            mb_y,
-                            job.base_q_code,
-                            job.f_code,
-                            &job.cfg,
-                            &job.intra_qm,
-                            &job.non_intra_qm,
-                            &job.scan,
-                            job.use_b15,
-                            job.frame_avg_var,
-                            job.prof.as_deref(),
-                        );
-                        local_results.push((
-                            mb_y,
-                            SliceOut {
-                                bytes: local_bw.into_bytes(),
-                                y: sy,
-                                cb: scb,
-                                cr: scr,
-                            },
-                        ));
-                    }
-                    let mut guard = lock.lock().unwrap();
-                    for (mb_y, out) in local_results {
-                        guard.outputs[mb_y] = Some(out);
+                        local_results
+                    }));
+                    let mut guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    match work_res {
+                        Ok(local_results) => {
+                            for (mb_y, out) in local_results {
+                                guard.outputs[mb_y] = Some(out);
+                            }
+                        }
+                        Err(payload) => {
+                            let msg = payload
+                                .downcast_ref::<&str>()
+                                .map(|s| (*s).to_string())
+                                .or_else(|| payload.downcast_ref::<String>().cloned())
+                                .unwrap_or_else(|| "slice worker panicked".to_string());
+                            guard.worker_error.get_or_insert(msg);
+                        }
                     }
                     guard.remaining -= 1;
                     if guard.remaining == 0 {
@@ -571,28 +595,44 @@ impl SliceWorkerPool {
         }
     }
 
-    fn run(&self, job: Arc<SliceJob>) -> Vec<SliceOut> {
+    fn run(&self, job: Arc<SliceJob>) -> Mpeg2Result<Vec<SliceOut>> {
         let mb_h = job.mb_h;
         let (lock, work_cv, done_cv) = &*self.state;
-        let mut guard = lock.lock().unwrap();
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.outputs.len() < mb_h {
             guard.outputs.resize_with(mb_h, || None);
         }
+        guard.worker_error = None;
         guard.job = Some(job);
         guard.remaining = self.num_threads;
         guard.generation += 1;
         work_cv.notify_all();
         while guard.remaining > 0 {
-            guard = done_cv.wait(guard).unwrap();
+            guard = done_cv
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         guard.job = None;
-        let mut out = Vec::with_capacity(mb_h);
-        for slot in guard.outputs.iter_mut().take(mb_h) {
-            if let Some(s) = slot.take() {
-                out.push(s);
+        if let Some(err) = guard.worker_error.take() {
+            for slot in guard.outputs.iter_mut().take(mb_h) {
+                let _ = slot.take();
             }
+            return Err(Mpeg2Error::InvalidBitstream(format!(
+                "MPEG-2 slice worker failed: {err}"
+            )));
         }
-        out
+        let mut out = Vec::with_capacity(mb_h);
+        for (row, slot) in guard.outputs.iter_mut().take(mb_h).enumerate() {
+            let Some(s) = slot.take() else {
+                return Err(Mpeg2Error::InvalidBitstream(format!(
+                    "missing encoded output for slice row {row}"
+                )));
+            };
+            out.push(s);
+        }
+        Ok(out)
     }
 }
 
@@ -615,6 +655,30 @@ impl Drop for SliceWorkerPool {
 pub struct Mpeg2Encoder {
     config: EncodeConfig,
 }
+
+/// Live progress snapshot reported by `Mpeg2Encoder::encode_stream_with`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncodeProgress {
+    /// `1` during Pass 1 (analysis), `2` during Pass 2 (final VBR encode).
+    pub pass: u8,
+    /// Number of frames processed in the current pass.
+    pub frame: usize,
+    /// Total frames in the stream (known during Pass 2; `None` during Pass 1).
+    pub total_frames: Option<usize>,
+    /// Encoded bytes written so far (Pass 2).
+    pub bytes_written: usize,
+}
+
+/// Optional progress & cancellation hook for `Mpeg2Encoder::encode_stream_with`.
+pub trait EncodeObserver {
+    fn on_progress(&mut self, _progress: EncodeProgress) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+struct NoopObserver;
+impl EncodeObserver for NoopObserver {}
 
 impl Mpeg2Encoder {
     pub fn new(config: EncodeConfig) -> Self {
@@ -646,12 +710,37 @@ impl Mpeg2Encoder {
         source: &mut S,
         out: &mut W,
     ) -> Mpeg2Result<EncodeStats> {
+        let mut obs = NoopObserver;
+        self.encode_stream_with(source, out, &mut obs)
+    }
+
+    /// Streaming 2-pass VBR MPEG-2 encoder with live progress & cancellation callbacks.
+    pub fn encode_stream_with<S: FrameSource, W: Write, O: EncodeObserver>(
+        &self,
+        source: &mut S,
+        out: &mut W,
+        observer: &mut O,
+    ) -> Mpeg2Result<EncodeStats> {
         let width = source.width() as usize;
         let height = source.height() as usize;
-        if width == 0 || height == 0 || !width.is_multiple_of(16) || !height.is_multiple_of(16) {
+        if width == 0
+            || height == 0
+            || width > 720
+            || height > 576
+            || !width.is_multiple_of(16)
+            || !height.is_multiple_of(16)
+        {
             return Err(Mpeg2Error::InvalidInput(format!(
-                "MPEG-2 dimensions {width}x{height} must be non-zero multiples of 16"
+                "MPEG-2 MP@ML dimensions {width}x{height} must be non-zero multiples of 16 within 720x576"
             )));
+        }
+        if matches!(self.config.standard, VideoStandard::NtscFilm23976Pulldown)
+            && self.config.interlace.is_interlaced()
+        {
+            return Err(Mpeg2Error::InvalidInput(
+                "3:2 soft telecine pulldown (film) requires progressive encoding, not interlaced mode"
+                    .to_string(),
+            ));
         }
 
         let cfg = self.sanitized_config();
@@ -745,7 +834,7 @@ impl Mpeg2Encoder {
                             &intra_qm,
                             &non_intra_qm,
                             None,
-                        );
+                        )?;
                         let qs = f64::from(NON_LINEAR_QSCALE[q_code]);
                         complexities.push(((bytes.len() * 8) as f64) * qs);
                         if pic.pic_type == 1 || pic.pic_type == 2 {
@@ -763,9 +852,13 @@ impl Mpeg2Encoder {
                     }
                 }
                 plan.extend_from_slice(&gop_plan);
+                Ok::<(), Mpeg2Error>(())
             };
 
         loop {
+            if observer.is_cancelled() {
+                return Err(Mpeg2Error::Cancelled);
+            }
             let io_t0 = cfg.profile.then(Instant::now);
             let next = source.next_frame()?;
             if let Some(t0) = io_t0 {
@@ -774,9 +867,14 @@ impl Mpeg2Encoder {
             let Some(frame) = next else {
                 break;
             };
-            if frame.width as usize != width || frame.height as usize != height {
+            if frame.width as usize != width
+                || frame.height as usize != height
+                || frame.y.len() != width * height
+                || frame.cb.len() != (width / 2) * (height / 2)
+                || frame.cr.len() != (width / 2) * (height / 2)
+            {
                 return Err(Mpeg2Error::InvalidInput(format!(
-                    "frame {total_frames} dimensions {}x{} do not match sequence {}x{}",
+                    "frame {total_frames} dimensions {}x{} or plane sizes do not match sequence {}x{}",
                     frame.width, frame.height, width, height
                 )));
             }
@@ -802,8 +900,14 @@ impl Mpeg2Encoder {
                         &mut gop_lengths,
                         &mut p1_fwd_ref,
                         &mut p1_bwd_ref,
-                    );
+                    )?;
                     gop_buf.clear();
+                    observer.on_progress(EncodeProgress {
+                        pass: 1,
+                        frame: total_frames,
+                        total_frames: None,
+                        bytes_written: 0,
+                    });
                     cur_gop_start = total_frames;
                     cur_gop_is_cut = is_cut && !is_chapter;
                     gop_idx += 1;
@@ -823,7 +927,7 @@ impl Mpeg2Encoder {
                 &mut gop_lengths,
                 &mut p1_fwd_ref,
                 &mut p1_bwd_ref,
-            );
+            )?;
             gop_buf.clear();
         }
         drop(p1_fwd_ref);
@@ -898,7 +1002,18 @@ impl Mpeg2Encoder {
         let mut step = 0usize;
 
         for &gop_len in &gop_lengths {
-            let gop_start_display = prev_display_timecode_frame;
+            if observer.is_cancelled() {
+                return Err(Mpeg2Error::Cancelled);
+            }
+            if step > 0 {
+                observer.on_progress(EncodeProgress {
+                    pass: 2,
+                    frame: step,
+                    total_frames: Some(plan.len()),
+                    bytes_written: total_bytes,
+                });
+            }
+            let gop_start_coded = step;
             gop_buf.clear();
             for _ in 0..gop_len {
                 let io_t0 = cfg.profile.then(Instant::now);
@@ -915,6 +1030,9 @@ impl Mpeg2Encoder {
             }
 
             for local_step in 0..gop_len {
+                if observer.is_cancelled() {
+                    return Err(Mpeg2Error::Cancelled);
+                }
                 let pic = &plan[step];
                 let mut gop_hdr_bits = 0i64;
                 if local_step == 0 {
@@ -950,14 +1068,23 @@ impl Mpeg2Encoder {
                         &active_non_intra_qm,
                     );
                     write_sequence_extension(&mut hdr_bw);
-                    write_gop_header(&mut hdr_bw, prev_display_timecode_frame, &cfg);
+                    write_gop_header(
+                        &mut hdr_bw,
+                        prev_display_timecode_frame,
+                        pic.is_closed_gop,
+                        &cfg,
+                    );
                     let hdr = hdr_bw.into_bytes();
                     gop_hdr_bits = (hdr.len() * 8) as i64;
                     out.write_all(&hdr).map_err(|e| {
                         Mpeg2Error::InvalidInput(format!("write MPEG-2 header: {e}"))
                     })?;
                     total_bytes += hdr.len();
-                    prev_display_timecode_frame += gop_len;
+                    let gop_fields: usize = plan[step..(step + gop_len)]
+                        .iter()
+                        .map(|p| 2 + usize::from(p.repeat_first_field))
+                        .sum();
+                    prev_display_timecode_frame += gop_fields / 2;
                 }
 
                 // VBV refill before decoding this picture
@@ -992,7 +1119,7 @@ impl Mpeg2Encoder {
                 let est_q_scale = (frame_x / (desired_bits as f64)).clamp(1.0, 112.0);
                 let mut q_code = q_scale_to_code(est_q_scale);
 
-                let src = &gop_buf[pic.display_idx - gop_start_display];
+                let src = &gop_buf[pic.display_idx - gop_start_coded];
                 let pic_fwd = if pic.pic_type == 2 {
                     bwd_ref.as_ref()
                 } else if pic.pic_type == 3 {
@@ -1021,7 +1148,7 @@ impl Mpeg2Encoder {
                         &active_intra_qm,
                         &active_non_intra_qm,
                         prof_counters.as_ref(),
-                    );
+                    )?;
                     autovlc_wall_ms += avlc_ms;
                     if let Some(t0) = re_t0 {
                         vbv_reencode_wall_ms += t0.elapsed().as_secs_f64() * 1000.0;
@@ -1211,7 +1338,13 @@ fn frame_luma_hist_diff(a: &Yuv420Frame, b: &Yuv420Frame) -> f32 {
     (l1 as f32) / (2.0 * count as f32)
 }
 
-/// Plans I/P/B types, 3:2 pulldown flags, and MPEG-2 coding order for a single closed GOP.
+/// Plans I/P/B types, 3:2 pulldown flags, and MPEG-2 coding order for a single GOP.
+///
+/// When `cfg.closed_gop` is `true`, every GOP is strictly closed (`I B B P ... P`).
+/// When `cfg.closed_gop` is `false` (variable open/closed mode), continuous GOPs emit
+/// leading cross-GOP B-frames (`B B I B B P ...`, `closed_gop = 0`) for higher DVD-5
+/// compression efficiency while automatically forcing closed GOPs (`closed_gop = 1`) at
+/// GOP 0, chapter stops (`cfg.chapter_frames`), and scene cuts.
 fn plan_single_gop(
     gop_frames: &[Arc<Yuv420Frame>],
     start: usize,
@@ -1220,26 +1353,53 @@ fn plan_single_gop(
     cfg: &EncodeConfig,
 ) -> Vec<PlannedPic> {
     let gop_len = gop_frames.len();
+    let is_chapter = cfg.chapter_frames.contains(&start);
+    let force_closed = cfg.closed_gop
+        || gop_idx == 0
+        || is_cut
+        || is_chapter
+        || cfg.b_frames == 0
+        || gop_len <= cfg.b_frames + 1;
+
+    let step_thresh = if cfg.tune == EncodeTune::Anime {
+        0.19f32
+    } else {
+        0.20f32
+    };
+    let anchor_thresh = if cfg.tune == EncodeTune::Anime {
+        0.26f32
+    } else {
+        0.28f32
+    };
+
+    // Determine how many leading cross-GOP B-frames precede the I-frame in display order.
+    let lead_b = if force_closed {
+        0usize
+    } else {
+        let mut lb = cfg.b_frames.min(gop_len.saturating_sub(2));
+        if cfg.adaptive_b_frames && lb > 0 {
+            for pos in 0..lb {
+                let step_mad = frame_luma_mad(&gop_frames[pos], &gop_frames[pos + 1]);
+                if step_mad >= step_thresh {
+                    lb = pos;
+                    break;
+                }
+            }
+        }
+        lb
+    };
+    let is_closed_gop = lead_b == 0;
+
     let mut display_types = vec![3u8; gop_len];
-    display_types[0] = 1;
-    if gop_len > 1 {
+    display_types[lead_b] = 1;
+    if gop_len > lead_b + 1 {
         if cfg.b_frames == 0 {
-            for slot in &mut display_types[1..] {
+            for slot in &mut display_types[(lead_b + 1)..] {
                 *slot = 2;
             }
         } else if cfg.adaptive_b_frames {
-            let step_thresh = if cfg.tune == EncodeTune::Anime {
-                0.19f32
-            } else {
-                0.20f32
-            };
-            let anchor_thresh = if cfg.tune == EncodeTune::Anime {
-                0.26f32
-            } else {
-                0.28f32
-            };
-            let mut last_anchor = 0usize;
-            for pos in 1..(gop_len - 1) {
+            let mut last_anchor = lead_b;
+            for pos in (lead_b + 1)..(gop_len - 1) {
                 let run_b = pos - last_anchor - 1;
                 let force_p = if run_b >= cfg.b_frames {
                     true
@@ -1255,13 +1415,13 @@ fn plan_single_gop(
             }
         } else {
             let step = cfg.b_frames + 1;
-            let mut pos = step;
+            let mut pos = lead_b + step;
             while pos < gop_len {
                 display_types[pos] = 2;
                 pos += step;
             }
         }
-        // Ensure last frame of a closed GOP is an anchor (P) so B-frames have both fwd & bwd refs
+        // End GOP on an anchor (P) so both intra-GOP and next-GOP leading B-frames have valid refs.
         display_types[gop_len - 1] = 2;
     }
 
@@ -1286,6 +1446,7 @@ fn plan_single_gop(
             temporal_ref: local as u16,
             pic_type,
             is_gop_start,
+            is_closed_gop: is_gop_start && is_closed_gop,
             is_scene_cut: is_gop_start && is_cut,
             top_field_first: tff,
             repeat_first_field: rff,
@@ -1293,9 +1454,13 @@ fn plan_single_gop(
     };
 
     let mut plan = Vec::with_capacity(gop_len);
-    plan.push(make_entry(0, 1, true));
+    // Coding order: I-frame first, then any leading open-GOP B-frames (referencing prev GOP P + this I).
+    plan.push(make_entry(lead_b, 1, true));
+    for b_loc in 0..lead_b {
+        plan.push(make_entry(b_loc, 3, false));
+    }
     let mut b_queue: Vec<usize> = Vec::new();
-    for local in 1..gop_len {
+    for local in (lead_b + 1)..gop_len {
         if display_types[local] == 2 {
             plan.push(make_entry(local, 2, false));
             for &b_loc in &b_queue {
@@ -1574,7 +1739,12 @@ fn write_sequence_extension(bw: &mut BitWriterBe) {
     bw.write_bits(0, 5); // frame_rate_extension_d
 }
 
-fn write_gop_header(bw: &mut BitWriterBe, frame_number: usize, cfg: &EncodeConfig) {
+fn write_gop_header(
+    bw: &mut BitWriterBe,
+    frame_number: usize,
+    closed_gop: bool,
+    cfg: &EncodeConfig,
+) {
     let fps = cfg.standard.timecode_fps();
     let total_secs = frame_number / fps;
     let pictures = (frame_number % fps) as u32;
@@ -1589,7 +1759,7 @@ fn write_gop_header(bw: &mut BitWriterBe, frame_number: usize, cfg: &EncodeConfi
     bw.write_bit(true); // marker_bit
     bw.write_bits(seconds, 6);
     bw.write_bits(pictures, 6);
-    bw.write_bit(cfg.closed_gop);
+    bw.write_bit(closed_gop);
     bw.write_bit(false); // broken_link
 }
 
@@ -1665,7 +1835,7 @@ fn encode_picture(
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
     prof: Option<&Arc<ProfileCounters>>,
-) -> (Vec<u8>, Yuv420Frame, f64) {
+) -> Mpeg2Result<(Vec<u8>, Yuv420Frame, f64)> {
     // Auto-VLC: per-picture exact Table B.14 vs. B.15 competition on I-pictures.
     if pic.pic_type == 1 && cfg.intra_vlc == IntraVlcMode::Auto {
         let t0 = prof.map(|_| Instant::now());
@@ -1682,7 +1852,7 @@ fn encode_picture(
             non_intra_qm,
             false,
             prof,
-        );
+        )?;
         let (b15_bytes, b15_recon) = encode_picture_with_vlc(
             pool,
             src,
@@ -1696,13 +1866,13 @@ fn encode_picture(
             non_intra_qm,
             true,
             prof,
-        );
+        )?;
         let avlc_ms = t0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        return if b15_bytes.len() <= b14_bytes.len() {
+        return Ok(if b15_bytes.len() <= b14_bytes.len() {
             (b15_bytes, b15_recon, avlc_ms)
         } else {
             (b14_bytes, b14_recon, avlc_ms)
-        };
+        });
     }
 
     let use_b15 = matches!(cfg.intra_vlc, IntraVlcMode::TableB15);
@@ -1719,8 +1889,8 @@ fn encode_picture(
         non_intra_qm,
         use_b15,
         prof,
-    );
-    (bytes, recon, 0.0)
+    )?;
+    Ok((bytes, recon, 0.0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1737,7 +1907,7 @@ fn encode_picture_with_vlc(
     non_intra_qm: &[u8; 64],
     use_b15: bool,
     prof: Option<&Arc<ProfileCounters>>,
-) -> (Vec<u8>, Yuv420Frame) {
+) -> Mpeg2Result<(Vec<u8>, Yuv420Frame)> {
     let w = src.width as usize;
     let h = src.height as usize;
     let cw = w / 2;
@@ -1778,7 +1948,7 @@ fn encode_picture_with_vlc(
         prof: prof.map(Arc::clone),
     });
 
-    let bands = pool.run(job);
+    let bands = pool.run(job)?;
     let mut out_bytes = bw.into_bytes();
     let mut recon_y = Vec::with_capacity(w * h);
     let mut recon_cb = Vec::with_capacity(cw * ch);
@@ -1801,7 +1971,7 @@ fn encode_picture_with_vlc(
         top_field_first: pic.top_field_first,
         repeat_first_field: pic.repeat_first_field,
     };
-    (out_bytes, recon_frame)
+    Ok((out_bytes, recon_frame))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4292,5 +4462,90 @@ fn store_mb(
         let d = (cy + r) * cw + cx;
         dst_cb[d..d + 8].copy_from_slice(&pcb[r * 8..(r + 1) * 8]);
         dst_cr[d..d + 8].copy_from_slice(&pcr[r * 8..(r + 1) * 8]);
+    }
+}
+
+#[cfg(test)]
+mod open_gop_tests {
+    use super::*;
+    use crate::decoder::Mpeg2Decoder;
+
+    fn make_smooth_sequence(n: usize, w: u32, h: u32) -> Vec<Yuv420Frame> {
+        let uw = w as usize;
+        let uh = h as usize;
+        (0..n)
+            .map(|t| {
+                let mut f = Yuv420Frame::new_blank(w, h);
+                for y in 0..uh {
+                    for x in 0..uw {
+                        f.y[y * uw + x] = (40 + ((x + t * 2) % 140) as u8).clamp(16, 235);
+                    }
+                }
+                f
+            })
+            .collect()
+    }
+
+    fn parse_gop_closed_flags(m2v: &[u8]) -> Vec<bool> {
+        let mut flags = Vec::new();
+        let mut i = 0usize;
+        while i + 7 < m2v.len() {
+            if m2v[i] == 0 && m2v[i + 1] == 0 && m2v[i + 2] == 1 && m2v[i + 3] == 0xB8 {
+                let closed = (m2v[i + 7] & 0x40) != 0;
+                flags.push(closed);
+                i += 8;
+            } else {
+                i += 1;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn variable_open_closed_gop_closes_at_gop0_and_chapters_and_decodes_cleanly() {
+        let frames = make_smooth_sequence(36, 128, 96);
+        let cfg = EncodeConfig {
+            standard: VideoStandard::Ntsc2997,
+            aspect: AspectRatio::Dar4x3,
+            target_bitrate_bps: 2_500_000,
+            max_bitrate_bps: 6_000_000,
+            gop_size: 12,
+            b_frames: 2,
+            closed_gop: false, // Auto / Variable open-closed mode
+            adaptive_b_frames: false,
+            chapter_frames: vec![24],
+            ..EncodeConfig::default()
+        };
+        let out = Mpeg2Encoder::new(cfg).encode_frames(&frames).unwrap();
+        let gop_flags = parse_gop_closed_flags(&out.m2v);
+        assert_eq!(
+            gop_flags,
+            vec![true, false, true],
+            "expected GOP 0 closed, GOP 1 open, GOP 2 (chapter 24) closed"
+        );
+
+        let decoded = Mpeg2Decoder::new().decode_all(&out.m2v).unwrap();
+        assert_eq!(decoded.len(), 36);
+        for (idx, (orig, dec)) in frames.iter().zip(decoded.iter()).enumerate() {
+            let psnr = dec.psnr_y(orig);
+            assert!(
+                psnr > 32.0,
+                "frame {idx} decoded with unexpectedly low PSNR {psnr:.2} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_closed_gop_closes_all_gops() {
+        let frames = make_smooth_sequence(24, 128, 96);
+        let cfg = EncodeConfig {
+            gop_size: 12,
+            b_frames: 2,
+            closed_gop: true,
+            adaptive_b_frames: false,
+            ..EncodeConfig::default()
+        };
+        let out = Mpeg2Encoder::new(cfg).encode_frames(&frames).unwrap();
+        assert_eq!(parse_gop_closed_flags(&out.m2v), vec![true, true]);
     }
 }

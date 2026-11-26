@@ -146,15 +146,15 @@ fn detects_pstd_underflow_overflow_and_bitrate_spike() {
         w.into_vec()
     };
 
-    // 1. Underflow: SCR (90,000) > PTS (45,000) -> DVD-VOB-005
+    // 1. Underflow: SCR (90,000) > PTS (45,000) -> DVD-VOB-011
     let uf_vob = make_video_pack(90_000, 45_000);
     let mut rep_uf = VerificationReport::default();
     verify_vob_stream_deep(&uf_vob, "UNDERFLOW.VOB", &mut rep_uf);
     assert!(rep_uf.pstd_analysis.underflow_count >= 1);
-    assert!(rep_uf.diagnostics.iter().any(|d| d.code == "DVD-VOB-005"));
+    assert!(rep_uf.diagnostics.iter().any(|d| d.code == "DVD-VOB-011"));
 
     // 2. Overflow + 1-second bitrate spike: 630 video packs (~1.29 MB = 10.32 Mbps)
-    //    all arriving inside 0.5 seconds with PTS far in the future -> DVD-VOB-006 & DVD-VOB-007
+    //    all arriving inside 0.5 seconds with PTS far in the future -> DVD-VOB-012 & DVD-VOB-013
     let mut spike_vob = Vec::with_capacity(630 * 2048);
     for i in 0..630u64 {
         spike_vob.extend_from_slice(&make_video_pack(1_000 + i * 70, 500_000));
@@ -163,7 +163,7 @@ fn detects_pstd_underflow_overflow_and_bitrate_spike() {
     verify_vob_stream_deep(&spike_vob, "SPIKE.VOB", &mut rep_of);
     assert!(rep_of.pstd_analysis.overflow_count >= 1);
     assert!(rep_of.pstd_analysis.peak_mux_mbps > 10.1);
-    assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-006"));
-    assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-007"));
+    assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-012"));
+    assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-013"));
     assert!(rep_of.pstd_analysis.samples.len() >= 2);
 }

@@ -871,14 +871,14 @@ fn decode_intra_block(
             raw
         }
     };
-    dc_pred[cc] += dc_diff;
+    dc_pred[cc] = dc_pred[cc].saturating_add(dc_diff);
     let dc_mult = match params.intra_dc_precision {
         1 => 4,
         2 => 2,
         3 => 1,
         _ => 8,
     };
-    coeffs[0] = dc_pred[cc] * dc_mult;
+    coeffs[0] = (dc_pred[cc].saturating_mul(dc_mult)).clamp(-2048, 2047);
 
     let mut k = 1usize;
     let mut sum = coeffs[0];

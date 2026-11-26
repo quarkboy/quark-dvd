@@ -10,6 +10,7 @@ dependencies = [
  "quark-fixtures",
  "quark-fs",
  "quark-ifo",
+ "quark-json",
  "quark-mpeg2",
  "quark-mux",
  "quark-project",
@@ -56,6 +57,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "quark-json"
+version = "0.1.0"
+
+[[package]]
 name = "quark-mpeg2"
 version = "0.1.0"
 
@@ -75,6 +80,7 @@ dependencies = [
  "quark-es",
  "quark-fs",
  "quark-ifo",
+ "quark-json",
  "quark-mux",
  "quark-spec",
  "quark-verify",
@@ -93,6 +99,7 @@ dependencies = [
  "quark-fixtures",
  "quark-fs",
  "quark-ifo",
+ "quark-json",
  "quark-mpeg2",
  "quark-mux",
  "quark-project",

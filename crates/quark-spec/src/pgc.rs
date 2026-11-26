@@ -238,6 +238,17 @@ impl PgcCommandTable {
         let nr_cell = usize::from(r.read_u16("PgcCommandTable.nr_cell")?);
         let _end_addr = r.read_u16("PgcCommandTable.end_addr")?;
 
+        let total = nr_pre.saturating_add(nr_post).saturating_add(nr_cell);
+        // DVD-Video allows at most 128 commands per PGC; reject absurd counts before allocating.
+        if total > 2048 || total * 8 > r.remaining() {
+            return Err(SpecError::InvalidField {
+                context: "PgcCommandTable",
+                message: format!(
+                    "unreasonable command count {total} (pre={nr_pre}, post={nr_post}, cell={nr_cell})"
+                ),
+            });
+        }
+
         let mut pre_commands = Vec::with_capacity(nr_pre);
         for _ in 0..nr_pre {
             pre_commands.push(VmCommand::parse(r)?);

@@ -1,0 +1,527 @@
+/** Shared TypeScript IPC and project schema interfaces for Quark DVD Studio. */
+
+export interface Diagnostic {
+  severity: "info" | "warning" | "error";
+  code: string;
+  location: string;
+  message: string;
+}
+
+export interface VerifyRuleMeta {
+  code: string;
+  severity: "info" | "warning" | "error";
+  category: string;
+  title: string;
+  specRef: string;
+}
+
+export interface PstdTelemetryPoint {
+  timeSec: number;
+  muxMbps: number;
+  videoMbps: number;
+  videoBufPct: number;
+  audioBufPct: number;
+  spuBufPct: number;
+}
+
+export interface PstdAnalysis {
+  totalPacks: number;
+  peakMuxMbps: number;
+  peakVideoMbps: number;
+  peakVideoBufBytes: number;
+  peakAudioBufBytes: number;
+  peakSpuBufBytes: number;
+  underflowCount: number;
+  overflowCount: number;
+  samples: PstdTelemetryPoint[];
+}
+
+export interface VerifyReport {
+  ok: boolean;
+  errors: number;
+  warnings: number;
+  diagnostics: Diagnostic[];
+  pstdAnalysis?: PstdAnalysis;
+}
+
+export interface DiscInspect {
+  specVersion: string;
+  provider: string;
+  vtsCount: number;
+  titles: Array<{
+    index: number;
+    vts: number;
+    vtsTitle: number;
+    chapters: number;
+    angles: number;
+    startSector: number;
+  }>;
+  vts: Array<{
+    vts: number;
+    standard: string;
+    aspect: string;
+    audioStreams: number;
+    subpStreams: number;
+    pgcCount: number;
+    vobuCount: number;
+  }>;
+}
+
+export interface CompiledScriptResult {
+  commands: Array<{ line: number; hex: string; disasm: string }>;
+}
+
+export interface VmSnapshot {
+  domain: string;
+  status:
+    | { kind: "stopped" }
+    | { kind: "menu"; vts: number; pgcn: number; button: number }
+    | { kind: "title"; vts: number; title: number; pgcn: number; cell: number };
+  highlightedButton: number;
+  gprm: number[];
+  sprm: number[];
+  trace: string[];
+}
+
+export type AssetCategory =
+  | "video"
+  | "audio"
+  | "subp"
+  | "menu_bg"
+  | "button_img"
+  | "spu_overlay";
+
+export interface ProjectAsset {
+  id: string;
+  name: string;
+  path: string;
+  category: AssetCategory;
+  size: number;
+  notes?: string;
+  probe?: AssetProbe;
+}
+
+export interface NamedScript {
+  id: string;
+  name: string;
+  domain: "fp" | "vmgm" | "vtsm" | "vtst";
+  notes: string;
+  source: string;
+}
+
+export interface MenuBtn {
+  id: number;
+  name?: string;
+  label: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  scheme: 1 | 2 | 3;
+  up: number;
+  down: number;
+  left: number;
+  right: number;
+  command: string;
+  imagePath?: string;
+  notes?: string;
+}
+
+export interface ProjectMenu {
+  id: string;
+  name: string;
+  domain: "VMGM" | "VTSM";
+  vts: number;
+  menuId: number;
+  stillTime: number;
+  videoPath: string;
+  backgroundImagePath: string;
+  overlayImagePath: string;
+  preScript: string;
+  postScript: string;
+  notes: string;
+  clut: number[];
+  colorSchemes: Array<[number, number]>;
+  buttons: MenuBtn[];
+}
+
+export interface TrackRef {
+  label: string;
+  language: string;
+  path: string;
+}
+
+export interface NamedChapter {
+  name: string;
+  gopIndex: number;
+}
+
+export interface ProjectTitle {
+  id: string;
+  name: string;
+  vts: number;
+  videoPath: string;
+  audioTracks: TrackRef[];
+  subtitleTracks: TrackRef[];
+  chapters: NamedChapter[];
+  clut?: number[];
+  preScript: string;
+  postScript: string;
+  notes: string;
+}
+
+export interface ProjectLinkAnnotation {
+  id: string;
+  fromNode: string;
+  toNode: string;
+  label: string;
+  notes: string;
+}
+
+export interface QuarkProject {
+  schemaVersion: 2;
+  meta: {
+    name: string;
+    author: string;
+    description: string;
+    notes: string;
+  };
+  settings: {
+    volumeId: string;
+    providerId: string;
+    standard: "NTSC" | "PAL";
+    aspect: "16:9" | "4:3";
+    targetMedia: "DVD-5" | "DVD-9";
+    defaultLanguage: string;
+    firstPlayScript: string;
+    outputDir: string;
+    isoPath: string;
+  };
+  assets: ProjectAsset[];
+  scripts: NamedScript[];
+  menus: ProjectMenu[];
+  titles: ProjectTitle[];
+  links: ProjectLinkAnnotation[];
+}
+
+export interface BuildDiscReport {
+  ok: boolean;
+  volumeId: string;
+  videoTsDir: string;
+  isoPath: string | null;
+  totalSectors: number;
+  verifyErrors: number;
+  verifyWarnings: number;
+  files: string[];
+}
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface DirListing {
+  path: string;
+  parent: string;
+  entries: DirEntry[];
+}
+
+export interface DefaultPaths {
+  documentsDir: string;
+  projectPath: string;
+  outputDir: string;
+  isoPath: string;
+}
+
+export interface ProjectTemplateInfo {
+  id: string;
+  name: string;
+  description: string;
+  standard: string;
+  aspect: string;
+  path: string;
+}
+
+export interface ImportDiscResult {
+  ok: boolean;
+  projectPath: string;
+  assetsDir: string;
+  menusImported: number;
+  titlesImported: number;
+  assetsExtracted: number;
+  project: QuarkProject;
+}
+
+export interface AssetProbe {
+  kind: "video" | "audio" | "subp" | "image";
+  codec: string;
+  standard?: string;
+  width?: number;
+  height?: number;
+  sampleRateHz?: number;
+  channels?: number;
+  bitrateKbps?: number;
+  gops?: number;
+  frames?: number;
+  events?: number;
+  bytes?: number;
+  dvdResolutionMatch?: boolean;
+  line21CcField1?: boolean;
+  line21CcField2?: boolean;
+  compliant: boolean;
+}
+
+export interface ScannedAssetEntry {
+  name: string;
+  path: string;
+  category: "video" | "audio" | "subp" | "image";
+  size: number;
+}
+
+export interface NavGraphNode {
+  id: string;
+  domain: "FP" | "VMGM" | "VTSM" | "VTST";
+  vts: number;
+  pgcn: number;
+  label: string;
+  subtitle: string;
+  cells: number;
+  duration: string;
+  pre: string[];
+  post: string[];
+  cell: string[];
+  preQvm?: string;
+  postQvm?: string;
+}
+
+export interface NavGraphEdge {
+  from: string;
+  to: string;
+  label: string;
+}
+
+export interface NavGraphData {
+  vtsCount: number;
+  nodes: NavGraphNode[];
+  edges: NavGraphEdge[];
+}
+
+export interface ExtractedMenuPage {
+  id: string;
+  label: string;
+  domain: "VMGM" | "VTSM";
+  vts: number;
+  vobId: number;
+  cellId: number;
+  standard: "NTSC" | "PAL";
+  buttons: MenuBtn[];
+}
+
+export interface ExtractedMenusResult {
+  menus: ExtractedMenuPage[];
+}
+
+export interface SnappedChapter {
+  index: number;
+  requestedFrame: number;
+  requestedTc: string;
+  gopIndex: number;
+  iframeNumber: number;
+  snappedTc: string;
+  deltaFrames: number;
+  closedGop: boolean;
+}
+
+export interface SnapChaptersResult {
+  standard: string;
+  totalGops: number;
+  totalFrames: number;
+  chapters: SnappedChapter[];
+}
+
+export interface LayerBreakPlanItem {
+  label: string;
+  l0Sectors: number;
+  l1Sectors: number;
+  preGapPadSectors: number;
+  eccAligned: boolean;
+}
+
+export interface LayerBreakReport {
+  totalSectors: number;
+  isDvd9: boolean;
+  plans: LayerBreakPlanItem[];
+}
+
+export interface SubtitlePreviewResult {
+  eventCount: number;
+  eventIndex: number;
+  ptsMs: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  colors: [number, number, number, number];
+  contrast: [number, number, number, number];
+  forced: boolean;
+  pngDataUrl: string;
+}
+
+export interface QuantMatrixPresetDef {
+  id: string;
+  label: string;
+  description: string;
+  intra: number[];
+  nonIntra: number[];
+}
+
+export interface EncodeRateZone {
+  startFrame: number;
+  endFrame: number;
+  bitrateFactor: number;
+}
+
+export interface ExternalToolStatus {
+  available: boolean;
+  path: string;
+  version: string;
+}
+
+export interface EncoderToolsStatus {
+  os: string;
+  ffmpeg: ExternalToolStatus;
+  vspipe: ExternalToolStatus;
+}
+
+export interface VideoFilterConfig {
+  stabEnabled: boolean;
+  stabMaxShift: number;
+  despotEnabled: boolean;
+  despotThreshold: number;
+  degrainEnabled: boolean;
+  degrainThSad: number;
+  sharpenStrength: number;
+  sharpenOvershoot: number;
+  debandEnabled: boolean;
+  debandThreshold: number;
+  debandRange: number;
+  debandGrain: number;
+  brightness: number;
+  contrast: number;
+  gamma: number;
+  saturation: number;
+  broadcastLimiter: boolean;
+  chromaShiftX: number;
+  chromaShiftY: number;
+}
+
+export const DEFAULT_VIDEO_FILTERS: VideoFilterConfig = {
+  stabEnabled: false,
+  stabMaxShift: 4,
+  despotEnabled: false,
+  despotThreshold: 18,
+  degrainEnabled: false,
+  degrainThSad: 300,
+  sharpenStrength: 0,
+  sharpenOvershoot: 1,
+  debandEnabled: false,
+  debandThreshold: 12,
+  debandRange: 12,
+  debandGrain: 4,
+  brightness: 0,
+  contrast: 1.0,
+  gamma: 1.0,
+  saturation: 1.0,
+  broadcastLimiter: false,
+  chromaShiftX: 0,
+  chromaShiftY: 0,
+};
+
+export interface Mpeg2EncodeRequest {
+  inputPath: string;
+  outputPath: string;
+  standard: "ntsc" | "pal" | "film";
+  aspect: "16:9" | "4:3";
+  targetBitrateKbps: number;
+  maxBitrateKbps: number;
+  gopSize: number;
+  bFrames: number;
+  closedGop: boolean;
+  tune: "standard" | "anime";
+  interlace: "progressive" | "tff" | "bff";
+  matrix: string;
+  customIntraMatrix?: number[] | null;
+  customNonIntraMatrix?: number[] | null;
+  aqStrength: number;
+  twoPass: boolean;
+  trellis: boolean;
+  intraVlc: "auto" | "b14" | "b15";
+  adaptiveBFrames: boolean;
+  adaptiveMatrix: boolean;
+  intraDcPrecision: 0 | 1 | 2;
+  sceneChangeThreshold: number;
+  searchRange: number;
+  chapterFrames: number[];
+  zones: EncodeRateZone[];
+  profile: boolean;
+  scaleMode: "stretch" | "letterbox" | "crop";
+  bt709ToBt601: boolean;
+  ffmpegPath?: string | null;
+  vspipePath?: string | null;
+  sccPath?: string | null;
+  filters: VideoFilterConfig;
+}
+
+export interface Mpeg2EncodeProfile {
+  pass1WallMs: number;
+  pass2WallMs: number;
+  ioReadWallMs: number;
+  vbvReencodeWallMs: number;
+  autovlcWallMs: number;
+  meCpuMs: number;
+  mcFetchCpuMs: number;
+  quantDctCpuMs: number;
+  trellisCpuMs: number;
+  rdoCpuMs: number;
+  vlcWriteCpuMs: number;
+}
+
+export interface Mpeg2EncodeReport {
+  ok: boolean;
+  outputPath: string;
+  framesEncoded: number;
+  iFrames: number;
+  pFrames: number;
+  bFrames: number;
+  sceneCuts: number;
+  totalBytes: number;
+  avgBitrateMbps: number;
+  peak1sBitrateMbps: number;
+  minVbvBits: number;
+  maxVbvBits: number;
+  vbvUnderflows: number;
+  vbvReencodes: number;
+  avgQScale: number;
+  avgPsnrY: number;
+  elapsedMs: number;
+  fps: number;
+  line21CcPairs?: number;
+  profile?: Mpeg2EncodeProfile;
+}
+
+export interface InjectCcReport {
+  ok: boolean;
+  outputPath: string;
+  captionPairs: number;
+  totalBytes: number;
+}
+
+export interface ExtractCcReport {
+  ok: boolean;
+  outputPath: string;
+  field1: boolean;
+  field2: boolean;
+  totalBytes: number;
+}

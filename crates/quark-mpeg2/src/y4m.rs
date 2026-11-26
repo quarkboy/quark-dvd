@@ -1,10 +1,13 @@
 //! Minimal YUV4MPEG2 (`.y4m`) 4:2:0 reader and writer for lossless, zero-dependency
 //! video ingest and decoder verification.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use crate::{Mpeg2Error, Mpeg2Result, Yuv420Frame};
 
@@ -127,11 +130,17 @@ fn parse_y4m_header_line(hdr_line: &str) -> Mpeg2Result<(u32, u32, u32, u32)> {
         {
             fps_num = num.parse().unwrap_or(fps_num);
             fps_den = den.parse().unwrap_or(fps_den).max(1);
+        } else if let Some(cs) = tok.strip_prefix('C')
+            && !cs.starts_with("420")
+        {
+            return Err(Mpeg2Error::Unsupported(format!(
+                "unsupported Y4M colorspace `C{cs}` (only 4:2:0 `C420*` is supported)"
+            )));
         }
     }
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return Err(Mpeg2Error::InvalidInput(format!(
-            "invalid Y4M dimensions {width}x{height}"
+            "invalid Y4M dimensions {width}x{height} (must be 1..=4096)"
         )));
     }
     Ok((width, height, fps_num, fps_den))
@@ -161,12 +170,11 @@ fn read_y4m_frame_from_buf<R: BufRead>(
     let mut y = vec![0u8; y_len];
     let mut cb = vec![0u8; c_len];
     let mut cr = vec![0u8; c_len];
-    if reader.read_exact(&mut y).is_err()
-        || reader.read_exact(&mut cb).is_err()
-        || reader.read_exact(&mut cr).is_err()
-    {
-        return Ok(None);
-    }
+    reader
+        .read_exact(&mut y)
+        .and_then(|()| reader.read_exact(&mut cb))
+        .and_then(|()| reader.read_exact(&mut cr))
+        .map_err(|e| Mpeg2Error::InvalidInput(format!("truncated Y4M frame payload: {e}")))?;
     Ok(Some(Yuv420Frame {
         width,
         height,
@@ -192,6 +200,8 @@ pub struct ProcessY4mSource {
     fps_den: u32,
     child: Option<Child>,
     reader: Option<BufReader<ChildStdout>>,
+    stderr_buf: Arc<Mutex<VecDeque<u8>>>,
+    stderr_thread: Option<JoinHandle<()>>,
 }
 
 impl ProcessY4mSource {
@@ -269,9 +279,23 @@ impl ProcessY4mSource {
             fps_den: 1001,
             child: None,
             reader: None,
+            stderr_buf: Arc::new(Mutex::new(VecDeque::new())),
+            stderr_thread: None,
         };
         src.spawn_stream()?;
         Ok(src)
+    }
+
+    fn stderr_tail(&mut self) -> String {
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+        let guard = self
+            .stderr_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes: Vec<u8> = guard.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).trim().to_string()
     }
 
     fn stop_child(&mut self) {
@@ -280,10 +304,20 @@ impl ProcessY4mSource {
             let _ = c.kill();
             let _ = c.wait();
         }
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
     }
 
     fn spawn_stream(&mut self) -> Mpeg2Result<()> {
         self.stop_child();
+        {
+            let mut guard = self
+                .stderr_buf
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clear();
+        }
         let mut child = Command::new(&self.program)
             .args(&self.args)
             .stdin(Stdio::null())
@@ -293,6 +327,28 @@ impl ProcessY4mSource {
             .map_err(|e| {
                 Mpeg2Error::InvalidInput(format!("spawn `{}` failed: {e}", self.program))
             })?;
+        // Drain stderr concurrently into a 16 KiB ring buffer so the child can never deadlock on a full pipe.
+        if let Some(mut stderr) = child.stderr.take() {
+            let buf = Arc::clone(&self.stderr_buf);
+            self.stderr_thread = Some(std::thread::spawn(move || {
+                const MAX_STDERR_BYTES: usize = 16 * 1024;
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = stderr.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut guard = buf
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for &b in &tmp[..n] {
+                        if guard.len() >= MAX_STDERR_BYTES {
+                            guard.pop_front();
+                        }
+                        guard.push_back(b);
+                    }
+                }
+            }));
+        }
         let stdout = child.stdout.take().ok_or_else(|| {
             Mpeg2Error::InvalidInput(format!("failed to capture stdout from `{}`", self.program))
         })?;
@@ -302,13 +358,9 @@ impl ProcessY4mSource {
             .read_line(&mut hdr_line)
             .map_err(|e| Mpeg2Error::InvalidInput(format!("read piped Y4M header: {e}")))?;
         if n == 0 || !hdr_line.starts_with("YUV4MPEG2") {
-            let mut err_msg = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut err_msg);
-            }
             let _ = child.kill();
             let _ = child.wait();
-            let detail = err_msg.trim();
+            let detail = self.stderr_tail();
             return Err(Mpeg2Error::InvalidInput(if detail.is_empty() {
                 format!("`{}` did not output a valid YUV4MPEG2 stream", self.program)
             } else {
@@ -343,7 +395,21 @@ impl ProcessY4mSource {
         };
         let frame = read_y4m_frame_from_buf(reader, self.width, self.height)?;
         if frame.is_none() {
-            self.stop_child();
+            self.reader = None;
+            if let Some(mut c) = self.child.take()
+                && let Ok(status) = c.wait()
+                && !status.success()
+            {
+                let detail = self.stderr_tail();
+                return Err(Mpeg2Error::InvalidInput(if detail.is_empty() {
+                    format!("`{}` exited with status {status}", self.program)
+                } else {
+                    format!("`{}` exited with status {status}: {detail}", self.program)
+                }));
+            }
+            if let Some(h) = self.stderr_thread.take() {
+                let _ = h.join();
+            }
         }
         Ok(frame)
     }

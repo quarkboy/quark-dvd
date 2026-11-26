@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/quark-json",
     "crates/quark-spec",
     "crates/quark-mpeg2",
     "crates/quark-es",

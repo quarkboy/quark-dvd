@@ -1,0 +1,236 @@
+//! Disc verification, inspection, project building, and DVD-9 layer-break planning.
+
+use std::path::Path;
+
+use quark_fs::DiscSource;
+use quark_json::{Fixed, JsonWriter};
+use quark_spec::ifo::{VmgIfo, VtsIfo};
+use quark_verify::{RULES, Severity, verify_video_ts};
+
+use crate::util::DVD5_MAX_SECTORS;
+
+/// Runs `quark-verify` on a `VIDEO_TS` directory or `.iso`/`.img` and returns a JSON diagnostic payload.
+pub fn verify_disc_json(path: &Path) -> String {
+    let report = verify_video_ts(path);
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("ok", report.is_ok());
+        o.field("errors", report.error_count());
+        o.field("warnings", report.warning_count());
+        o.field_array("diagnostics", |a| {
+            for d in &report.diagnostics {
+                let sev = match d.severity {
+                    Severity::Info => "info",
+                    Severity::Warning => "warning",
+                    Severity::Error => "error",
+                };
+                a.elem_object(|do_| {
+                    do_.field("severity", sev);
+                    do_.field("code", d.code);
+                    do_.field("location", d.location.as_str());
+                    do_.field("message", d.message.as_str());
+                });
+            }
+        });
+        let pa = &report.pstd_analysis;
+        o.field_object("pstdAnalysis", |po| {
+            po.field("totalPacks", pa.total_packs);
+            po.field("peakMuxMbps", Fixed(pa.peak_mux_mbps, 3));
+            po.field("peakVideoMbps", Fixed(pa.peak_video_mbps, 3));
+            po.field("peakVideoBufBytes", pa.peak_video_buf_bytes);
+            po.field("peakAudioBufBytes", pa.peak_audio_buf_bytes);
+            po.field("peakSpuBufBytes", pa.peak_spu_buf_bytes);
+            po.field("underflowCount", pa.underflow_count);
+            po.field("overflowCount", pa.overflow_count);
+            po.field_array("samples", |sa| {
+                for s in &pa.samples {
+                    sa.elem_object(|so| {
+                        so.field("timeSec", Fixed(s.time_sec, 3));
+                        so.field("muxMbps", Fixed(s.mux_mbps, 3));
+                        so.field("videoMbps", Fixed(s.video_mbps, 3));
+                        so.field("videoBufPct", Fixed(s.video_buf_pct, 2));
+                        so.field("audioBufPct", Fixed(s.audio_buf_pct, 2));
+                        so.field("spuBufPct", Fixed(s.spu_buf_pct, 2));
+                    });
+                }
+            });
+        });
+    });
+    w.finish()
+}
+
+/// Returns the static verification rule catalog for Studio filtering & documentation.
+pub fn list_verify_rules_json() -> String {
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field_array("rules", |a| {
+            for r in RULES {
+                let sev = match r.severity {
+                    Severity::Info => "info",
+                    Severity::Warning => "warning",
+                    Severity::Error => "error",
+                };
+                a.elem_object(|ro| {
+                    ro.field("code", r.code);
+                    ro.field("severity", sev);
+                    ro.field("category", r.category.as_str());
+                    ro.field("title", r.title);
+                    ro.field("specRef", r.spec_ref);
+                });
+            }
+        });
+    });
+    w.finish()
+}
+
+/// Inspects a `VIDEO_TS` directory or `.iso`/`.img` disc image and returns structured JSON.
+pub fn inspect_disc_json(path: &Path) -> Result<String, String> {
+    let mut src = DiscSource::open(path).map_err(|e| e.to_string())?;
+    let vmg = src.read_vmg_ifo()?;
+    let mut vts_list = Vec::with_capacity(usize::from(vmg.nr_of_title_sets));
+    for vts_nr in 1..=vmg.nr_of_title_sets {
+        vts_list.push(src.read_vts_ifo(vts_nr).ok());
+    }
+    Ok(format_disc_inspect_json(&vmg, &vts_list))
+}
+
+fn format_disc_inspect_json(vmg: &VmgIfo, vts_list: &[Option<VtsIfo>]) -> String {
+    let provider = String::from_utf8_lossy(&vmg.provider_id).trim().to_string();
+    let spec_ver = format!("0x{:04X}", vmg.spec_version);
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("specVersion", spec_ver.as_str());
+        o.field("provider", provider.as_str());
+        o.field("vtsCount", vmg.nr_of_title_sets);
+        o.field_array("titles", |a| {
+            for (i, t) in vmg.titles.iter().enumerate() {
+                a.elem_object(|to| {
+                    to.field("index", i + 1);
+                    to.field("vts", t.vts_nr);
+                    to.field("vtsTitle", t.vts_title_nr);
+                    to.field("chapters", t.nr_of_ptts);
+                    to.field("angles", t.nr_of_angles);
+                    to.field("startSector", t.vts_start_sector);
+                });
+            }
+        });
+        o.field_array("vts", |a| {
+            for (idx, vts_opt) in vts_list.iter().enumerate() {
+                let vts_nr = idx + 1;
+                a.elem_object(|vo| {
+                    vo.field("vts", vts_nr);
+                    if let Some(vts) = vts_opt {
+                        let std_s = format!("{:?}", vts.vts_video_attr.standard);
+                        let asp_s = format!("{:?}", vts.vts_video_attr.aspect_ratio);
+                        vo.field("standard", std_s.as_str());
+                        vo.field("aspect", asp_s.as_str());
+                        vo.field("audioStreams", vts.vts_audio_attrs.len());
+                        vo.field("subpStreams", vts.vts_subp_attrs.len());
+                        vo.field("pgcCount", vts.pgcit.entries.len());
+                        vo.field("vobuCount", vts.vts_vobu_admap.vobu_start_sectors.len());
+                    } else {
+                        vo.field("error", "unreadable");
+                    }
+                });
+            }
+        });
+    });
+    w.finish()
+}
+
+/// Builds a complete DVD-Video disc from a `.quark.json` v2 project payload.
+pub fn build_project_json(project_json: &str) -> Result<String, String> {
+    let project = quark_project::QuarkProject::from_json_str(project_json)?;
+    let res = quark_project::build_project(&project, None, None)?;
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("ok", res.verification.is_ok());
+        o.field("volumeId", res.volume_id.as_str());
+        o.field("videoTsDir", res.video_ts_dir.as_str());
+        o.field("isoPath", res.iso_path.as_deref());
+        o.field("totalSectors", res.total_sectors);
+        o.field("verifyErrors", res.verification.error_count());
+        o.field("verifyWarnings", res.verification.warning_count());
+        o.field("files", &res.files);
+    });
+    Ok(w.finish())
+}
+
+/// Computes DVD-9 Dual-Layer 16-sector ECC-aligned Layer Break candidates for a disc (`VIDEO_TS` or `.iso`).
+pub fn plan_layer_break_json(disc_path: &Path) -> Result<String, String> {
+    let mut src = DiscSource::open(disc_path).map_err(|e| e.to_string())?;
+    let vmg = src.read_vmg_ifo()?;
+    let mut vts_list = Vec::with_capacity(usize::from(vmg.nr_of_title_sets));
+    for vts_nr in 1..=vmg.nr_of_title_sets {
+        vts_list.push(src.read_vts_ifo(vts_nr)?);
+    }
+
+    let iso_reader = src.iso_reader();
+    let mut cell_lbas: Vec<u32> = Vec::new();
+    let mut label_by_lba: Vec<(u32, String)> = Vec::new();
+    let mut total_sectors = iso_reader.map_or(0, |r| r.total_sectors);
+
+    for (idx, vts) in vts_list.iter().enumerate() {
+        let vts_nr = idx + 1;
+        if let Some(ifo_lba) = iso_reader.and_then(|r| {
+            r.find_file(&format!("VTS_{vts_nr:02}_0.IFO"))
+                .map(|f| f.lba)
+        }) {
+            cell_lbas.push(ifo_lba);
+            label_by_lba.push((ifo_lba, format!("VTS_{vts_nr:02} Start (IFO boundary)")));
+        }
+        let vobs_base = iso_reader
+            .and_then(|r| {
+                r.find_file(&format!("VTS_{vts_nr:02}_1.VOB"))
+                    .map(|f| f.lba)
+            })
+            .unwrap_or_else(|| {
+                let vts_start = vmg
+                    .titles
+                    .iter()
+                    .find(|t| usize::from(t.vts_nr) == vts_nr)
+                    .map_or(total_sectors, |t| t.vts_start_sector);
+                vts_start.saturating_add(vts.vtstt_vobs_sector)
+            });
+        for cell in &vts.vts_c_adt.cells {
+            let abs_lba = vobs_base.saturating_add(cell.start_sector);
+            let end_lba = vobs_base.saturating_add(cell.last_sector);
+            total_sectors = total_sectors.max(end_lba.saturating_add(1));
+            cell_lbas.push(abs_lba);
+            label_by_lba.push((
+                abs_lba,
+                format!(
+                    "VTS_{vts_nr:02} VOB {} / Cell {}",
+                    cell.vob_id, cell.cell_id
+                ),
+            ));
+        }
+    }
+
+    let plans = quark_fs::layer_break::plan_dvd9_layer_break(
+        &cell_lbas,
+        total_sectors,
+        quark_fs::layer_break::DVD9_MAX_L0_SECTORS,
+    );
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("totalSectors", total_sectors);
+        o.field("isDvd9", total_sectors > DVD5_MAX_SECTORS);
+        o.field_array("plans", |a| {
+            for p in &plans {
+                let label = label_by_lba
+                    .iter()
+                    .find(|(lba, _)| *lba == p.original_cell_lba)
+                    .map_or("Cell", |(_, l)| l.as_str());
+                a.elem_object(|po| {
+                    po.field("label", label);
+                    po.field("l0Sectors", p.layer0_sectors);
+                    po.field("l1Sectors", p.layer1_sectors);
+                    po.field("preGapPadSectors", p.alignment_pad_sectors);
+                    po.field("eccAligned", p.layer0_sectors.is_multiple_of(16));
+                });
+            }
+        });
+    });
+    Ok(w.finish())
+}

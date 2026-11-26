@@ -3,8 +3,13 @@
 //! Incorporates DVD-Video Book Part 3 compliance rules alongside battle-tested hardware-player
 //! verification checks inspired by PgcEdit's verifier (`pgcedit/lib/verifier.tcl`).
 
+pub mod report;
+pub mod rules;
+
+pub use report::{Diagnostic, PstdAnalysis, PstdTelemetryPoint, Severity, VerificationReport};
+pub use rules::{RULES, RuleCategory, RuleMeta, rule_by_code};
+
 use std::collections::{HashSet, VecDeque};
-use std::fmt;
 use std::fs;
 use std::path::Path;
 
@@ -15,110 +20,6 @@ use quark_spec::vm::VmCommand;
 use quark_spec::vob::{DVD_MUX_RATE, NavPack, VOBU_SRI_NONE};
 use quark_spec::{MAX_PGC_COMMANDS, MAX_TITLE_COUNT, MAX_VOB_FILE_SIZE, SECTOR_SIZE};
 use quark_vm::isa::{Instruction, JumpCallOp, LinkOp, LinkSubOp, SetSystemOp, decode};
-
-/// Severity of a verification diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Severity {
-    Info,
-    Warning,
-    Error,
-}
-
-impl fmt::Display for Severity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Info => f.write_str("INFO"),
-            Self::Warning => f.write_str("WARN"),
-            Self::Error => f.write_str("ERROR"),
-        }
-    }
-}
-
-/// A single DVD-Video compliance diagnostic.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Diagnostic {
-    pub severity: Severity,
-    pub code: &'static str,
-    pub location: String,
-    pub message: String,
-}
-
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "[{}] {} ({}): {}",
-            self.severity, self.code, self.location, self.message
-        )
-    }
-}
-
-/// One time-sampled point for hardware playback bitrate & P-STD buffer graphing.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PstdTelemetryPoint {
-    pub time_sec: f64,
-    pub mux_mbps: f64,
-    pub video_mbps: f64,
-    pub video_buf_pct: f64,
-    pub audio_buf_pct: f64,
-    pub spu_buf_pct: f64,
-}
-
-/// Hardware P-STD buffer & sliding-window bitrate analysis summary.
-#[derive(Debug, Default, Clone)]
-pub struct PstdAnalysis {
-    pub total_packs: usize,
-    pub peak_mux_mbps: f64,
-    pub peak_video_mbps: f64,
-    pub peak_video_buf_bytes: usize,
-    pub peak_audio_buf_bytes: usize,
-    pub peak_spu_buf_bytes: usize,
-    pub underflow_count: usize,
-    pub overflow_count: usize,
-    pub samples: Vec<PstdTelemetryPoint>,
-}
-
-/// Aggregate result of verifying a DVD-Video directory or disc.
-#[derive(Debug, Default, Clone)]
-pub struct VerificationReport {
-    pub diagnostics: Vec<Diagnostic>,
-    pub pstd_analysis: PstdAnalysis,
-}
-
-impl VerificationReport {
-    pub fn push(
-        &mut self,
-        severity: Severity,
-        code: &'static str,
-        location: impl Into<String>,
-        message: impl Into<String>,
-    ) {
-        self.diagnostics.push(Diagnostic {
-            severity,
-            code,
-            location: location.into(),
-            message: message.into(),
-        });
-    }
-
-    pub fn error_count(&self) -> usize {
-        self.diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .count()
-    }
-
-    pub fn warning_count(&self) -> usize {
-        self.diagnostics
-            .iter()
-            .filter(|d| d.severity == Severity::Warning)
-            .count()
-    }
-
-    pub fn is_ok(&self) -> bool {
-        self.error_count() == 0
-    }
-}
 
 /// DVD-Video execution domain for VM command legality checking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1959,7 +1860,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                         if underflow_reported < 5 {
                             report.push(
                                 Severity::Error,
-                                "DVD-VOB-005",
+                                "DVD-VOB-011",
                                 &loc,
                                 format!(
                                     "Video P-STD buffer underflow: SCR {} > DTS {} (90 kHz)",
@@ -1974,7 +1875,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                         if overflow_reported < 5 {
                             report.push(
                                 Severity::Error,
-                                "DVD-VOB-006",
+                                "DVD-VOB-012",
                                 &loc,
                                 format!(
                                     "Video P-STD buffer overflow: {} bytes > {PSTD_VIDEO_CAP} byte hardware limit",
@@ -1999,7 +1900,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                             if underflow_reported < 5 {
                                 report.push(
                                     Severity::Error,
-                                    "DVD-VOB-005",
+                                    "DVD-VOB-011",
                                     &loc,
                                     format!(
                                         "Audio[{ch_idx}] P-STD buffer underflow: SCR {} > PTS {} (90 kHz)",
@@ -2014,7 +1915,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                             if overflow_reported < 5 {
                                 report.push(
                                     Severity::Error,
-                                    "DVD-VOB-006",
+                                    "DVD-VOB-012",
                                     &loc,
                                     format!(
                                         "Audio[{ch_idx}] P-STD buffer overflow: {} bytes > {PSTD_AUDIO_CAP} byte hardware limit",
@@ -2034,7 +1935,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                             if underflow_reported < 5 {
                                 report.push(
                                     Severity::Error,
-                                    "DVD-VOB-005",
+                                    "DVD-VOB-011",
                                     &loc,
                                     format!(
                                         "SPU P-STD buffer underflow: SCR {} > PTS {} (90 kHz)",
@@ -2049,7 +1950,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                             if overflow_reported < 5 {
                                 report.push(
                                     Severity::Error,
-                                    "DVD-VOB-006",
+                                    "DVD-VOB-012",
                                     &loc,
                                     format!(
                                         "SPU P-STD buffer overflow: {} bytes > {PSTD_SPU_CAP} byte hardware limit",
@@ -2100,7 +2001,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
         if mux_mbps > 10.10 && !bitrate_spike_reported {
             report.push(
                 Severity::Error,
-                "DVD-VOB-007",
+                "DVD-VOB-013",
                 &loc,
                 format!(
                     "1-second combined mux bitrate spike {mux_mbps:.2} Mbps exceeds DVD-Video 10.08 Mbps ceiling"
@@ -2206,7 +2107,7 @@ pub fn verify_disc_gprm_usage(vmg: &VmgIfo, vts_list: &[VtsIfo], report: &mut Ve
             warned_regs |= 1 << reg;
             report.push(
                 Severity::Warning,
-                "DVD-VM-010",
+                "DVD-VM-029",
                 loc,
                 format!("GPRM g{reg} is read but never written in any PGC on the disc"),
             );
@@ -2295,16 +2196,16 @@ fn verify_hli(
 ) {
     let groups = hli.gi.btn_md_groups.max(1);
     let max_btns = 36 / usize::from(groups);
+    let declared = usize::from(hli.gi.nr_of_buttons).max(hli.buttons.len());
     let n = hli.buttons.len() as u8;
 
-    if hli.buttons.len() > max_btns {
+    if declared > max_btns {
         report.push(
             Severity::Error,
             "DVD-HLI-001",
             loc,
             format!(
-                "{} buttons exceeds hardware limit of {max_btns} for {groups} display mode group(s)",
-                hli.buttons.len()
+                "{declared} buttons exceeds hardware limit of {max_btns} for {groups} display mode group(s)"
             ),
         );
     }
