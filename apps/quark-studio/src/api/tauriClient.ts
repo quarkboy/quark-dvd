@@ -20,6 +20,7 @@ import type {
   Mpeg2EncodeRequest,
   NavGraphData,
   ProjectTemplateInfo,
+  PreflightReport,
   QuantMatrixPresetDef,
   QuarkProject,
   ScannedAssetEntry,
@@ -39,7 +40,7 @@ async function callBridge<T>(cmd: string, payload: Record<string, unknown> = {})
 }
 
 export const tauriClient: QuarkClient = {
-  verifyDisc: (path) => callBridge<VerifyReport>("verify_disc", { path }),
+  verifyDisc: (path, deep = false) => callBridge<VerifyReport>("verify_disc", { path, deep }),
 
   listVerifyRules: async () => {
     const res = await callBridge<{ rules: VerifyRuleMeta[] }>("list_verify_rules");
@@ -87,6 +88,7 @@ export const tauriClient: QuarkClient = {
     return normalizeProject(JSON.parse(content));
   },
 
+  importDestination: path => callBridge("import_destination", {path}),
   importDisc: async (discPath, targetDir) => {
     const raw = await callBridge<{
       ok: boolean;
@@ -123,6 +125,10 @@ export const tauriClient: QuarkClient = {
     return assets;
   },
 
+  writeScenePages: async (folder, standard, aspect, pages) =>
+    (await callBridge<{paths: string[]}>("write_scene_pages", {folder, standard, aspect, pages})).paths,
+  decodeChapterStill: async (path, gopIndex) =>
+    (await callBridge<{ dataUrl: string }>("decode_chapter_still", { path, gopIndex })).dataUrl,
   decodeMpeg2Preview: async (path, iframeIndex = 0) => {
     if (!path.trim()) return "";
     const { dataUrl } = await callBridge<{ dataUrl: string }>("decode_mpeg2_preview", {
@@ -152,14 +158,21 @@ export const tauriClient: QuarkClient = {
     return dataUrl;
   },
 
+  chapterTimeline: path => callBridge("chapter_timeline", {path}),
   snapChapters: (videoPath, celltimesText, standard) =>
     callBridge<SnapChaptersResult>("snap_chapters", { videoPath, celltimesText, standard }),
 
   planLayerBreak: (discPath) => callBridge<LayerBreakReport>("plan_layer_break", { discPath }),
 
-  buildDisc: (project) =>
+  findRelinkCandidates: (folder, paths) => callBridge("find_relink_candidates", {folder, paths}),
+  inspectBuildOutputs: (folder, iso) => callBridge("inspect_build_outputs", {folder, iso}),
+  preflightProject: (project, reference, document) => callBridge<PreflightReport>("preflight_project", {projectJson: JSON.stringify(project), reference, document}),
+  testBuiltButton: (path, vts, pgcn, button) => callBridge<VmSnapshot>("test_built_button", {path, vts, pgcn, button}),
+  buildStatus: () => callBridge("build_status", {}),
+  cancelBuild: (id) => callBridge("cancel_build", {id}),
+  buildDisc: (project, reference = "", document = "", jobId = "") =>
     callBridge<BuildDiscReport>("build_project", {
-      projectJson: JSON.stringify(project),
+      reference, document, jobId, projectJson: JSON.stringify(project),
     }),
 
   getQuantMatrixPresets: async () => {

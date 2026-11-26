@@ -5,6 +5,7 @@ import {
   ExtractedMenuPage,
   MenuBtn,
   ProjectMenu,
+  PreflightFinding,
   QuarkProject,
   cssHexToYcbcr,
   decodeDiscMenuPreview,
@@ -14,7 +15,18 @@ import {
   ycbcrToCssHex,
 } from "../api/quark";
 
+import { ChapterLanding } from "../components/ChapterLanding";
+import { authoredFocus, chapterCommand, chapterJump, discChapters, menuDomain, menuJump } from "../domain/sceneMenus";
+
 interface Props {
+  visible: boolean;
+  editFinding: PreflightFinding | null;
+  onTestButton: (menuId: string, buttonId: number) => void;
+  editRequest: number;
+  sourceId: string;
+  setSourceId: (id: string) => void;
+  selectedTitleId?: string;
+  onOpenChapter: (id: string, gop: number) => void;
   discPath: string;
   project: QuarkProject;
   onChangeProject: (project: QuarkProject) => void;
@@ -62,14 +74,17 @@ function detectLinkKind(cmd: string): LinkKind {
   return "custom";
 }
 
-export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse }: Props) {
+export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse, visible, editRequest, editFinding, onTestButton, sourceId, setSourceId, selectedTitleId, onOpenChapter }: Props) {
   const [discMenus, setDiscMenus] = useState<ExtractedMenuPage[]>([]);
-  const [sourceId, setSourceId] = useState<string>(`proj:${project.menus[0]?.id ?? "menu_root"}`);
+  const [landing, setLanding] = useState<{ source: string; titleId: string; part: number } | null>(null);
   const [selectedId, setSelectedId] = useState<number>(project.menus[0]?.buttons[0]?.id ?? 1);
   const [mode, setMode] = useState<"16x9" | "4x3lb" | "4x3ps">("16x9");
   const [canvasMode, setCanvasMode] = useState<"design" | "preview">(() =>
     new URLSearchParams(window.location.search).get("mode") === "preview" ? "preview" : "design"
   );
+  useEffect(() => {
+    if (editRequest) { setCanvasMode("design"); setLanding(null); }
+  }, [editRequest]);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("button");
   const [statePreview, setStatePreview] = useState<"normal" | "selected" | "activated">("selected");
   const [showSafeArea, setShowSafeArea] = useState<boolean>(true);
@@ -87,29 +102,19 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
     "Remote Preview ready — use the D-Pad (or arrow keys + Enter) to navigate live.",
   ]);
 
+  const commandDetails = useRef<HTMLDetailsElement>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
     setImportMsg(null);
-    if (!discPath.trim()) {
-      setDiscMenus([]);
-      if (project.menus[0]) setSourceId(`proj:${project.menus[0].id}`);
-      return;
+    let current = true;
+    setDiscMenus([]);
+    if (discPath.trim()) {
+      extractMenus(discPath).then(res => {
+        if (current) setDiscMenus(res.menus);
+      }).catch(() => {});
     }
-    extractMenus(discPath)
-      .then((res) => {
-        setDiscMenus(res.menus);
-        if (res.menus.length > 0) {
-          setSourceId(`disc:${res.menus[0].id}`);
-          setSelectedId(res.menus[0].buttons[0]?.id ?? 1);
-        } else if (project.menus[0]) {
-          setSourceId(`proj:${project.menus[0].id}`);
-        }
-      })
-      .catch(() => {
-        setDiscMenus([]);
-        if (project.menus[0]) setSourceId(`proj:${project.menus[0].id}`);
-      });
+    return () => { current = false; };
   }, [discPath]);
 
   const activeDiscMenu = sourceId.startsWith("disc:")
@@ -123,6 +128,28 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
   const activeStandard = activeDiscMenu ? activeDiscMenu.standard : project.settings.standard;
   const frameH = activeStandard === "PAL" ? 576 : 480;
   const active = activeButtons.find((b) => b.id === selectedId) ?? activeButtons[0];
+  const domainMenus = activeProjMenu && !activeDiscMenu ? menuDomain(project, activeProjMenu) : [];
+  const localTitles = activeProjMenu?.domain === "VTSM" && !activeDiscMenu
+    ? project.titles.filter(t => t.vts === activeProjMenu.vts) : [];
+  const preferredTitle = Math.max(1, localTitles.findIndex(t => t.id === selectedTitleId) + 1);
+  const target = chapterJump(active?.command ?? "");
+  const vmgm = activeProjMenu?.domain === "VMGM";
+  const titleChoices = activeDiscMenu ? [] : vmgm ? project.titles : localTitles;
+  const titleCommand = (n: number) => vmgm ? `jump_tt(${n});` : `jump_vts_tt(${n});`;
+  const play = /^(jump(?:_?vts)?_?tt)(?:\(\s*(\d+)\s*\)|\s+(\d+))\s*;?$/i.exec(active?.command.trim() ?? "");
+  const playNumber = play ? Number(play[2] ?? play[3]) : 0;
+  const playTitles = play?.[1].toLowerCase().includes("vts") ? localTitles : project.titles;
+  const targetTitle = target && localTitles[target.title - 1];
+  const landedTitle = landing?.source === sourceId && project.titles.find(t => t.id === landing.titleId);
+  const landedChapter = landedTitle && landing && discChapters(landedTitle)[landing.part - 1];
+  const entryFocus = activeProjMenu && !activeDiscMenu ? authoredFocus(activeProjMenu) ?? 1 : 1;
+  useEffect(() => { setSelectedId(entryFocus); setLanding(null); }, [sourceId, entryFocus]);
+  useEffect(() => {
+    if (editFinding?.object === "menu" && sourceId === `proj:${editFinding.id}`) {
+      setInspectorTab(editFinding.button ? "button" : "menu");
+      if (editFinding.button) setSelectedId(editFinding.button);
+    }
+  }, [editFinding, editRequest, sourceId]);
   const projectY = (y: number) => (mode === "4x3lb" ? Math.round(60 + (y * 3) / 4) : y);
 
   const patchProjMenu = (patch: Partial<ProjectMenu>) => {
@@ -152,27 +179,30 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
   }, [activeProjMenu?.backgroundImagePath, activeProjMenu?.overlayImagePath, activeButtons, dataUrls]);
 
   useEffect(() => {
+    let current = true;
     setMpeg2BgUrl("");
     if (activeDiscMenu) {
       decodeDiscMenuPreview(discPath, activeDiscMenu.vts, activeDiscMenu.vobId, activeDiscMenu.cellId)
         .then((url) => {
-          if (url) setMpeg2BgUrl(url);
+          if (current && url) setMpeg2BgUrl(url);
         })
         .catch(() => {});
     } else if (activeProjMenu?.videoPath && !activeProjMenu.backgroundImagePath) {
       decodeMpeg2Preview(activeProjMenu.videoPath, 0)
         .then((url) => {
-          if (url) setMpeg2BgUrl(url);
+          if (current && url) setMpeg2BgUrl(url);
         })
         .catch(() => {});
     }
+    return () => { current = false; };
   }, [discPath, activeDiscMenu, activeProjMenu?.videoPath, activeProjMenu?.backgroundImagePath]);
 
   // Keyboard support in Live Remote Preview mode
   useEffect(() => {
-    if (canvasMode !== "preview") return;
+    if (!visible || canvasMode !== "preview" || landing) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (e.key === "ArrowUp") {
         e.preventDefault();
         pressRemote("up");
@@ -185,7 +215,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         pressRemote("right");
-      } else if (e.key === "Enter" || e.key === " ") {
+      } else if ((e.key === "Enter" || e.key === " ") && !(e.target instanceof HTMLButtonElement)) {
         e.preventDefault();
         activateRemote();
       }
@@ -214,30 +244,40 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
     const cmd = active.command.trim();
     pushLiveLog(`OK on Btn #${active.id} ("${active.label}") → ${cmd}`);
 
-    // Live simulate LinkPGCN switching between Project Menus!
-    const pgcnMatch = cmd.match(/(?:linkpgcn|link_pgcn)\s*\(?\s*(\d+)/i);
-    if (pgcnMatch && !activeDiscMenu) {
-      const targetPgcn = Number(pgcnMatch[1]);
-      const targetMenu = project.menus[targetPgcn - 1];
-      if (targetMenu) {
-        setSourceId(`proj:${targetMenu.id}`);
-        setSelectedId(targetMenu.buttons[0]?.id ?? 1);
-        pushLiveLog(`↳ Switched live to Menu "${targetMenu.name}" (PGC ${targetPgcn})`);
-      }
+    const pgcn = menuJump(cmd);
+    if (pgcn) {
+      const dest = domainMenus[pgcn - 1];
+      if (dest) {
+        setSourceId(`proj:${dest.id}`);
+        setSelectedId(authoredFocus(dest) ?? dest.buttons[0]?.id ?? 1);
+        pushLiveLog(`Opened ${dest.name} (PGC ${pgcn})`);
+      } else pushLiveLog("Menu destination unavailable in this domain.");
+      return;
     }
-    const audioMatch = cmd.match(/set_audio\s*\(\s*(\d+)/i);
+    if (play && !activeDiscMenu && playTitles[playNumber - 1]) {
+      setLanding({ source: sourceId, titleId: playTitles[playNumber - 1].id, part: 1 });
+      return;
+    }
+    if (target) {
+      if (targetTitle && discChapters(targetTitle)[target.part - 1]) {
+        setLanding({ source: sourceId, titleId: targetTitle.id, part: target.part });
+      } else pushLiveLog("Chapter destination unavailable in this title set.");
+      return;
+    }
+    const audioMatch = cmd.match(/^set_audio\s*\(\s*(\d+)\s*\)\s*;?$/i);
     if (audioMatch) {
       const a = Number(audioMatch[1]);
       setLiveAudio(a);
       pushLiveLog(`↳ SPRM[1] ASTN = Audio Stream ${a}`);
     }
-    const subpMatch = cmd.match(/set_subp\s*\(\s*(\d+)\s*,\s*(on|off|1|0)/i);
+    const subpMatch = cmd.match(/^set_subp\s*\(\s*(\d+)\s*,\s*(on|off|1|0)\s*\)\s*;?$/i);
     if (subpMatch) {
       const s = Number(subpMatch[1]);
       const on = subpMatch[2].toLowerCase() === "on" || subpMatch[2] === "1";
       setLiveSubp(on ? s : -1);
       pushLiveLog(`↳ SPRM[2] SPSTN = Subp ${s} (${on ? "ON" : "OFF"})`);
     }
+    if (!audioMatch && !subpMatch) pushLiveLog("Test this VM command on the built disc.");
   };
 
   const setActiveButtons = (next: MenuBtn[]) => {
@@ -506,6 +546,11 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
 
   const activeLinkKind: LinkKind = active ? detectLinkKind(active.command) : "custom";
 
+  if (canvasMode === "preview" && landing && landedTitle && landedChapter) {
+    return <ChapterLanding title={landedTitle} aspect={project.settings.aspect} part={landing.part} onBack={() => setLanding(null)}
+      onEdit={gop => { setLanding(null); onOpenChapter(landedTitle.id, gop); }} />;
+  }
+
   return (
     <div style={{ display: "grid", gap: 12 }}>
       {/* Compact Top Menu Bar */}
@@ -699,7 +744,14 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                     <image href={btnImgUrl} x={b.x1} y={y1} width={w} height={h} preserveAspectRatio="xMidYMid meet" />
                   )}
                   <rect x={b.x1} y={y1} width={w} height={h} fill={fill} stroke={stroke} strokeWidth={isSel ? 2.5 : 1.2} rx="4" />
-                  {!btnImgUrl && (
+                  <title>{b.id} · {b.label}</title>
+                  {canvasMode === "design" && bgUrl && (
+                    <g pointerEvents="none">
+                      <rect x={b.x1 + 3} y={y1 + 3} width={22} height={18} rx={3} fill="#142532" />
+                      <text x={b.x1 + 14} y={y1 + 16} textAnchor="middle" fill="white" fontSize={12}>{b.id}</text>
+                    </g>
+                  )}
+                  {!btnImgUrl && !bgUrl && (
                     <text x={b.x1 + 10} y={(y1 + y2) / 2 + 5} fill="#eef1f8" fontSize="14" fontWeight="600">
                       {canvasMode === "preview" ? b.label : `[${b.id}] ${b.label}`}
                     </text>
@@ -805,10 +857,11 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                   <button
                     className="secondary"
                     onClick={() => {
-                      if (project.menus[0]) {
-                        setSourceId(`proj:${project.menus[0].id}`);
-                        setSelectedId(1);
-                        pushLiveLog(`REMOTE ROOT MENU → "${project.menus[0].name}"`);
+                      const root = domainMenus.find(m => m.menuId === (m.domain === "VMGM" ? 2 : 3));
+                      if (root) {
+                        setSourceId(`proj:${root.id}`);
+                        setSelectedId(authoredFocus(root) ?? 1);
+                        pushLiveLog(`REMOTE ROOT MENU → "${root.name}"`);
                       }
                     }}
                   >
@@ -897,7 +950,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
               <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
                   <label>
-                    Button Label
+                    Button name
                     <input
                       style={{ width: "100%", marginTop: 3 }}
                       value={active.label}
@@ -920,7 +973,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
 
                 {/* Visual Action / Stream / Menu Link Builder */}
                 <div style={{ padding: 10, background: "var(--bg-2)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8 }}>
-                  <div className="section-label" style={{ margin: 0 }}>Button Action &amp; Stream Link Builder</div>
+                  <div className="section-label" style={{ margin: 0 }}>Button destination</div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                     <label>
                       Action Type
@@ -929,16 +982,20 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                         value={activeLinkKind}
                         onChange={(e) => {
                           const k = e.target.value as LinkKind;
-                          if (k === "play_title") updateButton(active.id, { command: "JumpVTS_TT 1" });
-                          else if (k === "play_chapter") updateButton(active.id, { command: "jump_vts_ptt(1, 1);" });
+                          if (k === "play_title") updateButton(active.id, { command: titleCommand(Math.max(1, titleChoices.findIndex(t => t.id === selectedTitleId) + 1)) });
+                          else if (k === "play_chapter") updateButton(active.id, { command: chapterCommand(preferredTitle, 1) });
                           else if (k === "goto_menu") updateButton(active.id, { command: "LinkPGCN 1" });
                           else if (k === "set_audio") updateButton(active.id, { command: "set_audio(0);" });
                           else if (k === "set_subp") updateButton(active.id, { command: "set_subp(0, on);" });
                           else if (k === "resume") updateButton(active.id, { command: "RSM" });
+                          else if (k === "custom" && commandDetails.current) {
+                            commandDetails.current.open = true;
+                            commandDetails.current.querySelector("input")?.focus();
+                          }
                         }}
                       >
-                        <option value="play_title">Play Title</option>
-                        <option value="play_chapter">Play Chapter (PTT)</option>
+                        <option value="play_title" disabled={!titleChoices.length}>Play Title</option>
+                        <option value="play_chapter" disabled={!localTitles.length}>Play Chapter (PTT)</option>
                         <option value="goto_menu">Go to Menu Page</option>
                         <option value="set_audio">Select Audio Stream</option>
                         <option value="set_subp">Select Subtitle Stream</option>
@@ -952,9 +1009,11 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                         Target Title
                         <select
                           style={{ width: "100%", marginTop: 3 }}
-                          onChange={(e) => updateButton(active.id, { command: `JumpVTS_TT ${e.target.value}` })}
+                          value={titleChoices.findIndex(t => t.id === playTitles[playNumber - 1]?.id) + 1}
+                          onChange={(e) => updateButton(active.id, { command: titleCommand(Number(e.target.value)) })}
                         >
-                          {project.titles.map((t, i) => (
+                          <option value={0} disabled>Choose a title</option>
+                          {titleChoices.map((t, i) => (
                             <option key={t.id} value={i + 1}>
                               Title {i + 1}: {t.name}
                             </option>
@@ -963,20 +1022,23 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                       </label>
                     )}
 
+                    {activeLinkKind === "play_chapter" && <>
+                      <label>Target title<select value={targetTitle ? target?.title : ""}
+                        onChange={e => updateButton(active.id, { command: chapterCommand(Number(e.target.value), 1) })}>
+                        <option value="" disabled>Choose a title</option>
+                        {localTitles.map((t, i) => <option key={t.id} value={i + 1}>{t.name}</option>)}
+                      </select></label>
+                      {targetTitle && target && <label>Target chapter<select value={target.part}
+                        onChange={e => updateButton(active.id, { command: chapterCommand(target.title, Number(e.target.value)) })}>
+                        {discChapters(targetTitle).map((ch, i) => <option key={i} value={i + 1}>{i + 1} · {ch.name}</option>)}
+                      </select></label>}
+                    </>}
                     {activeLinkKind === "goto_menu" && (
-                      <label>
-                        Target Menu
-                        <select
-                          style={{ width: "100%", marginTop: 3 }}
-                          onChange={(e) => updateButton(active.id, { command: `LinkPGCN ${e.target.value}` })}
-                        >
-                          {project.menus.map((m, i) => (
-                            <option key={m.id} value={i + 1}>
-                              PGC {i + 1}: {m.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                      <label>Target menu<select value={menuJump(active.command) ?? ""}
+                        onChange={e => updateButton(active.id, { command: `link_pgcn(${e.target.value});` })}>
+                        <option value="" disabled>Choose a menu</option>
+                        {domainMenus.map((m, i) => <option key={m.id} value={i + 1}>{m.name}</option>)}
+                      </select></label>
                     )}
 
                     {activeLinkKind === "set_audio" && (
@@ -1008,16 +1070,20 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                     )}
                   </div>
 
-                  <label>
-                    Compiled VM Command (64-bit)
+                  {!activeDiscMenu && activeProjMenu && <button className="secondary" onClick={() => onTestButton(activeProjMenu.id, active.id)}>Test on built disc…</button>}
+                  <details ref={commandDetails} open={activeLinkKind === "custom" || undefined}>
+                    <summary>DVD VM command</summary>
                     <input
                       style={{ width: "100%", marginTop: 3 }}
+                      aria-label="DVD VM command"
                       value={active.command}
                       onChange={(e) => updateButton(active.id, { command: e.target.value })}
                     />
-                  </label>
+                  </details>
                 </div>
 
+                <details className="button-properties">
+                  <summary>Graphics, geometry and remote directions</summary>
                 <div>
                   <div className="section-label">Button Graphic</div>
                   <div style={{ display: "flex", gap: 6 }}>
@@ -1078,6 +1144,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse 
                     </label>
                   ))}
                 </div>
+                </details>
               </div>
             )}
 

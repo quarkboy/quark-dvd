@@ -40,7 +40,7 @@ impl AudioStreamInfo {
         AudioAttributes {
             coding_mode: self.coding_mode,
             multichannel_ext: false,
-            language_present: true,
+            language_present: language_code != [0; 2],
             application_mode: 0,
             quantization: match self.bits_per_sample {
                 20 => 1,
@@ -122,13 +122,19 @@ pub fn analyze_ac3(data: &[u8]) -> EsResult<AudioStreamInfo> {
     }
 
     let acmod = (data[6] >> 5) & 0x07;
-    let channels = match acmod {
-        1 => 1,
-        3 | 4 => 3,
-        5 | 6 => 4,
-        7 => 5,
-        _ => 2,
-    };
+    let lfe_offset = 51
+        + 2 * usize::from(acmod & 1 != 0 && acmod != 1)
+        + 2 * usize::from(acmod & 4 != 0)
+        + 2 * usize::from(acmod == 2);
+    let lfe = read_bits_be(data, lfe_offset, 1) as u8;
+    let channels = lfe
+        + match acmod {
+            1 => 1,
+            3 | 4 => 3,
+            5 | 6 => 4,
+            7 => 5,
+            _ => 2,
+        };
 
     let mut frames = Vec::new();
     let mut pos = 0usize;
@@ -268,18 +274,65 @@ pub fn analyze_wav_lpcm(data: &[u8]) -> EsResult<AudioStreamInfo> {
             message: "not a RIFF/WAVE file".to_string(),
         });
     }
-    let audio_fmt = u16::from_le_bytes([data[20], data[21]]);
-    if audio_fmt != 1 {
-        return Err(EsError::InvalidStream {
-            kind: "WAV/LPCM",
-            message: format!("WAV audio format {audio_fmt} is not uncompressed PCM (1)"),
-        });
+    let invalid = |message: &str| EsError::InvalidStream {
+        kind: "WAV/LPCM",
+        message: message.into(),
+    };
+    let end = usize::try_from(8 + u64::from(u32::from_le_bytes(data[4..8].try_into().unwrap())))
+        .map_err(|_| invalid("RIFF size overflow"))?;
+    if end > data.len() {
+        return Err(invalid("truncated RIFF container"));
     }
-    let channels = u16::from_le_bytes([data[22], data[23]]) as u8;
-    let sample_rate_hz = u32::from_le_bytes([data[24], data[25], data[26], data[27]]);
-    let bits_per_sample = u16::from_le_bytes([data[34], data[35]]) as u8;
-    let bitrate_kbps = (sample_rate_hz * u32::from(channels) * u32::from(bits_per_sample)) / 1000;
-
+    let mut fmt = None;
+    let mut samples = None;
+    let mut pos = 12;
+    while pos + 8 <= end {
+        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let start = pos + 8;
+        let next = start
+            .checked_add(size)
+            .filter(|&n| n <= end)
+            .ok_or_else(|| invalid("truncated RIFF chunk"))?;
+        match &data[pos..pos + 4] {
+            b"fmt " => fmt = Some(&data[start..next]),
+            b"data" if samples.is_none() => samples = Some(start..next),
+            b"data" => return Err(invalid("multiple WAVE data chunks")),
+            _ => (),
+        }
+        pos = next + size % 2;
+    }
+    let fmt = fmt
+        .filter(|v| v.len() >= 16)
+        .ok_or_else(|| invalid("missing WAVE format chunk"))?;
+    let samples = samples.ok_or_else(|| invalid("missing WAVE data chunk"))?;
+    let u16_at = |off| u16::from_le_bytes(fmt[off..off + 2].try_into().unwrap());
+    let channels = u8::try_from(u16_at(2)).map_err(|_| invalid("invalid WAVE channel count"))?;
+    let sample_rate_hz = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+    let container_bits = u16_at(14);
+    let valid_bits = match u16_at(0) {
+        1 => container_bits,
+        0xfffe if fmt.len() >= 40 && u16_at(16) >= 22 && fmt[24..40] == crate::lpcm::PCM_GUID => {
+            u16_at(18)
+        }
+        _ => return Err(invalid("unsupported WAVE format")),
+    };
+    let bits_per_sample = u8::try_from(valid_bits).map_err(|_| invalid("invalid sample depth"))?;
+    let sample_bytes = usize::from(container_bits.div_ceil(8));
+    let align = sample_bytes * usize::from(channels);
+    if !matches!(bits_per_sample, 16 | 20 | 24)
+        || sample_bytes != usize::from(bits_per_sample.div_ceil(8))
+        || valid_bits > container_bits
+        || align == 0
+        || align != usize::from(u16_at(12))
+        || !samples.len().is_multiple_of(align)
+    {
+        return Err(invalid(
+            "unsupported PCM container width or block alignment",
+        ));
+    }
+    let bitrate_kbps =
+        (u64::from(sample_rate_hz) * u64::from(channels) * u64::from(bits_per_sample) / 1000)
+            as u32;
     let mut issues = Vec::new();
     if !matches!(sample_rate_hz, 48_000 | 96_000) {
         issues.push(ComplianceIssue {
@@ -317,18 +370,17 @@ pub fn analyze_wav_lpcm(data: &[u8]) -> EsResult<AudioStreamInfo> {
     }
 
     // DVD LPCM audio access units are 1/600 second = 150 ticks in 90 kHz clock
-    let bytes_per_unit = ((sample_rate_hz / 600) as usize)
-        * usize::from(channels)
-        * usize::from(bits_per_sample / 8);
+    let bytes_per_unit = ((sample_rate_hz / 600) as usize) * align;
     let mut frames = Vec::new();
-    let mut pos = 44usize;
-    while bytes_per_unit > 0 && pos + bytes_per_unit <= data.len() {
-        frames.push(AudioFrame {
-            offset: pos,
-            len: bytes_per_unit,
-            duration_ticks: 150,
-        });
-        pos += bytes_per_unit;
+    if bytes_per_unit != 0 {
+        for offset in samples.clone().step_by(bytes_per_unit) {
+            let len = (samples.end - offset).min(bytes_per_unit);
+            frames.push(AudioFrame {
+                offset,
+                len,
+                duration_ticks: ((len / align) as u64 * 90_000 / u64::from(sample_rate_hz)) as u32,
+            });
+        }
     }
 
     let total_duration_ticks = frames.iter().map(|f| u64::from(f.duration_ticks)).sum();

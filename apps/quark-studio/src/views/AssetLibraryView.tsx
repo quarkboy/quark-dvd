@@ -1,3 +1,4 @@
+import { newTrack, trackKey } from "../domain/titleTracks";
 import { useEffect, useState } from "react";
 import {
   AssetCategory,
@@ -10,6 +11,10 @@ import {
 } from "../api/quark";
 
 interface Props {
+  titleId?: string;
+  menuId?: string;
+  onTitle: (id: string) => void;
+  onMenu: (id: string) => void;
   project: QuarkProject;
   onChangeProject: (project: QuarkProject) => void;
   onBrowse: (
@@ -34,7 +39,7 @@ function guessCategoryFromPath(path: string): AssetCategory {
   if (lower.endsWith(".m2v") || lower.endsWith(".m1v") || lower.endsWith(".mpv")) {
     return lower.includes("menu") ? "menu_bg" : "video";
   }
-  if (lower.endsWith(".ac3") || lower.endsWith(".mp2") || lower.endsWith(".mpa") || lower.endsWith(".wav")) {
+  if (lower.endsWith(".ac3") || lower.endsWith(".dts") || lower.endsWith(".lpcm") || lower.endsWith(".mp2") || lower.endsWith(".mpa") || lower.endsWith(".wav")) {
     return "audio";
   }
   if (lower.endsWith(".sup")) return "subp";
@@ -71,11 +76,13 @@ function formatProbe(p?: AssetProbe): string {
   return `${p.codec} Image · ${dims}${p.dvdResolutionMatch ? " (DVD frame match)" : ""}`;
 }
 
-export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) {
+export function AssetLibraryView({ project, onChangeProject, onBrowse, titleId, menuId, onTitle, onMenu }: Props) {
   const [filter, setFilter] = useState<"all" | AssetCategory>("all");
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<string | null>(null);
 
+  const ti = project.titles.findIndex(t => t.id === titleId);
+  const mi = project.menus.findIndex(m => m.id === menuId);
   const assets = project.assets ?? [];
 
   useEffect(() => {
@@ -152,27 +159,25 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) 
   const assignRole = (asset: ProjectAsset, role: "video" | "audio" | "subp" | "menu_vid" | "menu_bg" | "overlay") => {
     const menus = [...project.menus];
     const titles = [...project.titles];
-    if (role === "video" && titles[0]) {
-      titles[0] = { ...titles[0], videoPath: asset.path };
-    } else if (role === "audio" && titles[0]) {
-      titles[0] = {
-        ...titles[0],
-        audioTracks: [...titles[0].audioTracks, { label: asset.name, language: "en", path: asset.path }],
-      };
-    } else if (role === "subp" && titles[0]) {
-      titles[0] = {
-        ...titles[0],
-        subtitleTracks: [...titles[0].subtitleTracks, { label: asset.name, language: "en", path: asset.path }],
-      };
-    } else if (role === "menu_vid" && menus[0]) {
-      menus[0] = { ...menus[0], videoPath: asset.path };
-    } else if (role === "menu_bg" && menus[0]) {
-      menus[0] = { ...menus[0], backgroundImagePath: asset.path };
-    } else if (role === "overlay" && menus[0]) {
-      menus[0] = { ...menus[0], overlayImagePath: asset.path };
+    if (role === "video" && titles[ti]) {
+      titles[ti] = { ...titles[ti], videoPath: asset.path };
+    } else if ((role === "audio" || role === "subp") && titles[ti]) {
+      const kind = role === "audio" ? "audio" : "subtitle";
+      const key = trackKey(kind);
+      const track = newTrack(titles[ti],kind,asset.path,asset.name);
+      if (!track) { setStatus(`This title has reached its ${kind} stream limit.`); return; }
+      titles[ti] = {...titles[ti], [key]:[...titles[ti][key],track]};
+    } else if (role === "menu_vid" && menus[mi]) {
+      menus[mi] = { ...menus[mi], videoPath: asset.path };
+    } else if (role === "menu_bg" && menus[mi]) {
+      menus[mi] = { ...menus[mi], backgroundImagePath: asset.path };
+    } else if (role === "overlay" && menus[mi]) {
+      menus[mi] = { ...menus[mi], overlayImagePath: asset.path };
     }
+    const destination = ["video", "audio", "subp"].includes(role) ? titles[ti] : menus[mi];
+    if (!destination) { setStatus("Choose a project destination first."); return; }
     onChangeProject({ ...project, menus, titles });
-    setStatus(`Assigned "${asset.name}" as ${role.replace("_", " ")}.`);
+    setStatus(`Assigned "${asset.name}" to "${destination.name}".`);
   };
 
   const visible = filter === "all" ? assets : assets.filter((a) => a.category === filter);
@@ -218,14 +223,18 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) 
 
       <div className="card">
         <div className="mono" style={{ display: "grid", gap: 6, marginBottom: 12, fontSize: 12 }}>
-          <div style={{ color: "var(--muted)" }}>Current Project Assignments:</div>
+          <div style={{ color: "var(--muted)" }}>Assignment destinations</div>
+          <div className="scene-actions">
+            <label>Title <select value={titleId ?? ""} onChange={e => onTitle(e.target.value)}>{project.titles.map(t => <option key={t.id} value={t.id}>{t.name} (VTS {t.vts})</option>)}</select></label>
+            <label>Menu <select value={menuId ?? ""} onChange={e => onMenu(e.target.value)}><option value="" disabled>Choose project menu</option>{project.menus.map(m => <option key={m.id} value={m.id}>{m.name} (VTS {m.vts})</option>)}</select></label>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 6 }}>
-            <div>Title 1 Video: <strong>{project.titles[0]?.videoPath ? basename(project.titles[0].videoPath) : "(synthetic)"}</strong></div>
-            <div>Title 1 Audio: <strong>{project.titles[0]?.audioTracks.length ? `${project.titles[0].audioTracks.length} track(s)` : "(synthetic)"}</strong></div>
-            <div>Title 1 Subp: <strong>{project.titles[0]?.subtitleTracks.length ? `${project.titles[0].subtitleTracks.length} track(s)` : "(none)"}</strong></div>
-            <div>Menu 1 Video: <strong>{project.menus[0]?.videoPath ? basename(project.menus[0].videoPath) : "(synthetic)"}</strong></div>
-            <div>Menu 1 BG Image: <strong>{project.menus[0]?.backgroundImagePath ? basename(project.menus[0].backgroundImagePath) : "(none)"}</strong></div>
-            <div>Menu 1 Overlay: <strong>{project.menus[0]?.overlayImagePath ? basename(project.menus[0].overlayImagePath) : "(auto-boxes)"}</strong></div>
+            <div>Title Video: <strong>{project.titles[ti]?.videoPath ? basename(project.titles[ti].videoPath) : "(synthetic)"}</strong></div>
+            <div>Title Audio: <strong>{project.titles[ti]?.audioTracks.length ? `${project.titles[ti].audioTracks.length} track(s)` : "(synthetic)"}</strong></div>
+            <div>Title Subp: <strong>{project.titles[ti]?.subtitleTracks.length ? `${project.titles[ti].subtitleTracks.length} track(s)` : "(none)"}</strong></div>
+            <div>Menu Video: <strong>{project.menus[mi]?.videoPath ? basename(project.menus[mi].videoPath) : "(synthetic)"}</strong></div>
+            <div>Menu BG Image: <strong>{project.menus[mi]?.backgroundImagePath ? basename(project.menus[mi].backgroundImagePath) : "(none)"}</strong></div>
+            <div>Menu Overlay: <strong>{project.menus[mi]?.overlayImagePath ? basename(project.menus[mi].overlayImagePath) : "(auto-boxes)"}</strong></div>
           </div>
         </div>
 
@@ -308,7 +317,7 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) 
                       ))}
                     </select>
 
-                    {a.probe?.kind === "video" && (
+                    {(a.probe?.kind ?? a.category) === "video" && (
                       <>
                         <button className="secondary" onClick={() => assignRole(a, "video")}>
                           Title Video
@@ -318,12 +327,12 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse }: Props) 
                         </button>
                       </>
                     )}
-                    {a.probe?.kind === "audio" && (
+                    {(a.probe?.kind ?? a.category) === "audio" && (
                       <button className="secondary" onClick={() => assignRole(a, "audio")}>
                         Title Audio
                       </button>
                     )}
-                    {a.probe?.kind === "subp" && (
+                    {(a.probe?.kind ?? a.category) === "subp" && (
                       <button className="secondary" onClick={() => assignRole(a, "subp")}>
                         Title Subp
                       </button>

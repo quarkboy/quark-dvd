@@ -35,6 +35,7 @@ export const extractNavGraph = quark.extractNavGraph;
 export const extractMenus = quark.extractMenus;
 export const readImageDataUrl = quark.readImageDataUrl;
 export const scanAssetFolder = quark.scanAssetFolder;
+export const decodeChapterStill = quark.decodeChapterStill;
 export const decodeMpeg2Preview = quark.decodeMpeg2Preview;
 export const decodeSubtitlePreview = quark.decodeSubtitlePreview;
 export const decodeDiscMenuPreview = quark.decodeDiscMenuPreview;

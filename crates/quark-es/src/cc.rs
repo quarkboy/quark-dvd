@@ -108,6 +108,13 @@ pub fn parse_smpte_timecode_2997(tc: &str) -> Option<usize> {
     if mm >= 60 || ss >= 60 || ff >= 30 {
         return None;
     }
+    if hh >= 24
+        || (drop_frame
+            && (fields[3].len() + 1 != tc.len() - tc.find(';')?
+                || (!mm.is_multiple_of(10) && ss == 0 && ff < 2)))
+    {
+        return None;
+    }
     let total_minutes = hh * 60 + mm;
     let raw = (total_minutes * 60 + ss) * 30 + ff;
     if drop_frame {

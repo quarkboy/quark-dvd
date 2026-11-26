@@ -146,6 +146,7 @@ export const mockClient: QuarkClient = {
 
   loadTemplate: async () => structuredClone(DEFAULT_PROJECT),
 
+  importDestination: async () => ({occupied:false,projectPath:null}),
   importDisc: async (_discPath, targetDir) => ({
     ok: true,
     projectPath: `${targetDir}/project.quark.json`,
@@ -231,9 +232,12 @@ export const mockClient: QuarkClient = {
   extractMenus: async () => ({ menus: [] }),
   readImageDataUrl: async () => "",
   scanAssetFolder: async () => [],
+  writeScenePages: async () => { throw new Error("Create scene artwork in the desktop application."); },
+  decodeChapterStill: async () => "",
   decodeMpeg2Preview: async () => "",
   decodeSubtitlePreview: async () => null,
   decodeDiscMenuPreview: async () => "",
+  chapterTimeline: async () => { throw new Error("Open the desktop app to index title video."); },
   snapChapters: async (_videoPath, _celltimesText, standard) => ({
     standard,
     totalGops: 1,
@@ -242,6 +246,12 @@ export const mockClient: QuarkClient = {
   }),
   planLayerBreak: async () => ({ totalSectors: 0, isDvd9: false, plans: [] }),
 
+  findRelinkCandidates: async () => { throw new Error("Locate project media in the desktop app."); },
+  inspectBuildOutputs: async () => ({folder:null, iso:null}),
+  preflightProject: async () => ({findings:[], revision:"preview", streamBytes:0}),
+  testBuiltButton: async () => { throw new Error("Run this playback test in the desktop application."); },
+  buildStatus: async () => ({}),
+  cancelBuild: async () => ({accepted:false}),
   buildDisc: async (project) => ({
     ok: true,
     volumeId: project.settings.volumeId,

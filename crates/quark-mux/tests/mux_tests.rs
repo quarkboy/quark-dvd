@@ -282,6 +282,21 @@ fn multi_angle_ilvu_and_seamless_branching() {
         &out.vob_bytes[dst_start..dst_start + SECTOR_SIZE]
     ));
 
+    let last = out.vobu_sectors[4] as usize * SECTOR_SIZE;
+    let terminal = NavPack::parse(&out.vob_bytes[last..last + SECTOR_SIZE]).unwrap();
+    assert_eq!(terminal.dsi.sml_pbi.nxt_ilvu_sa, u32::MAX);
+    assert_eq!(terminal.dsi.sml_pbi.nxt_ilvu_sz, u16::MAX);
+    assert_eq!(terminal.dsi.sml_agli[1].address, 0x7fff_ffff);
+    assert_eq!(terminal.dsi.sml_agli[2].address, 0);
+    assert_ne!(terminal.dsi.c_eltm, nav0.dsi.c_eltm);
+    assert_eq!(
+        terminal.dsi.prev_vobu,
+        0x8000_0000 | (out.vobu_sectors[4] - out.vobu_sectors[2])
+    );
+    let mut desynchronized = angles.clone();
+    desynchronized[1].video_info.gops[1].duration_ticks += 3003;
+    assert!(mux_multi_angle_vob(&desynchronized).is_err());
+
     // Seamless branching planner
     let stories = vec![
         BranchStorySpec {
@@ -296,4 +311,226 @@ fn multi_angle_ilvu_and_seamless_branching() {
     let branch_plan = plan_seamless_branching(&stories).unwrap();
     assert_eq!(branch_plan.angle_count, 2);
     assert_eq!(branch_plan.blocks.len(), 2);
+}
+
+#[test]
+fn video_buffer_wait_services_448k_ac3_before_its_deadline() {
+    // Two reordered GOPs sharing a VOBU, with a quiet lead-in followed by a
+    // burst of large pictures. Only the frame lengths and order matter here.
+    let order = [2u16, 0, 1, 5, 3, 4, 8, 6, 7, 11, 9, 10];
+    let quiet = [8788, 576, 576, 576, 576, 576, 576, 576, 576, 576, 576, 576];
+    let burst = [
+        85972, 1984, 1984, 32384, 36864, 36928, 36544, 36352, 36096, 45888, 35392, 35172,
+    ];
+    let template = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 1, 1);
+    let picture = template.windows(4).position(|p| p == [0, 0, 1, 0]).unwrap();
+    let mut video = Vec::new();
+    for sizes in [quiet, burst] {
+        video.extend_from_slice(&template[..picture]);
+        for (i, size) in sizes.into_iter().enumerate() {
+            let start = video.len();
+            video.extend_from_slice(&template[picture..template.len() - 4]);
+            let kind = if i == 0 {
+                1
+            } else if i % 3 == 0 {
+                2
+            } else {
+                3
+            };
+            let header = (order[i] << 6) | (kind << 3);
+            video[start + 4..start + 6].copy_from_slice(&header.to_be_bytes());
+            video.resize(start + size, 0x55);
+        }
+    }
+    video.extend_from_slice(&[0, 0, 1, 0xb7]);
+    let mut frame = build_synthetic_ac3_stream(1);
+    frame[4] = 30; // 448 kb/s at 48 kHz
+    frame.resize(1792, 0);
+    let audio = frame.repeat(25);
+    let output = mux_vob(&MuxJob {
+        video_data: &video,
+        video_info: analyze_mpeg2_video(&video).unwrap(),
+        audio_tracks: vec![MuxAudioTrack {
+            data: &audio,
+            info: quark_es::audio::analyze_audio_auto(&audio).unwrap(),
+        }],
+        spu_events: vec![],
+        vob_id: 1,
+        cell_start_gops: vec![0],
+        hli: None,
+        uop_ctl: PuoMask(0),
+        initial_ptm: DEFAULT_INITIAL_PTM,
+    })
+    .unwrap();
+    assert_eq!(output.pstd_stats.underflow_count, 0);
+    assert_eq!(output.pstd_stats.overflow_count, 0);
+    assert_eq!(
+        quark_mux::demux::demux_vob(&output.vob_bytes)
+            .unwrap()
+            .ac3_tracks[&0x80],
+        audio
+    );
+}
+
+#[test]
+fn five_commentary_tracks_share_disc_bandwidth_without_missing_deadlines() {
+    // Five 192 kbps tracks beside 8.2 Mbps video fit when two AC-3 frames
+    // share a sector. One sector per frame eventually misses the video DTS.
+    let headers = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 72, 12);
+    let mut video = Vec::new();
+    let mut start = 0;
+    for (picture, (offset, _)) in headers
+        .windows(4)
+        .enumerate()
+        .filter(|(_, code)| *code == [0, 0, 1, 1])
+        .enumerate()
+    {
+        let end = offset + 8;
+        video.extend_from_slice(&headers[start..end]);
+        video.resize(
+            video.len() + if picture % 2 == 0 { 33_000 } else { 35_000 },
+            0x55,
+        );
+        start = end;
+    }
+    video.extend_from_slice(&headers[start..]);
+    let audio = build_synthetic_ac3_stream(900);
+    let track = MuxAudioTrack {
+        data: &audio,
+        info: analyze_ac3(&audio).unwrap(),
+    };
+    let output = mux_vob(&MuxJob {
+        video_data: &video,
+        video_info: analyze_mpeg2_video(&video).unwrap(),
+        audio_tracks: vec![track; 5],
+        spu_events: vec![],
+        vob_id: 1,
+        cell_start_gops: vec![0],
+        hli: None,
+        uop_ctl: PuoMask(0),
+        initial_ptm: DEFAULT_INITIAL_PTM,
+    })
+    .unwrap();
+    let demuxed = quark_mux::demux::demux_vob(&output.vob_bytes).unwrap();
+    for stream in 0x80..0x85 {
+        assert_eq!(demuxed.ac3_tracks[&stream], audio);
+    }
+}
+
+#[test]
+fn held_still_keeps_audio_only_vobu_and_its_button_state() {
+    use quark_mux::{MenuHighlight, VobuTiming, mux_vob_with_layout};
+    use quark_spec::vob::Hli;
+    let video = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 2, 1);
+    let audio = build_synthetic_ac3_stream(46);
+    let timing = [
+        VobuTiming {
+            gop: 0,
+            cell: 1,
+            ticks: 45_000,
+        },
+        VobuTiming {
+            gop: 1,
+            cell: 1,
+            ticks: 45_000,
+        },
+        VobuTiming {
+            gop: 1,
+            cell: 2,
+            ticks: 45_000,
+        },
+    ];
+    let highlights: Vec<_> = timing
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let mut hli = Hli::default();
+            hli.gi.hli_ss = 1;
+            hli.gi.forced_selected_btn = i as u8 + 1;
+            MenuHighlight {
+                gop: v.gop,
+                source_ptm: DEFAULT_INITIAL_PTM + i as u32 * 45_000,
+                hli,
+            }
+        })
+        .collect();
+    let output = mux_vob_with_layout(
+        &MuxJob {
+            video_data: &video,
+            video_info: analyze_mpeg2_video(&video).unwrap(),
+            audio_tracks: vec![MuxAudioTrack {
+                data: &audio,
+                info: analyze_ac3(&audio).unwrap(),
+            }],
+            spu_events: vec![],
+            vob_id: 1,
+            cell_start_gops: vec![0, 1],
+            hli: None,
+            uop_ctl: PuoMask(0),
+            initial_ptm: DEFAULT_INITIAL_PTM,
+        },
+        &highlights,
+        &timing,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(output.duration_ticks, 135_000);
+    assert_eq!(output.vobu_sectors.len(), 3);
+    for (i, sector) in output.vobu_sectors.iter().enumerate() {
+        let start = *sector as usize * SECTOR_SIZE;
+        let nav = NavPack::parse(&output.vob_bytes[start..start + SECTOR_SIZE]).unwrap();
+        assert_eq!(nav.pci.vobu_e_ptm - nav.pci.vobu_s_ptm, 45_000);
+        assert_eq!(nav.pci.hli.gi.forced_selected_btn, i as u8 + 1);
+        assert_eq!(nav.dsi.vobu_1stref_ea == 0, i == 1);
+    }
+    assert_eq!(
+        quark_mux::demux::demux_vob(&output.vob_bytes)
+            .unwrap()
+            .ac3_tracks[&0x80],
+        audio
+    );
+}
+
+#[test]
+fn motion_after_held_still_uses_its_own_decode_schedule() {
+    use quark_mux::{VobuTiming, mux_vob_with_layout};
+    let mut video = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 1, 1);
+    video.extend(build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 1, 12));
+    let mut timing = vec![VobuTiming {
+        gop: 0,
+        cell: 1,
+        ticks: 45_000,
+    }];
+    timing.extend((0..13).map(|_| VobuTiming {
+        gop: 1,
+        cell: 1,
+        ticks: 45_000,
+    }));
+    timing.push(VobuTiming {
+        gop: 1,
+        cell: 2,
+        ticks: 36_036,
+    });
+    let out = mux_vob_with_layout(
+        &MuxJob {
+            video_data: &video,
+            video_info: analyze_mpeg2_video(&video).unwrap(),
+            audio_tracks: vec![],
+            spu_events: vec![],
+            vob_id: 1,
+            cell_start_gops: vec![0, 1],
+            hli: None,
+            uop_ctl: PuoMask(0),
+            initial_ptm: DEFAULT_INITIAL_PTM,
+        },
+        &[],
+        &timing,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(out.vobu_sectors.len(), 15);
+    assert_eq!(out.pstd_stats.underflow_count, 0);
+    let start = out.vobu_sectors[14] as usize * SECTOR_SIZE;
+    let nav = NavPack::parse(&out.vob_bytes[start..start + SECTOR_SIZE]).unwrap();
+    assert_eq!(nav.pci.vobu_s_ptm, DEFAULT_INITIAL_PTM + 14 * 45_000);
 }

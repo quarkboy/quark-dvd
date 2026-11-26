@@ -1,6 +1,10 @@
 //! DVD-Script compiler and interactive VM debugger session for Quark Studio.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+
+use quark_spec::ifo::{PgciUt, VobuAddrMap};
+use quark_spec::vob::{Hli, NavPack};
 
 use quark_fs::DiscSource;
 use quark_json::JsonWriter;
@@ -46,28 +50,122 @@ pub struct StudioVmSession {
     sim: VmSimulator,
 }
 
+/// The editor exposes the first active bank. Locate it from the cell extents of
+/// each physical menu PGC, including menus whose first VOBU has no buttons.
+fn collect_highlights(
+    src: &mut DiscSource,
+    vts: u8,
+    menus: Option<&PgciUt>,
+    admap: Option<&VobuAddrMap>,
+    pages: &mut BTreeMap<(u8, u16, u8), Hli>,
+) -> Result<(), String> {
+    let Some(unit) = menus.and_then(|ut| ut.units.first()) else {
+        return Ok(());
+    };
+    let names = [if vts == 0 {
+        "VIDEO_TS.VOB".into()
+    } else {
+        format!("VTS_{vts:02}_0.VOB")
+    }];
+    let mut cells: BTreeMap<(u32, u32), Option<Hli>> = BTreeMap::new();
+    for (pg, entry) in unit.pgcit.entries.iter().enumerate() {
+        for (idx, cell) in entry.pgc.cell_playback.iter().enumerate() {
+            let first = cell.first_sector;
+            let last = cell.last_sector;
+            let slot = cells.entry((first, last));
+            let hli = match slot {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let map = admap.map_or(&[][..], |m| m.vobu_start_sectors.as_slice());
+                    let start = map.partition_point(|s| *s <= first);
+                    let mut found = None;
+                    for sector in std::iter::once(first)
+                        .chain(map[start..].iter().copied().take_while(|&s| s <= last))
+                    {
+                        let pack = src
+                            .read_vob_sector(&names, sector)
+                            .map_err(|e| format!("{} sector {sector}: {e}", names[0]))?;
+                        if let Ok(nav) = NavPack::parse(&pack) {
+                            let hli = nav.pci.hli;
+                            if hli.gi.hli_ss != 0 && !hli.button_group(0).is_empty() {
+                                found = Some(hli);
+                                break;
+                            }
+                        }
+                    }
+                    e.insert(found)
+                }
+            };
+            if let Some(hli) = hli {
+                pages.insert((vts, (pg + 1) as u16, (idx + 1) as u8), hli.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl StudioVmSession {
-    pub fn load_and_boot(path: &Path) -> Result<Self, String> {
+    fn load(path: &Path) -> Result<Self, String> {
         let mut src = DiscSource::open(path).map_err(|e| e.to_string())?;
         let vmg = src.read_vmg_ifo()?;
-        let vmgm_hli = src.first_hli("VIDEO_TS.VOB");
+        let mut pages = BTreeMap::new();
+        collect_highlights(
+            &mut src,
+            0,
+            vmg.vmgm_pgci_ut.as_ref(),
+            vmg.vmgm_vobu_admap.as_ref(),
+            &mut pages,
+        )?;
         let mut vts_list = Vec::with_capacity(usize::from(vmg.nr_of_title_sets));
-        let mut vtsm_hlis = Vec::with_capacity(usize::from(vmg.nr_of_title_sets));
-        for vts_nr in 1..=vmg.nr_of_title_sets {
-            let vts = src.read_vts_ifo(vts_nr)?;
-            let hli = src.first_hli(&format!("VTS_{vts_nr:02}_0.VOB"));
+        for n in 1..=vmg.nr_of_title_sets {
+            let vts = src.read_vts_ifo(n)?;
+            collect_highlights(
+                &mut src,
+                u8::try_from(n).map_err(|e| e.to_string())?,
+                vts.vtsm_pgci_ut.as_ref(),
+                vts.vtsm_vobu_admap.as_ref(),
+                &mut pages,
+            )?;
             vts_list.push(vts);
-            vtsm_hlis.push(hli);
         }
         let disc = DiscImage {
             vmg,
             vts_list,
-            vmgm_hli,
-            vtsm_hlis,
+            vmgm_hli: None,
+            vtsm_hlis: vec![],
         };
-        let mut sim = VmSimulator::new(disc);
-        sim.boot().map_err(|e| e.to_string())?;
-        Ok(Self { sim })
+        Ok(Self {
+            sim: VmSimulator::with_menu_highlights(disc, pages),
+        })
+    }
+
+    pub fn load_and_boot(path: &Path) -> Result<Self, String> {
+        let mut session = Self::load(path)?;
+        session.sim.boot().map_err(|e| e.to_string())?;
+        Ok(session)
+    }
+
+    pub fn test_button(path: &Path, vts: u8, pgcn: u16, id: u8) -> Result<String, String> {
+        let mut session = Self::load(path)?;
+        let sim = &mut session.sim;
+        sim.start_menu(vts, pgcn).map_err(|e| e.to_string())?;
+        let domain = if vts == 0 {
+            VmDomain::Vmgm
+        } else {
+            VmDomain::Vtsm
+        };
+        if sim.domain != domain
+            || sim.current_pgcn != pgcn
+            || (vts != 0 && sim.current_vts != vts)
+            || !matches!(sim.status, PlayerStatus::MenuWaiting { .. })
+        {
+            return Err(
+                "The entry script redirected playback before this menu accepted input.".into(),
+            );
+        }
+        sim.activate_numbered_button(id)
+            .map_err(|e| e.to_string())?;
+        Ok(session.snapshot_json())
     }
 
     pub fn press_dir(&mut self, dir: &str) -> Result<String, String> {

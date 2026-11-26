@@ -1,0 +1,497 @@
+use quark_fs::DiscSource;
+use quark_project::{QuarkProject, build_project};
+use quark_studio_bridge::import_disc_to_project_json;
+use std::{fs, path::Path};
+
+#[test]
+fn feature_iso_import_preserves_titles_chapters_menu_buttons_and_subtitle_clock() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/01_feature_film_ntsc");
+    let mut source = QuarkProject::load(&template.join("project.quark.json")).unwrap();
+    source.resolve_paths(&template);
+    let tmp = std::env::temp_dir().join(format!("quark_feature_roundtrip_{}", std::process::id()));
+    let iso = tmp.join("source.iso");
+    build_project(&source, Some(&tmp.join("source")), Some(&iso)).unwrap();
+    let mut disc = DiscSource::open(&iso).unwrap();
+    let vts = disc.read_vts_ifo(1).unwrap();
+    let pgc = &vts.pgcit.entries[0].pgc;
+    assert_eq!(pgc.cell_playback.len(), 4);
+    let duration: u64 = pgc
+        .cell_playback
+        .iter()
+        .map(|cell| cell.playback_time.total_millis())
+        .sum();
+    assert!(duration.abs_diff(12_000) < 60);
+    for cell in &pgc.cell_playback {
+        let last = vts
+            .vts_vobu_admap
+            .vobu_start_sectors
+            .iter()
+            .copied()
+            .take_while(|&s| s <= cell.last_sector)
+            .last()
+            .unwrap();
+        assert_eq!(last, cell.last_vobu_start_sector);
+    }
+    assert_eq!(vts.vts_subp_attrs[1].language_code, *b"es");
+    assert_eq!(pgc.subp_control[1], 0x8101_0101);
+    let map = &vts.tmapti.as_ref().unwrap().maps[0];
+    let start = 45_000;
+    let names = ["VTS_01_1.VOB".to_string()];
+    assert!((11..=12).contains(&map.entries.len()));
+    for (i, &sector) in map.entries.iter().enumerate() {
+        let bytes = disc.read_vob_sector(&names, sector).unwrap();
+        let nav = quark_spec::vob::NavPack::parse(&bytes).unwrap();
+        assert!(
+            (nav.pci.vobu_s_ptm..nav.pci.vobu_e_ptm).contains(&(start + (i as u32 + 1) * 90_000))
+        );
+    }
+    // A timestamp belongs to the first picture beginning in that PES.
+    let vob = disc.read_file("VTS_01_1.VOB").unwrap();
+    let mut stamped = 0;
+    let mut reorder = 0;
+    let mut continuations = 0;
+    for pack in vob.as_chunks::<2048>().0 {
+        let pes = 14 + usize::from(pack[13] & 7);
+        if pack[pes..pes + 4] != [0, 0, 1, 0xe0] {
+            continue;
+        }
+        let flags = pack[pes + 7] >> 6;
+        let end = pes + 6 + usize::from(u16::from_be_bytes([pack[pes + 4], pack[pes + 5]]));
+        let payload = &pack[pes + 9 + usize::from(pack[pes + 8])..end];
+        let picture = payload.windows(4).any(|code| code == [0, 0, 1, 0]);
+        assert_eq!(flags >= 2, picture);
+        stamped += usize::from(picture);
+        reorder += usize::from(flags == 3);
+        continuations += usize::from(flags == 0);
+    }
+    assert!(stamped > 350 && reorder > 0 && continuations > 0);
+    let raw_vmg = disc.read_file("VIDEO_TS.IFO").unwrap();
+    let raw_vts = disc.read_file("VTS_01_0.IFO").unwrap();
+    let be = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap()) as usize;
+    let table = be(&raw_vmg[0xd0..0xd4]) * 2048;
+    let attr = table + be(&raw_vmg[table + 8..table + 12]);
+    assert_eq!(raw_vmg[attr + 8..attr + 8 + 0x310], raw_vts[0x100..0x410]);
+
+    let imported_dir = tmp.join("imported");
+    import_disc_to_project_json(&iso, &imported_dir).unwrap();
+    let document = imported_dir.join("project.quark.json");
+    let previous = fs::read(&document).unwrap();
+    assert!(
+        import_disc_to_project_json(&iso, &imported_dir)
+            .unwrap_err()
+            .contains("already exists")
+    );
+    assert_eq!(fs::read(&document).unwrap(), previous);
+    assert!(!imported_dir.join(".quark-import-staging").exists());
+    let mut imported = QuarkProject::load(&imported_dir.join("project.quark.json")).unwrap();
+    imported.resolve_paths(&imported_dir);
+    assert_eq!(source.titles.len(), imported.titles.len());
+    for (original, extracted) in source.titles.iter().zip(&imported.titles) {
+        assert_eq!(
+            original
+                .chapters
+                .iter()
+                .map(|c| c.gop_index)
+                .collect::<Vec<_>>(),
+            extracted
+                .chapters
+                .iter()
+                .map(|c| c.gop_index)
+                .collect::<Vec<_>>()
+        );
+        let video =
+            |path: &str| quark_es::mpeg2::analyze_mpeg2_video(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            video(&original.video_path).total_frames,
+            video(&extracted.video_path).total_frames
+        );
+        assert_eq!(
+            original.subtitle_tracks.len(),
+            extracted.subtitle_tracks.len()
+        );
+        for (a, b) in original
+            .subtitle_tracks
+            .iter()
+            .zip(&extracted.subtitle_tracks)
+        {
+            assert_eq!(a.language, b.language);
+            assert_eq!(fs::read(&a.path).unwrap(), fs::read(&b.path).unwrap());
+        }
+    }
+    let menus: Vec<_> = imported
+        .menus
+        .iter()
+        .filter(|m| m.domain == "VTSM")
+        .collect();
+    assert_eq!(source.menus.len(), menus.len());
+    for (a, b) in source.menus.iter().zip(menus) {
+        assert_eq!(a.buttons.len(), b.buttons.len());
+        assert_eq!(
+            fs::read(&a.video_path).unwrap(),
+            fs::read(&b.video_path).unwrap()
+        );
+    }
+    let rebuilt = tmp.join("rebuilt.iso");
+    build_project(&imported, Some(&tmp.join("rebuilt")), Some(&rebuilt)).unwrap();
+    let other = DiscSource::open(&rebuilt).unwrap().read_vts_ifo(1).unwrap();
+    assert_eq!(
+        vts.pgcit.entries[0].pgc.cell_playback,
+        other.pgcit.entries[0].pgc.cell_playback
+    );
+    drop(disc);
+    // Damage a payload pack, retaining all IFO and NAV data inspected by the quick check.
+    let mut image = fs::read(&rebuilt).unwrap();
+    let reader = quark_fs::reader::IsoReader::open(&rebuilt).unwrap();
+    let extent = reader.find_file("VTS_01_1.VOB").unwrap().lba as usize * 2048;
+    drop(reader);
+    let pos = vob.as_chunks::<2048>().0.iter().position(|p| p[17] == 0xe0);
+    image[extent + pos.unwrap() * 2048] = 0xff;
+    fs::write(&rebuilt, image).unwrap();
+    assert!(quark_verify::verify_iso_image(&rebuilt).is_ok());
+    assert!(!quark_verify::verify_iso_image_mode(&rebuilt, true).is_ok());
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn lpcm_import_rebuild_preserves_packed_samples_and_global_title_order() {
+    use quark_es::lpcm::LpcmFormat;
+    use quark_project::TrackRef;
+    let dir = std::env::temp_dir().join(format!("quark_pcm_rebuild_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut source = QuarkProject::default();
+    let format = LpcmFormat {
+        rate: 48000,
+        bits: 20,
+        channels: 2,
+    };
+    let samples: Vec<_> = (0usize..80 * 2 * 3 * 12)
+        .map(|i| if i % 3 == 0 { i as u8 & 0xf0 } else { i as u8 })
+        .collect();
+    let mut wave = format.wave_header(samples.len() as u32).unwrap();
+    wave.extend_from_slice(&samples);
+    let path = dir.join("samples.wav");
+    fs::write(&path, &wave).unwrap();
+    source.titles[0].audio_tracks = vec![TrackRef {
+        physical_index: None,
+        label: "PCM".into(),
+        language: "fr".into(),
+        path: path.to_string_lossy().into_owned(),
+    }];
+    let mut second = source.titles[0].clone();
+    second.vts = 2;
+    source.titles.insert(0, second);
+    let iso = dir.join("disc.iso");
+    build_project(&source, Some(&dir.join("original")), Some(&iso)).unwrap();
+    let imported = dir.join("import");
+    import_disc_to_project_json(&iso, &imported).unwrap();
+    let mut project = QuarkProject::load(&imported.join("project.quark.json")).unwrap();
+    project.resolve_paths(&imported);
+    assert_eq!(
+        project.titles.iter().map(|t| t.vts).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    for title in &project.titles {
+        assert_eq!(title.audio_tracks[0].language, "fr");
+        assert_eq!(fs::read(&title.audio_tracks[0].path).unwrap(), wave);
+    }
+    let rebuilt = dir.join("rebuilt.iso");
+    build_project(&project, Some(&dir.join("rebuilt")), Some(&rebuilt)).unwrap();
+    assert_eq!(
+        DiscSource::open(&rebuilt)
+            .unwrap()
+            .read_vmg_ifo()
+            .unwrap()
+            .titles[0]
+            .vts_nr,
+        2
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn studio_roundtrip_preserves_compound_buttons_per_program_and_resume_cells() {
+    use quark_es::mpeg2::build_synthetic_mpeg2_stream;
+    use quark_ifo::pgc_layout::PgcLayout;
+    use quark_mux::MenuHighlight;
+    use quark_spec::pgc::{CellPlayback, CellPosition, Pgc};
+    use quark_spec::types::{DvdTime, VideoStandard};
+    use quark_spec::vm::VmCommand;
+    use quark_spec::vob::{ButtonInfo, Hli, HliGi, NavPack};
+
+    let dir = std::env::temp_dir().join(format!("quark_menu_layout_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("cells.m2v");
+    fs::write(
+        &video,
+        build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 4, 12),
+    )
+    .unwrap();
+    let duration = DvdTime {
+        frames: 12,
+        ..DvdTime::ZERO_NTSC
+    };
+    let mut pgc = Pgc::dummy(duration);
+    pgc.program_map = vec![1, 3];
+    for cell_id in 1..=4 {
+        pgc.cell_playback.push(CellPlayback::simple(0, 0, duration));
+        pgc.cell_position.push(CellPosition { vob_id: 1, cell_id });
+    }
+    pgc.commands.cell_commands.push(VmCommand::NOP);
+    pgc.cell_playback[3].cell_cmd_nr = 1;
+    let language = VmCommand(0x5106_0081_8000_0002_u64.to_be_bytes());
+    let return_button = VmCommand(0x5604_0000_0400_0001_u64.to_be_bytes());
+    let mut layout = PgcLayout {
+        timing: vec![],
+        audio_attrs: vec![],
+        subp_attrs: vec![],
+        pgc,
+        cell_start_gops: vec![0, 1, 2, 3],
+        highlights: vec![],
+    };
+    let title_file = dir.join("title.qmn");
+    for gop in 0..4 {
+        let source_ptm = 170_000 + gop as u32 * 36_036;
+        let btn = ButtonInfo {
+            color_scheme: 1,
+            x_start: 40,
+            x_end: 180,
+            y_start: 100,
+            y_end: 140,
+            up: 1,
+            down: 1,
+            left: 1,
+            right: 1,
+            auto_action: false,
+            command: if gop < 2 { language } else { return_button },
+        };
+        layout.highlights.push(MenuHighlight {
+            gop,
+            source_ptm,
+            hli: Hli {
+                gi: HliGi {
+                    hli_ss: 1,
+                    hli_s_ptm: source_ptm,
+                    hli_e_ptm: u32::MAX,
+                    btn_se_e_ptm: u32::MAX,
+                    btn_md_groups: 2,
+                    btn_group_types: [1, 2, 0],
+                    nr_of_buttons: 1,
+                    ..HliGi::default()
+                },
+                buttons: {
+                    let mut slots = vec![ButtonInfo::default(); 36];
+                    slots[0] = btn;
+                    slots[18] = ButtonInfo {
+                        y_start: 120,
+                        y_end: 160,
+                        ..btn
+                    };
+                    slots
+                },
+                ..Hli::default()
+            },
+        });
+    }
+    let mut title_layout = layout.clone();
+    for record in &mut title_layout.highlights {
+        record.hli.gi.forced_selected_btn = 1;
+    }
+    fs::write(&title_file, title_layout.serialize().unwrap()).unwrap();
+    let menu_file = dir.join("menu.qmn");
+    fs::write(&menu_file, layout.serialize().unwrap()).unwrap();
+    let mut project = QuarkProject::default();
+    let menu = &mut project.menus[0];
+    menu.video_path = video.to_string_lossy().into_owned();
+    menu.navigation_path = menu_file.to_string_lossy().into_owned();
+    let mut expected_overlays = Vec::new();
+    for stream in 0..2u8 {
+        use quark_es::spu::{SpuEncodeConfig, SupEvent, encode_spu_packet, write_sup_stream};
+        let packet = encode_spu_packet(
+            &[1; 32],
+            &SpuEncodeConfig {
+                x_start: 40,
+                y_start: 100 + 20 * u16::from(stream),
+                width: 8,
+                height: 4,
+                colors: [3, 2, 1, 0],
+                contrast: [15, 15, 15, 0],
+                forced: true,
+                duration_ticks: Some(9_000),
+            },
+        )
+        .unwrap();
+        let path = dir.join(format!("overlay-{stream}.sup"));
+        let sup = write_sup_stream(&[SupEvent {
+            pts_90khz: 0,
+            packet: packet.clone(),
+        }]);
+        fs::write(&path, sup).unwrap();
+        if stream == 0 {
+            menu.overlay_image_path = path.to_string_lossy().into_owned();
+        } else {
+            menu.alternate_overlays
+                .push((stream, path.to_string_lossy().into_owned()));
+        }
+        expected_overlays.push(packet);
+    }
+    menu.buttons.truncate(1);
+    let button = &mut menu.buttons[0];
+    (button.x1, button.x2, button.y1, button.y2) = (40, 180, 100, 140);
+    (button.up, button.down, button.left, button.right) = (1, 1, 1, 1);
+    button.command = quark_vm::decompile::decompile_to_qvm(&[language], None);
+    menu.pre_script = "link_pgn(2);".into();
+    let title = &mut project.titles[0];
+    title.video_path = video.to_string_lossy().into_owned();
+    title.navigation_path = title_file.to_string_lossy().into_owned();
+    title.post_script = "call_ss_vtsm(3, 4);".into();
+    let source = dir.join("source.iso");
+    build_project(&project, Some(&dir.join("source")), Some(&source)).unwrap();
+    let imported = dir.join("import");
+    import_disc_to_project_json(&source, &imported).unwrap();
+    let mut project = QuarkProject::load(&imported.join("project.quark.json")).unwrap();
+    project.resolve_paths(&imported);
+    for edited in [false, true] {
+        if edited {
+            project
+                .menus
+                .iter_mut()
+                .find(|m| m.domain == "VTSM")
+                .unwrap()
+                .buttons[0]
+                .command = "nop;".into();
+        }
+        let iso = dir.join("rebuilt.iso");
+        build_project(&project, Some(&dir.join("build")), Some(&iso)).unwrap();
+        let mut disc = DiscSource::open(&iso).unwrap();
+        let vts = disc.read_vts_ifo(1).unwrap();
+        let menu_vob = disc.read_file("VTS_01_0.VOB").unwrap();
+        let overlays = quark_mux::demux::demux_vob(&menu_vob).unwrap().spu_tracks;
+        for (id, expected) in expected_overlays.iter().enumerate() {
+            assert_eq!(&overlays[&(0x20 + id as u8)][0].packet, expected);
+        }
+        let menu = &vts.vtsm_pgci_ut.unwrap().units[0].pgcit.entries[0].pgc;
+        let title = &vts.pgcit.entries[0].pgc;
+        for pgc in [title, menu] {
+            assert_eq!(pgc.program_map, [1, 3]);
+            assert_eq!(pgc.cell_playback.len(), 4);
+            assert_eq!(pgc.cell_playback[3].cell_cmd_nr, 1);
+            assert_eq!(pgc.commands.cell_commands, [VmCommand::NOP]);
+        }
+        let sector = disc
+            .read_vob_sector(
+                &["VTS_01_1.VOB".into()],
+                title.cell_playback[0].first_sector,
+            )
+            .unwrap();
+        let hli = NavPack::parse(&sector).unwrap().pci.hli;
+        assert_eq!(hli.gi.forced_selected_btn, 1);
+        assert_eq!(hli.button_group(1)[0].command, language);
+        for (i, c) in menu.cell_playback.iter().enumerate() {
+            let sector = disc
+                .read_vob_sector(&["VTS_01_0.VOB".into()], c.first_sector)
+                .unwrap();
+            let pci = NavPack::parse(&sector).unwrap().pci;
+            assert_eq!(pci.hli.gi.forced_selected_btn, 0);
+            assert_eq!(pci.hli.gi.hli_s_ptm, pci.vobu_s_ptm);
+            let alternate = pci.hli.button_group(1);
+            assert_eq!(alternate.len(), 1);
+            assert_eq!((alternate[0].y_start, alternate[0].y_end), (120, 160));
+            assert_eq!(alternate[0].command, pci.hli.buttons[0].command);
+            assert_eq!(
+                pci.hli.buttons[0].command,
+                if i >= 2 {
+                    return_button
+                } else if edited {
+                    VmCommand::NOP
+                } else {
+                    language
+                }
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn studio_keeps_raw_domain_languages_and_unlabelled_audio() {
+    use quark_es::audio::build_synthetic_ac3_stream;
+    use quark_project::TrackRef;
+    let dir = std::env::temp_dir().join(format!("quark_domain_languages_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut project = QuarkProject::default();
+    let mut top = project.menus[0].clone();
+    top.domain = "VMGM".into();
+    top.vts = 0;
+    top.menu_id = 2;
+    top.language_unit = Some(0xffff);
+    top.buttons.clear();
+    top.pre_script = "jump_ss_vtsm(1, 1, 3);".into();
+    top.post_script = String::new();
+    project.menus[0].language_unit = Some(u16::from_be_bytes(*b"en"));
+    project.menus.push(top);
+    let audio = dir.join("unspecified.ac3");
+    fs::write(&audio, build_synthetic_ac3_stream(10)).unwrap();
+    project.titles[0].audio_tracks = vec![TrackRef {
+        physical_index: None,
+        label: "Stereo".into(),
+        language: String::new(),
+        path: audio.to_string_lossy().into_owned(),
+    }];
+    project.titles[0].subtitle_tracks = vec![TrackRef {
+        physical_index: Some(0),
+        language: "fr".into(),
+        path: String::new(),
+        label: "French".into(),
+    }];
+    let source = dir.join("source.iso");
+    build_project(&project, Some(&dir.join("source")), Some(&source)).unwrap();
+    let imported = dir.join("import");
+    import_disc_to_project_json(&source, &imported).unwrap();
+    let mut project = QuarkProject::load(&imported.join("project.quark.json")).unwrap();
+    assert_eq!(project.titles[0].audio_tracks[0].language, "");
+    let subtitle = &project.titles[0].subtitle_tracks[0];
+    assert_eq!(
+        (subtitle.language.as_str(), subtitle.path.as_str()),
+        ("fr", "")
+    );
+    project.resolve_paths(&imported);
+    let rebuilt = dir.join("rebuilt.iso");
+    build_project(&project, Some(&dir.join("build")), Some(&rebuilt)).unwrap();
+    let mut disc = DiscSource::open(&rebuilt).unwrap();
+    assert_eq!(
+        disc.read_vmg_ifo().unwrap().vmgm_pgci_ut.unwrap().units[0].language_code,
+        [255, 255]
+    );
+    let vts = disc.read_vts_ifo(1).unwrap();
+    assert_eq!(vts.vtsm_pgci_ut.unwrap().units[0].language_code, *b"en");
+    assert_eq!(vts.vts_subp_attrs[0].language_code, *b"fr");
+    assert_ne!(vts.pgcit.entries[0].pgc.subp_control[0] >> 31, 0);
+    assert!(!vts.vts_audio_attrs[0].language_present);
+    assert_eq!(vts.vts_audio_attrs[0].language_code, [0, 0]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn selected_button_test_executes_the_selected_physical_pgc_on_iso_and_folder() {
+    use quark_studio_bridge::StudioVmSession;
+    let dir = std::env::temp_dir().join(format!("quark-test-built-button-{}", std::process::id()));
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/01_feature_film_ntsc");
+    let mut p = QuarkProject::load(&template.join("project.quark.json")).unwrap();
+    p.resolve_paths(&template);
+    p.menus[1].buttons[0].command = "jump_vts_ptt(1, 3);".into();
+    let iso = dir.join("result.iso");
+    build_project(&p, Some(&dir), Some(&iso)).unwrap();
+    for path in [&dir, &iso] {
+        let snapshot = StudioVmSession::test_button(path, 1, 2, 1).unwrap();
+        let snap = quark_json::parse_json(&snapshot).unwrap();
+        assert_eq!(snap.get("status").unwrap().get_str("kind"), Some("title"));
+        assert_eq!(snap.get_array("sprm").unwrap()[7].as_u64(), Some(3));
+        let snap =
+            quark_json::parse_json(&StudioVmSession::test_button(path, 1, 1, 2).unwrap()).unwrap();
+        assert_eq!(snap.get("status").unwrap().get_u64("pgcn"), Some(2));
+        assert!(StudioVmSession::test_button(path, 1, 2, 36).is_err());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

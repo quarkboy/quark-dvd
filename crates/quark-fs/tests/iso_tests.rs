@@ -86,6 +86,7 @@ fn end_to_end_compile_verify_and_master_udf102_iso() {
         first_play_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
         vmgm_language: *b"en",
         vmgm_menus: vec![MenuSpec {
+            layout: None,
             menu_id: 2,
             still_time: 0,
             pre_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
@@ -100,6 +101,7 @@ fn end_to_end_compile_verify_and_master_udf102_iso() {
         title_sets: vec![VtsSpec {
             language_code: *b"en",
             menus: vec![MenuSpec {
+                layout: None,
                 menu_id: 3,
                 still_time: 255,
                 pre_script: "set_hl_btn(1);".to_string(),
@@ -112,6 +114,10 @@ fn end_to_end_compile_verify_and_master_udf102_iso() {
                 uop_ctl: PuoMask(0),
             }],
             titles: vec![TitleSpec {
+                audio_ids: vec![],
+                subp_ids: vec![],
+                layout: None,
+                subtitle_languages: Vec::new(),
                 video_es: title_video,
                 audio_tracks: vec![(*b"en", title_audio)],
                 spu_events: vec![MuxSpuEvent {
@@ -139,6 +145,12 @@ fn end_to_end_compile_verify_and_master_udf102_iso() {
         report.is_ok() && report.warning_count() == 0,
         "verification failed: {:#?}",
         report.diagnostics
+    );
+    let remastered = dir.join("directory.iso");
+    quark_fs::write_directory_iso(&dir, &compiled.volume_id, 0, &remastered).unwrap();
+    assert_eq!(
+        build_dvd_iso(&compiled, 0).bytes,
+        fs::read(remastered).unwrap()
     );
     let _ = fs::remove_dir_all(&dir);
 
@@ -245,6 +257,14 @@ fn ddp_2_00_and_mds_descriptor_export() {
         layer0_sectors: l0_sectors,
         layer1_sectors: l1_sectors,
     };
+    for (l0, l1) in [(1, 47), (16, 32), (32, 0), (32, 15)] {
+        let bad = DdpMasterConfig {
+            layer0_sectors: l0,
+            layer1_sectors: l1,
+            ..cfg.clone()
+        };
+        assert!(export_ddp_2_00(&iso_bytes, &bad, &out_dir).is_err());
+    }
     let files = export_ddp_2_00(&iso_bytes, &cfg, &out_dir).unwrap();
     assert_eq!(files.ddpid.len(), 128);
     assert_eq!(&files.ddpid[0..8], b"DDP 2.00");
@@ -271,17 +291,79 @@ fn ddp_2_00_and_mds_descriptor_export() {
     )
     .unwrap();
     let mds = fs::read(&mds_path).unwrap();
-    assert_eq!(mds.len(), 88);
-    assert_eq!(&mds[0..16], b"MEDIA DESCRIPTOR");
-    assert_eq!(u16::from_le_bytes([mds[22], mds[23]]), 1); // OTP
+    let le = |off| u32::from_le_bytes(mds[off..off + 4].try_into().unwrap()) as usize;
+    assert_eq!(&mds[..16], b"MEDIA DESCRIPTOR");
+    let pfi = le(64) + 2052;
+    assert_eq!(mds[pfi + 2], 0x31);
+    assert_eq!(mds[pfi + 3], 0x10);
     assert_eq!(
-        u32::from_le_bytes([mds[24], mds[25], mds[26], mds[27]]),
-        l0_sectors
+        &mds[pfi + 12..pfi + 16],
+        &(0x30000 + l0_sectors - 1).to_be_bytes()
     );
-    assert_eq!(
-        u32::from_le_bytes([mds[36], mds[37], mds[38], mds[39]]),
-        1 // ECC-aligned
-    );
-
+    let session = le(80);
+    let track = le(session + 20);
+    assert_eq!(le(track + 12), total_sectors as usize);
+    let filename = le(le(track + 52));
+    let words: Vec<_> = mds[filename..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+        .collect();
+    assert_eq!(String::from_utf16(&words).unwrap(), "master.iso\0");
     let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn large_video_directory_lists_every_payload_in_both_filesystems() {
+    use quark_fs::reader::IsoReader;
+    use quark_ifo::{CompiledDisc, DiscFile};
+
+    let files = (1..=60u8)
+        .map(|nr| DiscFile {
+            name: format!("VTS_{nr:02}_0.IFO"),
+            data: vec![nr; SECTOR_SIZE],
+            pre_gap_sectors: 0,
+        })
+        .collect();
+    let disc = CompiledDisc {
+        volume_id: "MANY".into(),
+        files,
+        total_sectors: 60,
+    };
+    let iso = build_dvd_iso(&disc, 0);
+    let path = std::env::temp_dir().join(format!("quark_many_dirs_{}.iso", std::process::id()));
+    iso.write_to_file(&path).unwrap();
+    let mut reader = IsoReader::open(&path).unwrap();
+    assert_eq!(reader.video_ts_files.len(), disc.files.len());
+    for file in &disc.files {
+        assert_eq!(reader.read_file(&file.name).unwrap(), file.data);
+    }
+    drop(reader);
+    fs::remove_file(path).unwrap();
+
+    // Follow the partition descriptor, directory FE, FIDs, and each file's short AD.
+    let le =
+        |b: &[u8], off: usize| u32::from_le_bytes(b[off..off + 4].try_into().unwrap()) as usize;
+    let sector = |lba: usize| &iso.bytes[lba * SECTOR_SIZE..(lba + 1) * SECTOR_SIZE];
+    let partition = le(sector(34), 188);
+    let directory = sector(partition + 4);
+    let length = le(directory, 56);
+    assert!(length > SECTOR_SIZE);
+    let start = le(directory, 180);
+    let offset = (partition + start) * SECTOR_SIZE;
+    let records = &iso.bytes[offset..offset + length];
+    let mut pos = 40;
+    for expected in &disc.files {
+        let fid = &records[pos..];
+        assert_eq!(le(fid, 12), start + pos / SECTOR_SIZE);
+        let name_len = usize::from(fid[19]);
+        let name = 38 + usize::from(u16::from_le_bytes([fid[36], fid[37]]));
+        assert_eq!(&fid[name + 1..name + name_len], expected.name.as_bytes());
+        let fe = sector(partition + le(fid, 24));
+        assert_eq!(le(fe, 176), SECTOR_SIZE);
+        assert_eq!(sector(partition + le(fe, 180)), expected.data);
+        pos += (name + name_len).next_multiple_of(4);
+    }
+    assert_eq!(pos, length);
 }

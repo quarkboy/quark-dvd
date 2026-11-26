@@ -12,8 +12,9 @@ pub mod source;
 pub use source::DiscSource;
 
 use std::fs;
-use std::io;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use quark_ifo::CompiledDisc;
 use quark_spec::SECTOR_SIZE;
@@ -44,6 +45,102 @@ impl MasteredIso {
 /// `pre_video_ts_pad_sectors` can be set (e.g., `0..=15` from `plan_dvd9_layer_break`)
 /// to align a DVD-9 Layer Break cell to a 16-sector ECC block boundary.
 pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> MasteredIso {
+    let (mut bytes, anchor, layout) = iso_metadata(
+        &disc.volume_id,
+        &compiled_files(disc),
+        pre_video_ts_pad_sectors,
+    );
+    bytes.resize(layout.total_sectors as usize * SECTOR_SIZE, 0);
+    for (file, (_, lba, _)) in disc.files.iter().zip(&layout.file_extents) {
+        let start = *lba as usize * SECTOR_SIZE;
+        bytes[start..start + file.data.len()].copy_from_slice(&file.data);
+    }
+    let last = bytes.len() - SECTOR_SIZE;
+    bytes[last..].copy_from_slice(&anchor);
+    MasteredIso { bytes, layout }
+}
+
+/// Streams the image into a sibling file and publishes it after checking both directory inventories.
+pub fn write_dvd_iso(disc: &CompiledDisc, pad: u32, path: &Path) -> io::Result<IsoLayout> {
+    let files = compiled_files(disc);
+    write_image(&disc.volume_id, &files, pad, path, |idx, output| {
+        output.write_all(&disc.files[idx].data)
+    })
+}
+
+/// Remasters an authored directory with bounded payload memory.
+pub fn write_directory_iso(
+    directory: &Path,
+    volume_id: &str,
+    pad: u32,
+    path: &Path,
+) -> io::Result<IsoLayout> {
+    let plan = quark_ifo::fix_sectors::plan_mastering_files(directory)?;
+    let files: Vec<_> = plan
+        .iter()
+        .map(|f| (f.name.as_str(), f.size, f.pre_gap_sectors))
+        .collect();
+    write_image(volume_id, &files, pad, path, |idx, output| {
+        plan[idx].write_to(output)
+    })
+}
+
+fn compiled_files(disc: &CompiledDisc) -> Vec<(&str, u32, u32)> {
+    disc.files
+        .iter()
+        .map(|f| (f.name.as_str(), f.data.len() as u32, f.pre_gap_sectors))
+        .collect()
+}
+
+fn write_image(
+    volume_id: &str,
+    files: &[(&str, u32, u32)],
+    pad: u32,
+    path: &Path,
+    mut write_payload: impl FnMut(usize, &mut fs::File) -> io::Result<()>,
+) -> io::Result<IsoLayout> {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let (metadata, anchor, layout) = iso_metadata(volume_id, files, pad);
+    let (staged, mut file) = loop {
+        let tmp = path.with_extension(format!(
+            "{}.{}.iso.tmp",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        file.write_all(&metadata)?;
+        for (idx, (_, lba, _)) in layout.file_extents.iter().enumerate() {
+            file.seek(SeekFrom::Start(u64::from(*lba) * SECTOR_SIZE as u64))?;
+            write_payload(idx, &mut file)?;
+        }
+        file.seek(SeekFrom::Start(
+            u64::from(layout.total_sectors - 1) * SECTOR_SIZE as u64,
+        ))?;
+        file.write_all(&anchor)?;
+        file.sync_all()?;
+        drop(file);
+        let mut reader = reader::IsoReader::open(&staged)?;
+        reader.check_mastered_inventory(&layout)?;
+        drop(reader);
+        fs::rename(&staged, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    result.map(|()| layout)
+}
+
+fn iso_metadata(
+    volume_id: &str,
+    files: &[(&str, u32, u32)],
+    pre_video_ts_pad_sectors: u32,
+) -> (Vec<u8>, [u8; SECTOR_SIZE], IsoLayout) {
     // Fixed structural sectors:
     //   0..16   : System Area (zeros)
     //   16      : ISO 9660 Primary Volume Descriptor (PVD)
@@ -60,9 +157,19 @@ pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> Mast
     //   259     : ISO 9660 Root Directory
     //   260     : ISO 9660 AUDIO_TS Directory
     //   261     : ISO 9660 VIDEO_TS Directory
-    //   262..   : UDF Partition Start (FSD, Root FE/FID, AUDIO_TS FE, VIDEO_TS FE/FID, File FEs, then VIDEO_TS file data)
-    const PARTITION_START: u32 = 262;
-    let num_files = disc.files.len() as u32;
+    // ISO directory records cannot cross a logical block boundary.
+    let mut iso_dir_bytes = 68; // dot and dot-dot
+    let mut fid_bytes = 40; // UDF parent FID
+    for &(name, _, _) in files {
+        let len = iso_record_len(name.len() + 2); // includes ";1"
+        iso_dir_bytes = iso_record_position(iso_dir_bytes, len) + len;
+        fid_bytes += (39 + name.len()).next_multiple_of(4);
+    }
+    let iso_dir_size = iso_dir_bytes.next_multiple_of(SECTOR_SIZE);
+    let partition_start = 261 + (iso_dir_size / SECTOR_SIZE) as u32;
+    let audio_fid_lbn = 5 + fid_bytes.div_ceil(SECTOR_SIZE) as u32;
+    let first_file_entry = audio_fid_lbn + 1;
+    let num_files = files.len() as u32;
     // Partition metadata sectors:
     //   part+0: File Set Descriptor (FSD)
     //   part+1: Root Dir FE
@@ -70,25 +177,25 @@ pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> Mast
     //   part+3: AUDIO_TS Dir FE
     //   part+4: VIDEO_TS Dir FE
     //   part+5: VIDEO_TS Dir FIDs
-    //   part+6 .. part+6+num_files: One UDF File Entry (FE) per VIDEO_TS file
-    let udf_meta_sectors = 6 + num_files;
-    let first_file_lba = PARTITION_START + udf_meta_sectors + pre_video_ts_pad_sectors;
+    //   Following VIDEO_TS FIDs: AUDIO_TS parent FID, then one FE per VIDEO_TS file
+    let udf_meta_sectors = first_file_entry + num_files;
+    let first_file_lba = partition_start + udf_meta_sectors + pre_video_ts_pad_sectors;
 
     // Assign exact physical LBAs for every VIDEO_TS file (preserving ECC pre-gaps!)
     let mut cur_lba = first_file_lba;
-    let mut file_extents: Vec<(String, u32, u32)> = Vec::with_capacity(disc.files.len());
-    for file in &disc.files {
-        cur_lba += file.pre_gap_sectors;
-        file_extents.push((file.name.clone(), cur_lba, file.data.len() as u32));
-        cur_lba += file.data.len().div_ceil(SECTOR_SIZE) as u32;
+    let mut file_extents: Vec<(String, u32, u32)> = Vec::with_capacity(files.len());
+    for &(name, size, gap) in files {
+        cur_lba += gap;
+        file_extents.push((name.to_owned(), cur_lba, size));
+        cur_lba += size.div_ceil(SECTOR_SIZE as u32);
     }
 
     // Reserve trailing Anchor Volume Descriptor Pointer (AVDP) at last sector + 1
     let total_sectors = cur_lba + 1;
-    let partition_len = total_sectors - PARTITION_START - 1;
-    let mut img = vec![0u8; (total_sectors as usize) * SECTOR_SIZE];
+    let partition_len = total_sectors - partition_start - 1;
+    let mut img = vec![0u8; (first_file_lba as usize) * SECTOR_SIZE];
 
-    let vol_id = sanitize_vol_id(&disc.volume_id);
+    let vol_id = sanitize_vol_id(volume_id);
 
     // 1. ISO 9660 PVD (Sector 16) + VDST (Sector 17)
     write_iso_pvd(&mut img, 16, &vol_id, total_sectors, 257, 258, 259);
@@ -100,56 +207,70 @@ pub fn build_dvd_iso(disc: &CompiledDisc, pre_video_ts_pad_sectors: u32) -> Mast
     write_vrs_sector(&mut img, 20, *b"TEA01");
 
     // 3. UDF Main VDS (32..38) & Reserve VDS (48..54)
-    write_udf_vds(&mut img, 32, &vol_id, PARTITION_START, partition_len, 64);
-    write_udf_vds(&mut img, 48, &vol_id, PARTITION_START, partition_len, 64);
+    write_udf_vds(&mut img, 32, &vol_id, partition_start, partition_len, 64);
+    write_udf_vds(&mut img, 48, &vol_id, partition_start, partition_len, 64);
 
     // 4. UDF LVID (64) + Terminator (65)
-    write_udf_lvid(&mut img, 64, partition_len, num_files + 3);
+    write_udf_lvid(&mut img, 64, partition_len, num_files);
     write_udf_terminator(&mut img, 65);
 
     // 5. UDF AVDP at Sector 256 and final sector (`total_sectors - 1`)
-    write_udf_avdp(&mut img, 256, 32, 48);
-    write_udf_avdp(&mut img, total_sectors - 1, 32, 48);
+    write_udf_avdp(sector_mut(&mut img, 256), 256, 32, 48);
+    let mut anchor = [0; SECTOR_SIZE];
+    write_udf_avdp(&mut anchor, total_sectors - 1, 32, 48);
 
     // 6. ISO 9660 Path Tables & Directories (Sectors 257..261)
     write_iso_path_tables(&mut img, 257, 258, 259, 260, 261);
-    write_iso_root_dir(&mut img, 259, 260, 261);
+    write_iso_root_dir(&mut img, 259, 260, 261, iso_dir_size as u32);
     write_iso_empty_dir(&mut img, 260, 259);
-    write_iso_video_ts_dir(&mut img, 261, 259, &file_extents);
+    write_iso_video_ts_dir(&mut img, 261, 259, iso_dir_size, &file_extents);
 
     // 7. UDF 1.02 Partition Metadata (Sectors 262..)
-    write_udf_fsd(&mut img, PARTITION_START, &vol_id, 1);
-    let root_fid_len = write_udf_root_fids(&mut img, PARTITION_START + 2, 1, 3, 4);
-    write_udf_dir_fe(&mut img, PARTITION_START + 1, 1, 2, root_fid_len);
-    write_udf_dir_fe(&mut img, PARTITION_START + 3, 3, 0, 0);
-    let vts_fid_len = write_udf_video_ts_fids(&mut img, PARTITION_START + 5, 1, &file_extents);
-    write_udf_dir_fe(&mut img, PARTITION_START + 4, 4, 5, vts_fid_len);
+    write_udf_fsd(&mut img, partition_start, &vol_id, 1);
+    let root_fid_len = write_udf_root_fids(&mut img, partition_start + 2, 1, 3, 4);
+    write_udf_dir_fe(&mut img, partition_start + 1, 1, 2, root_fid_len);
+    let audio_fid_len = write_udf_fid(
+        sector_mut(&mut img, partition_start + audio_fid_lbn),
+        audio_fid_lbn,
+        0x0a,
+        1,
+        None,
+    );
+    write_udf_dir_fe(
+        &mut img,
+        partition_start + 3,
+        3,
+        audio_fid_lbn,
+        audio_fid_len as u32,
+    );
+    let vts_fid_len = write_udf_video_ts_fids(
+        &mut img,
+        partition_start + 5,
+        first_file_entry,
+        &file_extents,
+    );
+    write_udf_dir_fe(&mut img, partition_start + 4, 4, 5, vts_fid_len);
 
     for (i, (_, lba, byte_len)) in file_extents.iter().enumerate() {
-        let fe_part_lbn = 6 + (i as u32);
-        let data_part_lbn = lba - PARTITION_START;
+        let fe_part_lbn = first_file_entry + (i as u32);
+        let data_part_lbn = lba - partition_start;
         write_udf_file_fe(
             &mut img,
-            PARTITION_START + fe_part_lbn,
+            partition_start + fe_part_lbn,
             fe_part_lbn,
             data_part_lbn,
             *byte_len,
         );
     }
 
-    // 8. Copy actual VIDEO_TS file payloads into their exact shared physical sectors
-    for (file, (_, lba, _)) in disc.files.iter().zip(file_extents.iter()) {
-        let start = (*lba as usize) * SECTOR_SIZE;
-        img[start..start + file.data.len()].copy_from_slice(&file.data);
-    }
-
-    MasteredIso {
-        bytes: img,
-        layout: IsoLayout {
+    (
+        img,
+        anchor,
+        IsoLayout {
             total_sectors,
             file_extents,
         },
-    }
+    )
 }
 
 fn sector_mut(img: &mut [u8], lba: u32) -> &mut [u8] {
@@ -229,8 +350,20 @@ fn write_iso_vdst(img: &mut [u8], lba: u32) {
     s[6] = 1;
 }
 
+fn iso_record_len(name_len: usize) -> usize {
+    (33 + name_len).next_multiple_of(2)
+}
+
+fn iso_record_position(pos: usize, len: usize) -> usize {
+    if pos % SECTOR_SIZE + len > SECTOR_SIZE {
+        pos.next_multiple_of(SECTOR_SIZE)
+    } else {
+        pos
+    }
+}
+
 fn write_iso_dir_record(dst: &mut [u8], lba: u32, size: u32, is_dir: bool, name: &[u8]) -> usize {
-    let rec_len = (33 + name.len() + usize::from(name.len().is_multiple_of(2))) as u8;
+    let rec_len = iso_record_len(name.len()) as u8;
     dst[0] = rec_len;
     write_both_u32(&mut dst[2..10], lba);
     write_both_u32(&mut dst[10..18], size);
@@ -274,7 +407,13 @@ fn write_iso_path_tables(
     }
 }
 
-fn write_iso_root_dir(img: &mut [u8], root_lba: u32, audio_lba: u32, video_lba: u32) {
+fn write_iso_root_dir(
+    img: &mut [u8],
+    root_lba: u32,
+    audio_lba: u32,
+    video_lba: u32,
+    video_size: u32,
+) {
     let s = sector_mut(img, root_lba);
     let mut pos = 0;
     pos += write_iso_dir_record(&mut s[pos..], root_lba, SECTOR_SIZE as u32, true, &[0x00]);
@@ -286,13 +425,7 @@ fn write_iso_root_dir(img: &mut [u8], root_lba: u32, audio_lba: u32, video_lba: 
         true,
         b"AUDIO_TS",
     );
-    write_iso_dir_record(
-        &mut s[pos..],
-        video_lba,
-        SECTOR_SIZE as u32,
-        true,
-        b"VIDEO_TS",
-    );
+    write_iso_dir_record(&mut s[pos..], video_lba, video_size, true, b"VIDEO_TS");
 }
 
 fn write_iso_empty_dir(img: &mut [u8], dir_lba: u32, parent_lba: u32) {
@@ -305,17 +438,17 @@ fn write_iso_video_ts_dir(
     img: &mut [u8],
     dir_lba: u32,
     parent_lba: u32,
+    dir_size: usize,
     files: &[(String, u32, u32)],
 ) {
-    let s = sector_mut(img, dir_lba);
+    let start = dir_lba as usize * SECTOR_SIZE;
+    let s = &mut img[start..start + dir_size];
     let mut pos = 0;
-    pos += write_iso_dir_record(&mut s[pos..], dir_lba, SECTOR_SIZE as u32, true, &[0x00]);
+    pos += write_iso_dir_record(&mut s[pos..], dir_lba, dir_size as u32, true, &[0x00]);
     pos += write_iso_dir_record(&mut s[pos..], parent_lba, SECTOR_SIZE as u32, true, &[0x01]);
     for (name, lba, size) in files {
         let iso_name = format!("{name};1");
-        if pos + 34 + iso_name.len() > SECTOR_SIZE {
-            break;
-        }
+        pos = iso_record_position(pos, iso_record_len(iso_name.len()));
         pos += write_iso_dir_record(&mut s[pos..], *lba, *size, false, iso_name.as_bytes());
     }
 }
@@ -375,8 +508,7 @@ fn write_dstring(dst: &mut [u8], text: &str) {
     dst[dst.len() - 1] = (1 + take) as u8;
 }
 
-fn write_udf_avdp(img: &mut [u8], lba: u32, mvds_lba: u32, rvds_lba: u32) {
-    let s = sector_mut(img, lba);
+fn write_udf_avdp(s: &mut [u8], lba: u32, mvds_lba: u32, rvds_lba: u32) {
     s[16..20].copy_from_slice(&(16u32 * SECTOR_SIZE as u32).to_le_bytes());
     s[20..24].copy_from_slice(&mvds_lba.to_le_bytes());
     s[24..28].copy_from_slice(&(16u32 * SECTOR_SIZE as u32).to_le_bytes());
@@ -405,8 +537,8 @@ fn write_udf_vds(
         s[64..68].copy_from_slice(&1u32.to_le_bytes());
         s[68..72].copy_from_slice(&1u32.to_le_bytes());
         write_dstring(&mut s[72..200], vol_id);
-        s[201..216].copy_from_slice(b"OSTA Compressed");
-        s[265..280].copy_from_slice(b"OSTA Compressed");
+        s[201..224].copy_from_slice(b"OSTA Compressed Unicode");
+        s[265..288].copy_from_slice(b"OSTA Compressed Unicode");
         finalize_udf_tag(s, 1, base, 496);
     }
     // Tag 4: Implementation Use Volume Descriptor
@@ -416,7 +548,7 @@ fn write_udf_vds(
         s[21..33].copy_from_slice(b"*UDF LV Info");
         s[44] = 0x02;
         s[45] = 0x01; // UDF 1.02
-        s[53..68].copy_from_slice(b"OSTA Compressed");
+        s[53..76].copy_from_slice(b"OSTA Compressed Unicode");
         write_dstring(&mut s[116..244], vol_id);
         finalize_udf_tag(s, 4, base + 1, 496);
     }
@@ -436,7 +568,7 @@ fn write_udf_vds(
     {
         let s = sector_mut(img, base + 3);
         s[16..20].copy_from_slice(&4u32.to_le_bytes());
-        s[21..36].copy_from_slice(b"OSTA Compressed");
+        s[21..44].copy_from_slice(b"OSTA Compressed Unicode");
         write_dstring(&mut s[84..212], vol_id);
         s[212..216].copy_from_slice(&(SECTOR_SIZE as u32).to_le_bytes());
         s[217..236].copy_from_slice(b"*OSTA UDF Compliant");
@@ -523,7 +655,7 @@ fn write_udf_dir_fe(
     s[48..50].copy_from_slice(&1u16.to_le_bytes()); // Link count
     s[56..64].copy_from_slice(&u64::from(fid_bytes).to_le_bytes()); // Information Length
     if fid_bytes > 0 {
-        s[64..72].copy_from_slice(&1u64.to_le_bytes()); // Logical Blocks Recorded
+        s[64..72].copy_from_slice(&u64::from(fid_bytes.div_ceil(SECTOR_SIZE as u32)).to_le_bytes()); // Logical Blocks Recorded
         s[172..176].copy_from_slice(&8u32.to_le_bytes()); // Length of Allocation Descriptors (1 ShortAD)
         s[176..180].copy_from_slice(&fid_bytes.to_le_bytes());
         s[180..184].copy_from_slice(&fid_part_lbn.to_le_bytes());
@@ -553,10 +685,21 @@ fn write_udf_file_fe(
     s[56..64].copy_from_slice(&u64::from(byte_len).to_le_bytes());
     let blocks = u64::from(byte_len.div_ceil(SECTOR_SIZE as u32));
     s[64..72].copy_from_slice(&blocks.to_le_bytes());
-    s[172..176].copy_from_slice(&8u32.to_le_bytes()); // 1 ShortAD
-    s[176..180].copy_from_slice(&byte_len.to_le_bytes());
-    s[180..184].copy_from_slice(&data_part_lbn.to_le_bytes());
-    finalize_udf_tag(s, 261, part_lbn, 168);
+    // The upper two bits of a short AD's extent length encode its allocation type.
+    // External VOB segments can be exactly 1 GiB and require a second descriptor.
+    let mut remaining = byte_len;
+    let mut offset = 176;
+    let mut sector = data_part_lbn;
+    while remaining > 0 {
+        let extent = remaining.min(0x3fff_f800);
+        s[offset..offset + 4].copy_from_slice(&extent.to_le_bytes());
+        s[offset + 4..offset + 8].copy_from_slice(&sector.to_le_bytes());
+        remaining -= extent;
+        sector += extent.div_ceil(SECTOR_SIZE as u32);
+        offset += 8;
+    }
+    s[172..176].copy_from_slice(&((offset - 176) as u32).to_le_bytes());
+    finalize_udf_tag(s, 261, part_lbn, offset - 16);
 }
 
 fn write_udf_fid(
@@ -600,18 +743,17 @@ fn write_udf_root_fids(
 fn write_udf_video_ts_fids(
     img: &mut [u8],
     abs_lba: u32,
-    parent_fe_lbn: u32,
+    first_file_entry: u32,
     files: &[(String, u32, u32)],
 ) -> u32 {
-    let s = sector_mut(img, abs_lba);
+    let start = abs_lba as usize * SECTOR_SIZE;
+    let s = &mut img[start..];
     let mut pos = 0;
-    pos += write_udf_fid(&mut s[pos..], 5, 0x0A, parent_fe_lbn, None);
+    pos += write_udf_fid(&mut s[pos..], 5, 0x0A, 1, None);
     for (i, (name, _, _)) in files.iter().enumerate() {
-        let fe_lbn = 6 + (i as u32);
-        if pos + 44 + name.len() > SECTOR_SIZE {
-            break;
-        }
-        pos += write_udf_fid(&mut s[pos..], 5, 0x00, fe_lbn, Some(name));
+        let fe_lbn = first_file_entry + i as u32;
+        let location = 5 + (pos / SECTOR_SIZE) as u32;
+        pos += write_udf_fid(&mut s[pos..], location, 0x00, fe_lbn, Some(name));
     }
     pos as u32
 }

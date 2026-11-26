@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod cc;
+pub mod lpcm;
 pub mod menu_modes;
 pub mod mpeg2;
 pub mod mpeg2_decode;

@@ -252,6 +252,23 @@ pub struct Hli {
 }
 
 impl Hli {
+    /// Active entries for one display mode; multi-mode tables have a fixed stride
+    /// of 18 or 12, regardless of how many button numbers the menu uses.
+    pub fn button_group(&self, group: usize) -> &[ButtonInfo] {
+        let groups = usize::from(self.gi.btn_md_groups.clamp(1, 3));
+        let stride = MAX_HLI_BUTTONS / groups;
+        if group >= groups {
+            return &[];
+        }
+        let start = group * stride;
+        self.buttons.get(start..).map_or(&[], |slots| {
+            &slots[..slots
+                .len()
+                .min(stride)
+                .min(usize::from(self.gi.nr_of_buttons))]
+        })
+    }
+
     pub fn parse(r: &mut Reader<'_>) -> SpecResult<Self> {
         let gi = HliGi::parse(r)?;
         let mut color_schemes = [(0u32, 0u32); 3];
@@ -262,7 +279,7 @@ impl Hli {
         let mut buttons = Vec::with_capacity(usize::from(gi.nr_of_buttons));
         for i in 0..MAX_HLI_BUTTONS {
             let btn = ButtonInfo::parse(r)?;
-            if i < usize::from(gi.nr_of_buttons) {
+            if gi.btn_md_groups > 1 || i < usize::from(gi.nr_of_buttons) {
                 buttons.push(btn);
             }
         }

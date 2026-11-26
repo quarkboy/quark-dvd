@@ -62,6 +62,9 @@ pub struct Mpeg2Decoder {
     width: usize,
     height: usize,
     is_mpeg2: bool,
+    frame_rate: (u32, u32),
+    aspect_code: u8,
+    progressive: bool,
     intra_qm: [u8; 64],
     non_intra_qm: [u8; 64],
     /// Older anchor frame (forward reference for P and B pictures).
@@ -117,6 +120,9 @@ impl Mpeg2Decoder {
             width: 0,
             height: 0,
             is_mpeg2: false,
+            frame_rate: (0, 1),
+            aspect_code: 0,
+            progressive: true,
             intra_qm: DEFAULT_INTRA_QM,
             non_intra_qm: DEFAULT_NON_INTRA_QM,
             fwd_ref: None,
@@ -314,9 +320,53 @@ impl Mpeg2Decoder {
         )))
     }
 
+    /// Frame rate, sample aspect, and progressive-sequence flag from the MPEG headers.
+    pub fn display_format(&self) -> ((u32, u32), (u32, u32), bool) {
+        // MPEG-1 encodes pixel height/width directly (ISO/IEC 11172-2 Table 2-3).
+        const MPEG1_ASPECT: [u32; 16] = [
+            0, 10000, 6735, 7031, 7615, 8055, 8437, 8935, 9157, 9815, 10255, 10695, 10950, 11575,
+            12015, 0,
+        ];
+        let (n, d) = if self.is_mpeg2 {
+            match self.aspect_code {
+                1 => (1, 1),
+                2 => (4 * self.height as u32, 3 * self.width as u32),
+                3 => (16 * self.height as u32, 9 * self.width as u32),
+                4 => (221 * self.height as u32, 100 * self.width as u32),
+                _ => (0, 0),
+            }
+        } else {
+            let value = MPEG1_ASPECT[usize::from(self.aspect_code)];
+            if value == 0 { (0, 0) } else { (10_000, value) }
+        };
+        let (mut a, mut b) = (n, d);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        (
+            self.frame_rate,
+            (n / a.max(1), d / a.max(1)),
+            self.progressive,
+        )
+    }
+
     fn parse_sequence_header(&mut self, payload: &[u8]) {
         self.width = (usize::from(payload[0]) << 4) | usize::from(payload[1] >> 4);
         self.height = (usize::from(payload[1] & 0x0F) << 8) | usize::from(payload[2]);
+        self.is_mpeg2 = false;
+        self.progressive = true;
+        self.aspect_code = payload[3] >> 4;
+        self.frame_rate = match payload[3] & 15 {
+            1 => (24_000, 1001),
+            2 => (24, 1),
+            3 => (25, 1),
+            4 => (30_000, 1001),
+            5 => (30, 1),
+            6 => (50, 1),
+            7 => (60_000, 1001),
+            8 => (60, 1),
+            _ => (0, 1),
+        };
         let mut br = BitReaderBe::new(&payload[7..]);
         br.skip_bits(6); // lower 5 bits of vbv_buffer_size_value + constrained_parameters_flag
         if br.read_bit() {
@@ -339,6 +389,9 @@ impl Mpeg2Decoder {
         let ext_id = payload[0] >> 4;
         if ext_id == 1 && payload.len() >= 6 {
             self.is_mpeg2 = true;
+            self.progressive = payload[1] & 8 != 0;
+            self.frame_rate.0 *= 1 + u32::from((payload[5] >> 5) & 3);
+            self.frame_rate.1 *= 1 + u32::from(payload[5] & 31);
             let w_ext =
                 ((usize::from(payload[1] & 0x01) << 1) | usize::from(payload[2] >> 7)) << 12;
             let h_ext = usize::from((payload[2] >> 5) & 0x03) << 12;

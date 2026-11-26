@@ -83,7 +83,6 @@ fn build_ddpms_entry(
 fn build_control_dat(cfg: &DdpMasterConfig) -> Vec<u8> {
     let mut buf = vec![0u8; 16 * SECTOR_SIZE];
     let dual_layer = cfg.layer1_sectors > 0;
-    let total_sectors = cfg.layer0_sectors.saturating_add(cfg.layer1_sectors);
 
     // Byte 0: Book Type (0 = DVD-ROM) | Part Version (1)
     buf[0] = 0x01;
@@ -97,24 +96,21 @@ fn build_control_dat(cfg: &DdpMasterConfig) -> Vec<u8> {
         0x00
     };
     buf[2] = layer_bits | path_bit | 0x01;
-    // Byte 3: Linear Density (0 = 0.267 um/bit) | Track Density (0 = 0.74 um/track)
-    buf[3] = 0x00;
+    // ECMA-267: channel bit lengths of 0.133 µm (SL) and 0.147 µm (DL), track pitch 0.74 µm.
+    buf[3] = if dual_layer { 0x10 } else { 0x00 };
 
     // Bytes 4..16: Data Zone Allocation
     // 4..8: Starting PSN of Data Zone (0x00030000)
     buf[4..8].copy_from_slice(&DVD_DATA_ZONE_START_PSN.to_be_bytes());
     // 8..12: End PSN of Data Zone
-    let end_psn = DVD_DATA_ZONE_START_PSN
-        .saturating_add(total_sectors)
-        .saturating_sub(1);
+    let l0_end = DVD_DATA_ZONE_START_PSN + cfg.layer0_sectors - 1;
+    let end_psn = if dual_layer && cfg.track_path == TrackPath::Otp {
+        buf[12..16].copy_from_slice(&l0_end.to_be_bytes());
+        ((!l0_end) & 0x00ff_ffff) + cfg.layer1_sectors - 1
+    } else {
+        l0_end
+    };
     buf[8..12].copy_from_slice(&end_psn.to_be_bytes());
-    // 12..16: End PSN on Layer 0 (for OTP dual-layer, else 0)
-    if dual_layer {
-        let l0_end_psn = DVD_DATA_ZONE_START_PSN
-            .saturating_add(cfg.layer0_sectors)
-            .saturating_sub(1);
-        buf[12..16].copy_from_slice(&l0_end_psn.to_be_bytes());
-    }
 
     buf
 }
@@ -143,6 +139,21 @@ pub fn export_ddp_2_00(
         ));
     }
 
+    if cfg.layer1_sectors == 0 && cfg.layer0_sectors > crate::layer_break::DVD5_MAX_SECTORS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "image exceeds DVD-5 capacity; specify a layer break",
+        ));
+    }
+    if cfg.layer1_sectors != total_iso_sectors - cfg.layer0_sectors {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "layer lengths do not match the image",
+        ));
+    }
+    if cfg.layer1_sectors > 0 {
+        validate_layer_break(cfg.layer0_sectors, cfg.layer1_sectors, cfg.track_path)?;
+    }
     fs::create_dir_all(output_dir)?;
 
     let ddpid = build_ddpid(&cfg.volume_id);
@@ -197,13 +208,49 @@ pub fn export_ddp_2_00(
     })
 }
 
+fn validate_layer_break(l0: u32, l1: u32, path: TrackPath) -> io::Result<()> {
+    use crate::layer_break::DVD9_MAX_L0_SECTORS;
+    if !l0.is_multiple_of(quark_spec::ECC_BLOCK_SECTORS)
+        || l0 > DVD9_MAX_L0_SECTORS
+        || l1 > DVD9_MAX_L0_SECTORS
+        || (path == TrackPath::Otp && l0 < l1)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid dual-layer capacity, alignment or track-path balance",
+        ));
+    }
+    Ok(())
+}
+
 /// Exports a `.mds` sidecar descriptor specifying the exact DVD-9 Layer Break LBA for burning tools.
 pub fn export_mds_descriptor(desc: MdsLayerBreakDescriptor, out_path: &Path) -> io::Result<()> {
-    if desc.layer_break_lba == 0 || desc.layer_break_lba > desc.total_sectors {
+    let image = out_path.with_extension("iso");
+    export_mds_for_image(desc, out_path, &image)
+}
+
+/// Writes a descriptor referencing the supplied ISO, which may have a different basename.
+pub fn export_mds_for_image(
+    desc: MdsLayerBreakDescriptor,
+    out_path: &Path,
+    image: &Path,
+) -> io::Result<()> {
+    if (desc.layer_break_lba == desc.total_sectors
+        && desc.total_sectors > crate::layer_break::DVD5_MAX_SECTORS)
+        || desc.layer_break_lba == 0
+        || desc.layer_break_lba > desc.total_sectors
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "layer_break_lba must be within 1..=total_sectors",
         ));
+    }
+    if desc.layer_break_lba < desc.total_sectors {
+        validate_layer_break(
+            desc.layer_break_lba,
+            desc.total_sectors - desc.layer_break_lba,
+            desc.track_path,
+        )?;
     }
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -211,31 +258,59 @@ pub fn export_mds_descriptor(desc: MdsLayerBreakDescriptor, out_path: &Path) -> 
         fs::create_dir_all(parent)?;
     }
 
-    // Compact standard Media Descriptor (.mds v1.3) binary layout:
-    // 0x00..0x10: "MEDIA DESCRIPTOR" magic
-    // 0x10..0x12: Version 1.3
-    // 0x12..0x14: Medium type (0x10 = DVD-ROM)
-    // 0x14..0x16: Number of sessions (1)
-    // 0x16..0x18: Track path flag (0 = PTP, 1 = OTP)
-    // 0x18..0x1C: Layer 0 break LBA (u32 LE)
-    // 0x1C..0x20: Total disc sectors (u32 LE)
-    // 0x20..0x24: Layer 1 sector count (u32 LE)
-    // 0x24..0x28: ECC alignment flag (1 if layer_break_lba % 16 == 0)
-    // 0x28..0x58: Header padding to 88 bytes
-    let mut buf = vec![0u8; 88];
-    buf[0..16].copy_from_slice(b"MEDIA DESCRIPTOR");
-    buf[16] = 1;
-    buf[17] = 3;
-    buf[18..20].copy_from_slice(&0x0010u16.to_le_bytes());
-    buf[20..22].copy_from_slice(&1u16.to_le_bytes());
-    let path_flag: u16 = u16::from(desc.track_path == TrackPath::Otp);
-    buf[22..24].copy_from_slice(&path_flag.to_le_bytes());
-    buf[24..28].copy_from_slice(&desc.layer_break_lba.to_le_bytes());
-    buf[28..32].copy_from_slice(&desc.total_sectors.to_le_bytes());
-    let l1_sectors = desc.total_sectors.saturating_sub(desc.layer_break_lba);
-    buf[32..36].copy_from_slice(&l1_sectors.to_le_bytes());
-    let ecc_ok: u32 = u32::from(desc.layer_break_lba.is_multiple_of(16));
-    buf[36..40].copy_from_slice(&ecc_ok.to_le_bytes());
+    let filename = if image.parent() == out_path.parent() {
+        image
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+    } else {
+        std::path::absolute(image)?.to_str().map(str::to_owned)
+    }
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid MDS image filename"))?;
 
-    fs::write(out_path, &buf)
+    // MDS 1.x stores a copyright, manufacturer and physical-format block per layer.
+    let cfg = DdpMasterConfig {
+        volume_id: String::new(),
+        track_path: desc.track_path,
+        layer0_sectors: desc.layer_break_lba,
+        layer1_sectors: desc.total_sectors - desc.layer_break_lba,
+    };
+    let layers = if cfg.layer1_sectors > 0 { 2 } else { 1 };
+    let session = 88 + layers * 4100;
+    let track = session + 24;
+    let footer = track + 80;
+    let name = footer + 16;
+    let mut buf = vec![0u8; name];
+    let put = |bytes: &mut [u8], off: usize, value: u32| {
+        bytes[off..off + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    buf[..16].copy_from_slice(b"MEDIA DESCRIPTOR");
+    buf[16..22].copy_from_slice(&[1, 3, 0x10, 0, 1, 0]);
+    put(&mut buf, 64, 88);
+    put(&mut buf, 80, session as u32);
+    let pfi = build_control_dat(&cfg);
+    for layer in 0..layers {
+        let pos = 88 + layer * 4100 + 2052;
+        buf[pos..pos + SECTOR_SIZE].copy_from_slice(&pfi[..SECTOR_SIZE]);
+        if layer == 1 && cfg.track_path == TrackPath::Ptp {
+            let end = DVD_DATA_ZONE_START_PSN + cfg.layer1_sectors - 1;
+            buf[pos + 8..pos + 12].copy_from_slice(&end.to_be_bytes());
+        }
+    }
+    put(&mut buf, session + 4, desc.total_sectors);
+    buf[session + 8..session + 16].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+    put(&mut buf, session + 20, track as u32);
+    buf[track] = 0xaa; // Mode 1 user data
+    buf[track + 2] = 0x14;
+    buf[track + 4] = 1;
+    put(&mut buf, track + 12, desc.total_sectors);
+    buf[track + 16..track + 18].copy_from_slice(&(SECTOR_SIZE as u16).to_le_bytes());
+    put(&mut buf, track + 48, 1);
+    put(&mut buf, track + 52, footer as u32);
+    put(&mut buf, footer, name as u32);
+    put(&mut buf, footer + 4, 1); // UTF-16LE filename
+    for unit in filename.encode_utf16().chain(std::iter::once(0)) {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(out_path, buf)
 }

@@ -1,5 +1,6 @@
 //! Deterministic DVD-Video Virtual Machine simulator & interactive debugger.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -102,7 +103,7 @@ fn load_first_hli(vob_path: &Path) -> Option<Hli> {
         if NavPack::is_nav_pack(chunk)
             && let Ok(nav) = NavPack::parse(chunk)
             && nav.pci.hli.gi.hli_ss == 1
-            && !nav.pci.hli.buttons.is_empty()
+            && !nav.pci.hli.button_group(0).is_empty()
         {
             return Some(nav.pci.hli);
         }
@@ -123,6 +124,9 @@ pub struct VmSimulator {
     pub resume_state: Option<ResumeState>,
     pub status: PlayerStatus,
     pub trace: Vec<String>,
+    // (0 for VMGM or VTS number, PGC, cell). None supports legacy domain-only images.
+    menu_highlights: Option<BTreeMap<(u8, u16, u8), Hli>>,
+    counter_mode: [bool; 16],
     rng_state: u32,
 }
 
@@ -155,7 +159,52 @@ impl VmSimulator {
             resume_state: None,
             status: PlayerStatus::Stopped,
             trace: Vec::new(),
+            menu_highlights: None,
+            counter_mode: [false; 16],
             rng_state: 0x1234_5678,
+        }
+    }
+
+    pub fn with_menu_highlights(disc: DiscImage, highlights: BTreeMap<(u8, u16, u8), Hli>) -> Self {
+        Self {
+            menu_highlights: Some(highlights),
+            ..Self::new(disc)
+        }
+    }
+
+    /// Enter one authored menu with default player registers for an isolated button test.
+    pub fn start_menu(&mut self, vts: u8, pgcn: u16) -> VmResult<PlayerStatus> {
+        self.domain = if vts == 0 {
+            VmDomain::Vmgm
+        } else {
+            VmDomain::Vtsm
+        };
+        self.current_vts = vts;
+        self.enter_pgc_in_current_domain(pgcn, 1, 0)?;
+        Ok(self.status)
+    }
+
+    pub fn activate_numbered_button(&mut self, id: u8) -> VmResult<PlayerStatus> {
+        if id == 0
+            || self
+                .active_hli()
+                .is_none_or(|h| usize::from(id) > h.button_group(0).len())
+        {
+            return Err(VmError::RuntimeError(format!("Menu has no button {id}")));
+        }
+        self.sprm[8] = u16::from(id) << 10;
+        if let PlayerStatus::MenuWaiting { button, .. } = &mut self.status {
+            *button = id;
+        }
+        self.activate_button()
+    }
+
+    /// Advances the simulated clock for GPRMs operating as one-second counters.
+    pub fn advance_time(&mut self, seconds: u16) {
+        for (value, mode) in self.gprm.iter_mut().zip(self.counter_mode) {
+            if mode {
+                *value = value.wrapping_add(seconds);
+            }
         }
     }
 
@@ -165,13 +214,17 @@ impl VmSimulator {
 
     /// Boots the disc by entering `FP_PGC` and running until a menu waits or title plays.
     pub fn boot(&mut self) -> VmResult<PlayerStatus> {
+        self.enter_first_play(0)?;
+        Ok(self.status)
+    }
+
+    fn enter_first_play(&mut self, depth: usize) -> VmResult<()> {
         self.trace.push("BOOT -> FP_PGC".to_string());
         self.domain = VmDomain::FirstPlay;
         self.current_vts = 0;
         self.current_pgcn = 0;
         let fp_cmds = self.disc.vmg.first_play_pgc.commands.pre_commands.clone();
-        self.run_command_list(&fp_cmds, 0)?;
-        Ok(self.status)
+        self.run_command_list(&fp_cmds, depth)
     }
 
     /// Moves menu highlight using the active `HLI` directional routing table.
@@ -181,7 +234,7 @@ impl VmSimulator {
             let Some(hli) = self.active_hli() else {
                 return Err(VmError::RuntimeError("no active menu HLI".to_string()));
             };
-            let Some(btn) = hli.buttons.get(usize::from(cur.saturating_sub(1))) else {
+            let Some(btn) = hli.button_group(0).get(usize::from(cur.saturating_sub(1))) else {
                 return Err(VmError::RuntimeError(format!("invalid button {cur}")));
             };
             let next = match dir {
@@ -190,9 +243,12 @@ impl VmSimulator {
                 RemoteDir::Left => btn.left,
                 RemoteDir::Right => btn.right,
             };
-            let valid = next >= 1 && usize::from(next) <= hli.buttons.len();
+            let valid = next >= 1 && usize::from(next) <= hli.button_group(0).len();
             if valid {
-                (Some(next), hli.buttons[usize::from(next - 1)].auto_action)
+                (
+                    Some(next),
+                    hli.button_group(0)[usize::from(next - 1)].auto_action,
+                )
             } else {
                 (None, false)
             }
@@ -221,7 +277,7 @@ impl VmSimulator {
             let Some(hli) = self.active_hli() else {
                 return Err(VmError::RuntimeError("no active menu HLI".to_string()));
             };
-            let Some(btn) = hli.buttons.get(usize::from(cur.saturating_sub(1))) else {
+            let Some(btn) = hli.button_group(0).get(usize::from(cur.saturating_sub(1))) else {
                 return Err(VmError::RuntimeError(format!("invalid button {cur}")));
             };
             btn.command
@@ -255,6 +311,14 @@ impl VmSimulator {
     }
 
     fn active_hli(&self) -> Option<&Hli> {
+        if let Some(pages) = &self.menu_highlights {
+            let vts = match self.domain {
+                VmDomain::Vmgm => 0,
+                VmDomain::Vtsm => self.current_vts,
+                _ => return None,
+            };
+            return pages.get(&(vts, self.current_pgcn, self.current_cell));
+        }
         match self.domain {
             VmDomain::Vmgm => self.disc.vmgm_hli.as_ref(),
             VmDomain::Vtsm => self
@@ -288,7 +352,7 @@ impl VmSimulator {
     }
 
     fn run_command_list(&mut self, cmds: &[VmCommand], depth: usize) -> VmResult<()> {
-        if depth > MAX_VM_STEPS {
+        if depth > 64 {
             return Err(VmError::RuntimeError(
                 "VM exceeded maximum transition depth (possible infinite loop)".to_string(),
             ));
@@ -385,8 +449,8 @@ impl VmSimulator {
             SetOp::Add => lhs.saturating_add(rhs),
             SetOp::Sub => lhs.saturating_sub(rhs),
             SetOp::Mul => lhs.saturating_mul(rhs),
-            SetOp::Div => lhs.checked_div(rhs).unwrap_or(0),
-            SetOp::Mod => lhs.checked_rem(rhs).unwrap_or(0),
+            SetOp::Div => lhs.checked_div(rhs).unwrap_or(u16::MAX),
+            SetOp::Mod => lhs.checked_rem(rhs).unwrap_or(u16::MAX),
             SetOp::Rnd => {
                 self.rng_state = self
                     .rng_state
@@ -422,7 +486,12 @@ impl VmSimulator {
                 self.sprm[9] = self.eval_operand(seconds);
                 self.sprm[10] = pgcn;
             }
-            SetSystemOp::SetGprmMode { dst_gprm, src, .. } => {
+            SetSystemOp::SetGprmMode {
+                dst_gprm,
+                src,
+                counter_mode,
+            } => {
+                self.counter_mode[usize::from(dst_gprm & 0x0f)] = counter_mode;
                 self.gprm[usize::from(dst_gprm & 0x0F)] = self.eval_operand(src);
             }
             SetSystemOp::SetAmxmd(val) => {
@@ -441,21 +510,35 @@ impl VmSimulator {
                 if button > 0 {
                     self.sprm[8] = u16::from(button) << 10;
                 }
-                self.current_cell = cn.max(1);
-                Ok(())
+                self.link_cell(cn)
             }
             LinkOp::Pgn { pgn, button } => {
                 if button > 0 {
                     self.sprm[8] = u16::from(button) << 10;
                 }
-                self.sprm[7] = u16::from(pgn.max(1));
-                Ok(())
+                self.link_cell(self.program_cell(self.current_pgcn, u16::from(pgn))?)
             }
             LinkOp::Pttn { pttn, button } => {
                 if button > 0 {
                     self.sprm[8] = u16::from(button) << 10;
                 }
-                self.sprm[7] = pttn.max(1);
+                if self.domain != VmDomain::VtsTitle {
+                    return Err(VmError::RuntimeError(
+                        "LinkPTTN outside title domain".into(),
+                    ));
+                }
+                let title = self.sprm[5] as u8;
+                let part = self.disc.vts_list[usize::from(self.current_vts - 1)]
+                    .ptt_srpt
+                    .titles
+                    .get(usize::from(title.saturating_sub(1)))
+                    .and_then(|parts| parts.get(usize::from(pttn.checked_sub(1)?)))
+                    .ok_or_else(|| VmError::RuntimeError(format!("invalid part {pttn}")))?;
+                let cell = self.program_cell(part.pgcn, part.pgn)?;
+                self.current_pgcn = part.pgcn;
+                self.sprm[6] = part.pgcn;
+                self.link_cell(cell)?;
+                self.sprm[7] = pttn;
                 Ok(())
             }
             LinkOp::Sub {
@@ -482,11 +565,46 @@ impl VmSimulator {
                 };
                 Ok(())
             }
-            LinkOp::Sub { button, .. } => {
+            LinkOp::Sub { button, op } => {
                 if button > 0 {
                     self.sprm[8] = u16::from(button) << 10;
                 }
-                Ok(())
+                if op == LinkSubOp::Nop {
+                    return Ok(());
+                }
+                let pgc = self.pgc(self.current_pgcn)?;
+                let program = pgc.program_map.partition_point(|&c| c <= self.current_cell) as u16;
+                match op {
+                    LinkSubOp::LinkTopCell => self.link_cell(self.current_cell),
+                    LinkSubOp::LinkNextCell => {
+                        self.link_cell(self.current_cell.checked_add(1).unwrap_or(0))
+                    }
+                    LinkSubOp::LinkPrevCell => self.link_cell(self.current_cell.saturating_sub(1)),
+                    LinkSubOp::LinkTopPg | LinkSubOp::LinkNextPg | LinkSubOp::LinkPrevPg => {
+                        let target = match op {
+                            LinkSubOp::LinkNextPg => program + 1,
+                            LinkSubOp::LinkPrevPg => program.saturating_sub(1),
+                            _ => program,
+                        };
+                        self.link_cell(self.program_cell(self.current_pgcn, target)?)
+                    }
+                    LinkSubOp::LinkTopPgc => {
+                        self.enter_pgc_in_current_domain(self.current_pgcn, 1, depth)
+                    }
+                    LinkSubOp::LinkNextPgc => {
+                        self.enter_pgc_in_current_domain(pgc.next_pgc_nr, 1, depth)
+                    }
+                    LinkSubOp::LinkPrevPgc => {
+                        self.enter_pgc_in_current_domain(pgc.prev_pgc_nr, 1, depth)
+                    }
+                    LinkSubOp::LinkGoUpPgc => {
+                        self.enter_pgc_in_current_domain(pgc.goup_pgc_nr, 1, depth)
+                    }
+                    LinkSubOp::LinkTailPgc => {
+                        self.run_command_list(&pgc.commands.post_commands.clone(), depth + 1)
+                    }
+                    LinkSubOp::Rsm | LinkSubOp::Nop => unreachable!(),
+                }
             }
         }
     }
@@ -514,10 +632,7 @@ impl VmSimulator {
             JumpCallOp::JumpVtsPtt { ttn, pttn } => {
                 self.enter_vts_title(self.current_vts, ttn, pttn, depth)
             }
-            JumpCallOp::JumpSsFp => {
-                self.boot()?;
-                Ok(())
-            }
+            JumpCallOp::JumpSsFp => self.enter_first_play(depth),
             JumpCallOp::JumpSsVmgmMenu(menu_id) => self.enter_vmgm_menu(menu_id, depth),
             JumpCallOp::JumpSsVmgmPgc(pgcn) => {
                 self.domain = VmDomain::Vmgm;
@@ -530,8 +645,7 @@ impl VmSimulator {
             }
             JumpCallOp::CallSsFp { rsm_cell } => {
                 self.save_resume(rsm_cell);
-                self.boot()?;
-                Ok(())
+                self.enter_first_play(depth)
             }
             JumpCallOp::CallSsVmgmMenu { menu_id, rsm_cell } => {
                 self.save_resume(rsm_cell);
@@ -591,6 +705,15 @@ impl VmSimulator {
     ) -> VmResult<()> {
         self.domain = VmDomain::VtsTitle;
         self.current_vts = vts_nr;
+        if let Some(number) = self
+            .disc
+            .vmg
+            .titles
+            .iter()
+            .position(|t| t.vts_nr == vts_nr && t.vts_title_nr == vts_ttn)
+        {
+            self.sprm[4] = (number + 1) as u16;
+        }
         self.sprm[5] = u16::from(vts_ttn);
         self.sprm[7] = pttn;
         let vts = self
@@ -606,15 +729,15 @@ impl VmSimulator {
             .ok_or_else(|| {
                 VmError::RuntimeError(format!("VTS {vts_nr} title {vts_ttn} PTT {pttn} not found"))
             })?;
-        self.enter_pgc_in_current_domain(ptt.pgcn, ptt.pgn as u8, depth)
+        let cell = self.program_cell(ptt.pgcn, ptt.pgn)?;
+        self.enter_pgc_in_current_domain(ptt.pgcn, cell, depth)
     }
 
-    fn enter_pgc_in_current_domain(&mut self, pgcn: u16, cell: u8, depth: usize) -> VmResult<()> {
-        self.current_pgcn = pgcn;
-        self.current_cell = cell.max(1);
-        self.sprm[6] = pgcn;
-
-        let pgc: Pgc = match self.domain {
+    fn pgc(&self, pgcn: u16) -> VmResult<&Pgc> {
+        if pgcn == 0 {
+            return Err(VmError::RuntimeError("invalid PGC 0".into()));
+        }
+        Ok(match self.domain {
             VmDomain::Vmgm => self
                 .disc
                 .vmg
@@ -622,7 +745,7 @@ impl VmSimulator {
                 .as_ref()
                 .and_then(|ut| ut.units.first())
                 .and_then(|lu| lu.pgcit.entries.get(usize::from(pgcn.saturating_sub(1))))
-                .map(|e| e.pgc.clone())
+                .map(|e| &e.pgc)
                 .ok_or_else(|| VmError::RuntimeError(format!("VMGM PGC {pgcn} not found")))?,
             VmDomain::Vtsm => self
                 .disc
@@ -631,7 +754,7 @@ impl VmSimulator {
                 .and_then(|v| v.vtsm_pgci_ut.as_ref())
                 .and_then(|ut| ut.units.first())
                 .and_then(|lu| lu.pgcit.entries.get(usize::from(pgcn.saturating_sub(1))))
-                .map(|e| e.pgc.clone())
+                .map(|e| &e.pgc)
                 .ok_or_else(|| {
                     VmError::RuntimeError(format!(
                         "VTS {} VTSM PGC {pgcn} not found",
@@ -643,15 +766,64 @@ impl VmSimulator {
                 .vts_list
                 .get(usize::from(self.current_vts.saturating_sub(1)))
                 .and_then(|v| v.pgcit.entries.get(usize::from(pgcn.saturating_sub(1))))
-                .map(|e| e.pgc.clone())
+                .map(|e| &e.pgc)
                 .ok_or_else(|| {
                     VmError::RuntimeError(format!(
                         "VTS {} Title PGC {pgcn} not found",
                         self.current_vts
                     ))
                 })?,
-            VmDomain::FirstPlay => self.disc.vmg.first_play_pgc.clone(),
-        };
+            VmDomain::FirstPlay => &self.disc.vmg.first_play_pgc,
+        })
+    }
+
+    fn program_cell(&self, pgcn: u16, program: u16) -> VmResult<u8> {
+        program
+            .checked_sub(1)
+            .and_then(|i| {
+                self.pgc(pgcn)
+                    .ok()?
+                    .program_map
+                    .get(usize::from(i))
+                    .copied()
+            })
+            .ok_or_else(|| VmError::RuntimeError(format!("PGC {pgcn} has no program {program}")))
+    }
+
+    fn link_cell(&mut self, cell: u8) -> VmResult<()> {
+        let pgc = self.pgc(self.current_pgcn)?;
+        if cell == 0 || usize::from(cell) > pgc.cell_playback.len() {
+            return Err(VmError::RuntimeError(format!("invalid cell {cell}")));
+        }
+        let program = pgc.program_map.partition_point(|&start| start <= cell);
+        if self.domain == VmDomain::VtsTitle {
+            if let Some(chapters) = self.disc.vts_list[usize::from(self.current_vts - 1)]
+                .ptt_srpt
+                .titles
+                .get(usize::from(self.sprm[5].saturating_sub(1)))
+                && let Some(part) = chapters
+                    .iter()
+                    .rposition(|p| p.pgcn == self.current_pgcn && usize::from(p.pgn) <= program)
+            {
+                self.sprm[7] = (part + 1) as u16;
+            }
+            self.status = PlayerStatus::PlayingTitle {
+                vts_nr: self.current_vts,
+                title_nr: self.sprm[5] as u8,
+                pgcn: self.current_pgcn,
+                cell,
+            };
+        }
+        self.current_cell = cell;
+        Ok(())
+    }
+
+    fn enter_pgc_in_current_domain(&mut self, pgcn: u16, cell: u8, depth: usize) -> VmResult<()> {
+        self.current_pgcn = pgcn;
+        self.current_cell = cell.max(1);
+        self.sprm[6] = pgcn;
+
+        let pgc = self.pgc(pgcn)?.clone();
 
         let pgc_label = match self.domain {
             VmDomain::Vmgm => format!("VMGM PGC {pgcn}"),
@@ -663,9 +835,13 @@ impl VmSimulator {
 
         let before_domain = self.domain;
         let before_pgcn = self.current_pgcn;
+        let before_vts = self.current_vts;
         self.run_command_list(&pgc.commands.pre_commands, depth + 1)?;
         // If a Pre command already jumped/linked somewhere else, stop here.
-        if self.domain != before_domain || self.current_pgcn != before_pgcn {
+        if self.domain != before_domain
+            || self.current_pgcn != before_pgcn
+            || self.current_vts != before_vts
+        {
             return Ok(());
         }
 
@@ -678,6 +854,25 @@ impl VmSimulator {
         } else {
             match self.domain {
                 VmDomain::Vmgm | VmDomain::Vtsm => {
+                    let vts = if self.domain == VmDomain::Vmgm {
+                        0
+                    } else {
+                        self.current_vts
+                    };
+                    if let Some(pages) = &self.menu_highlights
+                        && let Some((&(_, _, active_cell), hli)) = pages
+                            .range((vts, pgcn, self.current_cell)..=(vts, pgcn, u8::MAX))
+                            .next()
+                    {
+                        self.current_cell = active_cell;
+                        let forced = hli.gi.forced_selected_btn;
+                        if forced > 0 && usize::from(forced) <= hli.button_group(0).len() {
+                            self.sprm[8] = u16::from(forced) << 10;
+                        } else if usize::from(self.highlighted_button()) > hli.button_group(0).len()
+                        {
+                            self.sprm[8] = 1 << 10;
+                        }
+                    }
                     self.status = PlayerStatus::MenuWaiting {
                         vts_nr: self.current_vts,
                         pgcn,

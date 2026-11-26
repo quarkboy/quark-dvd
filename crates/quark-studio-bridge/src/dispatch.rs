@@ -12,10 +12,7 @@ use crate::assets::{
     decode_mpeg2_preview_data_url, decode_subtitle_preview_json, probe_asset_json,
     read_file_data_url, scan_asset_folder_json, snap_chapters_json,
 };
-use crate::disc::{
-    build_project_json, inspect_disc_json, list_verify_rules_json, plan_layer_break_json,
-    verify_disc_json,
-};
+use crate::disc::{inspect_disc_json, list_verify_rules_json, plan_layer_break_json};
 use crate::encoder::{
     StudioEncodeRequest, detect_encoder_tools_json, encode_mpeg2_video_json,
     extract_line21_cc_json, get_quant_matrix_presets_json, inject_line21_cc_json,
@@ -35,6 +32,8 @@ use crate::vm::{StudioVmSession, compile_script_json};
 pub struct StudioState {
     pub vm: Mutex<Option<StudioVmSession>>,
     pub templates_dir: Option<PathBuf>,
+    builds: crate::build_job::BuildJobs,
+    chapters: Mutex<crate::chapter_preview::ChapterIndex>,
 }
 
 impl StudioState {
@@ -44,8 +43,8 @@ impl StudioState {
 
     pub fn with_templates_dir(templates_dir: Option<PathBuf>) -> Self {
         Self {
-            vm: Mutex::new(None),
             templates_dir,
+            ..Self::default()
         }
     }
 }
@@ -54,7 +53,10 @@ type Handler = fn(&JsonValue, &StudioState) -> Result<String, BridgeError>;
 
 const COMMANDS: &[(&str, Handler)] = &[
     ("verify_disc", |req, _| {
-        Ok(verify_disc_json(Path::new(req_str(req, "path")?)))
+        Ok(crate::disc::verify_disc_json_mode(
+            Path::new(req_str(req, "path")?),
+            req.get_bool("deep").unwrap_or(false),
+        ))
     }),
     ("list_verify_rules", |_, _| Ok(list_verify_rules_json())),
     ("inspect_disc", |req, _| {
@@ -65,6 +67,19 @@ const COMMANDS: &[(&str, Handler)] = &[
     }),
     ("compile_dvd_script", |req, _| {
         compile_script_json(req_str(req, "source")?, req_str(req, "domain")?)
+            .map_err(BridgeError::from)
+    }),
+    ("test_built_button", |req, _| {
+        let number = |name| {
+            req.get_u64(name)
+                .ok_or_else(|| BridgeError::invalid(format!("Missing {name}")))
+        };
+        let vts = u8::try_from(number("vts")?).map_err(|_| BridgeError::invalid("Invalid VTS"))?;
+        let pgc =
+            u16::try_from(number("pgcn")?).map_err(|_| BridgeError::invalid("Invalid PGC"))?;
+        let id =
+            u8::try_from(number("button")?).map_err(|_| BridgeError::invalid("Invalid button"))?;
+        StudioVmSession::test_button(Path::new(req_str(req, "path")?), vts, pgc, id)
             .map_err(BridgeError::from)
     }),
     ("vm_boot", |req, state| {
@@ -131,6 +146,11 @@ const COMMANDS: &[(&str, Handler)] = &[
         w.object(|o| o.field("content", content.as_str()));
         Ok(w.finish())
     }),
+    ("import_destination", |req, _| {
+        Ok(crate::import::destination_info(Path::new(req_str(
+            req, "path",
+        )?)))
+    }),
     ("import_disc", |req, _| {
         import_disc_to_project_json(
             Path::new(req_str(req, "discPath")?),
@@ -141,9 +161,63 @@ const COMMANDS: &[(&str, Handler)] = &[
     ("list_dir_entries", |req, _| {
         list_dir_entries_json(Path::new(req.get_str("path").unwrap_or(""))).map_err(BridgeError::io)
     }),
+    ("find_relink_candidates", |req, _| {
+        let values = req
+            .get_array("paths")
+            .ok_or_else(|| BridgeError::invalid("Missing paths"))?;
+        let paths = values
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| BridgeError::invalid("Invalid media path"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::fs_browser::find_relink_candidates(Path::new(req_str(req, "folder")?), &paths)
+            .map_err(BridgeError::from)
+    }),
     ("get_default_paths", |_, _| Ok(get_default_paths_json())),
-    ("build_project", |req, _| {
-        build_project_json(req_str(req, "projectJson")?).map_err(BridgeError::from)
+    ("inspect_build_outputs", |req, _| {
+        Ok(crate::build_record::inspect_outputs(
+            Path::new(req_str(req, "folder")?),
+            req.get_str("iso").filter(|p| !p.is_empty()).map(Path::new),
+        ))
+    }),
+    ("preflight_project", |req, _| {
+        let project = quark_project::QuarkProject::from_json_str(req_str(req, "projectJson")?)
+            .map_err(BridgeError::from)?;
+        Ok(crate::disc::preflight_project_json(
+            &project,
+            req.get_str("reference").map(Path::new),
+            req.get_str("document").map(Path::new),
+        ))
+    }),
+    ("build_status", |_, state| {
+        state.builds.status().map_err(BridgeError::from)
+    }),
+    ("cancel_build", |req, state| {
+        state
+            .builds
+            .cancel(req_str(req, "id")?)
+            .map_err(BridgeError::from)
+    }),
+    ("build_project", |req, state| {
+        let json = req_str(req, "projectJson")?;
+        let project =
+            quark_project::QuarkProject::from_json_str(json).map_err(BridgeError::from)?;
+        quark_project::preflight::check_output_paths(
+            &project,
+            Path::new(project.settings.output_dir.trim()),
+            project.iso_target(),
+            req.get_str("reference").map(Path::new),
+            req.get_str("document").map(Path::new),
+        )
+        .map_err(BridgeError::from)?;
+        state
+            .builds
+            .run(req.get_str("jobId").unwrap_or("legacy"), |progress| {
+                crate::disc::build_parsed_project_json(&project, progress)
+            })
+            .map_err(BridgeError::from)
     }),
     ("extract_nav_graph", |req, _| {
         extract_nav_graph_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
@@ -160,6 +234,21 @@ const COMMANDS: &[(&str, Handler)] = &[
     }),
     ("scan_asset_folder", |req, _| {
         scan_asset_folder_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
+    }),
+    ("write_scene_pages", |req, _| {
+        crate::scene_art::write_pages(req).map_err(BridgeError::from)
+    }),
+    ("decode_chapter_still", |req, state| {
+        let path = Path::new(req_str(req, "path")?);
+        let idx = req.get_u64("gopIndex").unwrap_or(0) as usize;
+        let mut index = state
+            .chapters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let url = index.preview(path, idx).map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
     }),
     ("decode_mpeg2_preview", |req, _| {
         let idx = req.get_u64("iframeIndex").unwrap_or(0) as usize;
@@ -197,7 +286,25 @@ const COMMANDS: &[(&str, Handler)] = &[
         decode_subtitle_preview_json(Path::new(req_str(req, "subPath")?), idx, &clut)
             .map_err(BridgeError::from)
     }),
-    ("snap_chapters", |req, _| {
+    ("chapter_timeline", |req, state| {
+        state
+            .chapters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .timeline(Path::new(req_str(req, "path")?))
+            .map_err(BridgeError::from)
+    }),
+    ("snap_chapters", |req, state| {
+        let path = Path::new(req.get_str("videoPath").unwrap_or(""));
+        let input = req.get_str("celltimesText").unwrap_or("");
+        if !path.as_os_str().is_empty() {
+            return state
+                .chapters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snap(path, input)
+                .map_err(BridgeError::from);
+        }
         snap_chapters_json(
             Path::new(req.get_str("videoPath").unwrap_or("")),
             req.get_str("celltimesText").unwrap_or(""),

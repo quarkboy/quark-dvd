@@ -309,6 +309,7 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
     let mut pos = 8usize;
     let mut width = 0usize;
     let mut height = 0usize;
+    let mut transparency = &[][..];
     let mut bit_depth = 0u8;
     let mut color_type = 0u8;
     let mut idat = Vec::new();
@@ -319,7 +320,7 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
         let kind = &data[pos + 4..pos + 8];
         let body_start = pos + 8;
         let body_end = body_start.saturating_add(len);
-        if body_end + 4 > data.len() {
+        if body_end.saturating_add(4) > data.len() {
             break;
         }
         let body = &data[body_start..body_end];
@@ -328,6 +329,19 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
             height = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as usize;
             bit_depth = body[8];
             color_type = body[9];
+            if body[10..13] != [0, 0, 0]
+                || !matches!(
+                    (color_type, bit_depth),
+                    (3, 1 | 2 | 4 | 8) | (0 | 2 | 4 | 6, 8)
+                )
+            {
+                return Err(EsError::InvalidStream {
+                    kind: "PNG",
+                    message: "unsupported PNG encoding, bit depth or interlacing".into(),
+                });
+            }
+        } else if kind == b"tRNS" {
+            transparency = body;
         } else if kind == b"IDAT" {
             idat.extend_from_slice(body);
         } else if kind == b"IEND" {
@@ -373,6 +387,12 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
             });
         }
         let filter = raw[rpos];
+        if filter > 4 {
+            return Err(EsError::InvalidStream {
+                kind: "PNG",
+                message: format!("unknown scanline filter {filter}"),
+            });
+        }
         rpos += 1;
         cur_row.copy_from_slice(&raw[rpos..rpos + row_bytes]);
         rpos += row_bytes;
@@ -400,11 +420,11 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
         }
 
         for x in 0..width {
-            let idx = match (color_type, bit_depth) {
-                (3, 8) => cur_row[x] & 0x03,
+            let mut idx = match (color_type, bit_depth) {
+                (3, 8) => cur_row[x],
                 (3, 4) => {
                     let byte = cur_row[x / 2];
-                    (if x % 2 == 0 { byte >> 4 } else { byte & 0x0F }) & 0x03
+                    if x % 2 == 0 { byte >> 4 } else { byte & 0x0F }
                 }
                 (3, 2) => (cur_row[x / 4] >> (6 - (x % 4) * 2)) & 0x03,
                 (3, 1) => (cur_row[x / 8] >> (7 - (x % 8))) & 1,
@@ -421,8 +441,40 @@ pub fn decode_png_to_2bit(data: &[u8]) -> EsResult<(u16, u16, Vec<u8>)> {
                     cur_row[x * 4 + 2],
                     cur_row[x * 4 + 3],
                 ),
-                _ => cur_row[x.min(row_bytes - 1)] & 0x03,
+                (4, 8) => {
+                    let g = cur_row[2 * x];
+                    quantize_rgb_to_2bit(g, g, g, cur_row[2 * x + 1])
+                }
+                _ => {
+                    return Err(EsError::InvalidStream {
+                        kind: "PNG",
+                        message: "unsupported pixel format".into(),
+                    });
+                }
             };
+            if color_type == 3 {
+                idx = if transparency
+                    .get(usize::from(idx))
+                    .is_some_and(|&alpha| alpha < 128)
+                {
+                    0
+                } else {
+                    idx & 3
+                };
+            } else if (color_type == 0 && transparency == [0, cur_row[x]])
+                || (color_type == 2
+                    && transparency
+                        == [
+                            0,
+                            cur_row[x * 3],
+                            0,
+                            cur_row[x * 3 + 1],
+                            0,
+                            cur_row[x * 3 + 2],
+                        ])
+            {
+                idx = 0;
+            }
             out[y * width + x] = idx;
         }
         prev_row.copy_from_slice(&cur_row);
@@ -854,30 +906,7 @@ impl DecodedSpu {
             }
         }
 
-        // Wrap raw scanlines in valid RFC 1950 zlib stream using uncompressed DEFLATE blocks
-        let mut zlib = Vec::with_capacity(raw.len() + 64);
-        zlib.push(0x78); // CMF: DEFLATE, 32K window
-        zlib.push(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0)
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let chunk_len = (raw.len() - offset).min(65_535);
-            let is_final = u8::from(offset + chunk_len >= raw.len());
-            zlib.push(is_final); // BFINAL | BTYPE=00 (stored)
-            let len16 = chunk_len as u16;
-            zlib.extend_from_slice(&len16.to_le_bytes());
-            zlib.extend_from_slice(&(!len16).to_le_bytes());
-            zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
-            offset += chunk_len;
-        }
-        // Adler-32 checksum
-        let mut s1: u32 = 1;
-        let mut s2: u32 = 0;
-        for &b in &raw {
-            s1 = (s1 + u32::from(b)) % 65_521;
-            s2 = (s2 + s1) % 65_521;
-        }
-        zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
-
+        let zlib = stored_zlib(&raw);
         let mut png = Vec::with_capacity(zlib.len() + 64);
         png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
         let mut ihdr = Vec::with_capacity(13);
@@ -889,6 +918,34 @@ impl DecodedSpu {
         write_png_chunk(&mut png, *b"IEND", &[]);
         png
     }
+}
+
+fn stored_zlib(raw: &[u8]) -> Vec<u8> {
+    // Wrap raw scanlines in valid RFC 1950 zlib stream using uncompressed DEFLATE blocks
+    let mut zlib = Vec::with_capacity(raw.len() + 64);
+    zlib.push(0x78); // CMF: DEFLATE, 32K window
+    zlib.push(0x01); // FLG: no dict, check bits valid (0x7801 % 31 == 0)
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let chunk_len = (raw.len() - offset).min(65_535);
+        let is_final = u8::from(offset + chunk_len >= raw.len());
+        zlib.push(is_final); // BFINAL | BTYPE=00 (stored)
+        let len16 = chunk_len as u16;
+        zlib.extend_from_slice(&len16.to_le_bytes());
+        zlib.extend_from_slice(&(!len16).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + chunk_len]);
+        offset += chunk_len;
+    }
+    // Adler-32 checksum
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in raw {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    zlib.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+    zlib
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
@@ -907,4 +964,41 @@ fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
         }
     }
     out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+#[cfg(test)]
+mod png_tests {
+    use super::*;
+
+    fn two_pixels(color_type: u8, interlace: u8, samples: &[u8]) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        write_png_chunk(
+            &mut png,
+            *b"IHDR",
+            &[0, 0, 0, 2, 0, 0, 0, 1, 8, color_type, 0, 0, interlace],
+        );
+        if color_type == 3 {
+            write_png_chunk(&mut png, *b"PLTE", &[0, 0, 0, 255, 255, 255, 128, 128, 128]);
+            write_png_chunk(&mut png, *b"tRNS", &[255, 0, 255]);
+        }
+        write_png_chunk(&mut png, *b"IDAT", &stored_zlib(samples));
+        write_png_chunk(&mut png, *b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn subtitle_png_honors_alpha_and_rejects_unsupported_encodings() {
+        let gray = two_pixels(4, 0, &[0, 255, 0, 190, 255]);
+        let rgba = two_pixels(6, 0, &[0, 255, 255, 255, 0, 190, 190, 190, 255]);
+        assert_eq!(
+            decode_png_to_2bit(&gray).unwrap(),
+            decode_png_to_2bit(&rgba).unwrap()
+        );
+        assert_eq!(
+            decode_png_to_2bit(&two_pixels(3, 0, &[0, 1, 2])).unwrap().2,
+            [0, 2]
+        );
+        assert!(decode_png_to_2bit(&two_pixels(4, 1, &[0, 255, 0, 190, 255])).is_err());
+        assert!(decode_png_to_2bit(&two_pixels(4, 0, &[5, 255, 0, 190, 255])).is_err());
+    }
 }

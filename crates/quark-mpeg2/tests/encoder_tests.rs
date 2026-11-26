@@ -1,4 +1,4 @@
-use std::process::Command;
+mod common;
 
 use quark_mpeg2::Yuv420Frame;
 use quark_mpeg2::decoder::Mpeg2Decoder;
@@ -105,25 +105,12 @@ fn encodes_2pass_vbr_ipb_fox1_aq_and_decodes_cleanly() {
     }
 
     // External ffmpeg decode verification (if ffmpeg is available)
-    let tmp_m2v = "/tmp/quark_enc_test.m2v";
-    let tmp_y4m = "/tmp/quark_enc_test_ff.y4m";
-    std::fs::write(tmp_m2v, &out.m2v).unwrap();
-    if let Ok(status) = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            tmp_m2v,
-            "-f",
-            "yuv4mpegpipe",
-            tmp_y4m,
-        ])
-        .status()
-        && status.success()
-    {
-        let (ff_frames, _, _) =
-            quark_mpeg2::y4m::read_y4m(&std::fs::read(tmp_y4m).unwrap()).unwrap();
+    let input = std::env::temp_dir().join(format!("quark_test_{}.m2v", std::process::id()));
+    std::fs::write(&input, &out.m2v).unwrap();
+    let reference = common::reference_y4m(&input, None);
+    std::fs::remove_file(input).unwrap();
+    if let Some(reference) = reference {
+        let (ff_frames, _, _) = quark_mpeg2::y4m::read_y4m(&reference).unwrap();
         assert_eq!(ff_frames.len(), frames.len());
         for (i, (ours, ff)) in decoded.iter().zip(&ff_frames).enumerate() {
             let psnr = ours.psnr_y(ff);
@@ -133,6 +120,65 @@ fn encodes_2pass_vbr_ipb_fox1_aq_and_decodes_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn pal_half_resolution_keeps_sequence_rate_in_export() {
+    let frames = [make_synthetic_frame(352, 288, 0)];
+    let enc = Mpeg2Encoder::new(EncodeConfig {
+        standard: VideoStandard::Pal25,
+        aspect: AspectRatio::Dar4x3,
+        ..EncodeConfig::default()
+    });
+    let stream = enc.encode_frames(&frames).unwrap();
+    let mut decoder = Mpeg2Decoder::new();
+    let decoded = decoder.decode_all(&stream.m2v).unwrap();
+    let (rate, aspect, _) = decoder.display_format();
+    let y4m = quark_mpeg2::y4m::write_y4m_with_format(&decoded, rate, aspect, 'p');
+    assert!(y4m.starts_with(b"YUV4MPEG2 W352 H288 F25:1 Ip A12:11"));
+}
+
+#[test]
+fn blank_title_material_decodes_with_the_reference_decoder() {
+    for name in ["black_ntsc.m2v", "black_pal.m2v"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../quark-project/media")
+            .join(name);
+        if let Some(y4m) = common::reference_y4m(&path, Some(4)) {
+            assert_eq!(quark_mpeg2::y4m::read_y4m(&y4m).unwrap().0.len(), 4);
+        }
+    }
+}
+
+#[test]
+fn dense_picture_exceeding_the_rate_control_budget_fails() {
+    let mut frame = make_synthetic_frame(720, 480, 0);
+    let mut seed = 7u32;
+    for pixel in frame.y.iter_mut().chain(&mut frame.cb).chain(&mut frame.cr) {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *pixel = (seed >> 24) as u8;
+    }
+    let config = EncodeConfig {
+        max_bitrate_bps: 500_000,
+        target_bitrate_bps: 500_000,
+        two_pass: false,
+        ..EncodeConfig::default()
+    };
+    let mut next = frame.clone();
+    for pixel in next.y.iter_mut().chain(&mut next.cb).chain(&mut next.cr) {
+        *pixel = 255 - *pixel;
+    }
+    let frames = [frame, next];
+    let error = Mpeg2Encoder::new(config)
+        .encode_frames(&frames)
+        .expect_err("expected an infeasible bitrate")
+        .to_string();
+    assert!(error.contains("bit budget"), "{error}");
+    assert!(
+        Mpeg2Encoder::new(EncodeConfig::default())
+            .encode_frames(&frames)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -241,25 +287,12 @@ fn encodes_interlaced_tff_and_bff_with_alternate_scan_and_field_dct() {
         }
 
         // Verify external ffmpeg decodes our interlaced TFF/BFF stream bit-identically with 0 errors
-        let tmp_m2v = format!("/tmp/quark_enc_il_{tag}.m2v");
-        let tmp_y4m = format!("/tmp/quark_enc_il_{tag}_ff.y4m");
-        std::fs::write(&tmp_m2v, &out.m2v).unwrap();
-        if let Ok(status) = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                &tmp_m2v,
-                "-f",
-                "yuv4mpegpipe",
-                &tmp_y4m,
-            ])
-            .status()
-            && status.success()
-        {
-            let (ff_frames, _, _) =
-                quark_mpeg2::y4m::read_y4m(&std::fs::read(&tmp_y4m).unwrap()).unwrap();
+        let input = std::env::temp_dir().join(format!("quark_il_{tag}_{}.m2v", std::process::id()));
+        std::fs::write(&input, &out.m2v).unwrap();
+        let reference = common::reference_y4m(&input, None);
+        std::fs::remove_file(input).unwrap();
+        if let Some(reference) = reference {
+            let (ff_frames, _, _) = quark_mpeg2::y4m::read_y4m(&reference).unwrap();
             assert_eq!(ff_frames.len(), frames.len());
             for (i, (ours, ff)) in decoded.iter().zip(&ff_frames).enumerate() {
                 let psnr = ours.psnr_y(ff);
@@ -433,25 +466,12 @@ fn encodes_auto_vlc_and_adaptive_b_frames() {
     let mut dec2 = Mpeg2Decoder::new();
     let dec_adapt = dec2.decode_all(&adapt_out.m2v).unwrap();
     assert_eq!(dec_adapt.len(), 12);
-    let tmp_m2v = "/tmp/quark_enc_adapt_b.m2v";
-    let tmp_y4m = "/tmp/quark_enc_adapt_b_ff.y4m";
-    std::fs::write(tmp_m2v, &adapt_out.m2v).unwrap();
-    if let Ok(status) = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-i",
-            tmp_m2v,
-            "-f",
-            "yuv4mpegpipe",
-            tmp_y4m,
-        ])
-        .status()
-        && status.success()
-    {
-        let (ff_frames, _, _) =
-            quark_mpeg2::y4m::read_y4m(&std::fs::read(tmp_y4m).unwrap()).unwrap();
+    let input = std::env::temp_dir().join(format!("quark_adapt_b_{}.m2v", std::process::id()));
+    std::fs::write(&input, &adapt_out.m2v).unwrap();
+    let reference = common::reference_y4m(&input, None);
+    std::fs::remove_file(input).unwrap();
+    if let Some(reference) = reference {
+        let (ff_frames, _, _) = quark_mpeg2::y4m::read_y4m(&reference).unwrap();
         assert_eq!(ff_frames.len(), 12);
         for (i, (ours, ff)) in dec_adapt.iter().zip(&ff_frames).enumerate() {
             let psnr = ours.psnr_y(ff);

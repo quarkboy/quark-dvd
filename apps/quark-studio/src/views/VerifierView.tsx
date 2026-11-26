@@ -214,6 +214,8 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
 export function VerifierView({ discPath }: { discPath: string }) {
   const [report, setReport] = useState<VerifyReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const iso = /\.(iso|img)$/i.test(discPath);
+  const [deep, setDeep] = useState(true);
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState<"all" | "error" | "warning" | "info">("all");
 
@@ -225,7 +227,8 @@ export function VerifierView({ discPath }: { discPath: string }) {
     setRunning(true);
     setErrorMsg("");
     try {
-      setReport(await verifyDisc(discPath));
+      setReport(null);
+      setReport(await verifyDisc(discPath, deep));
     } catch (e) {
       setErrorMsg(`Verification failed: ${String(e)}`);
     } finally {
@@ -268,19 +271,23 @@ export function VerifierView({ discPath }: { discPath: string }) {
             Target: {discPath}
           </div>
         </div>
-        <button className="primary" disabled={running} onClick={onRun}>
-          {running ? "Verifying…" : "Run Full Verification"}
+        {iso && <label>Scan <select disabled={running} value={deep ? "full" : "structure"} onChange={e => { setDeep(e.target.value === "full"); setReport(null); }}>
+          <option value="full">Full disc</option><option value="structure">Structure and cell starts</option>
+        </select></label>}
+        <button className="primary" disabled={running || !discPath} onClick={onRun}>
+          {running ? "Verifying…" : "Verify disc"}
         </button>
       </div>
 
-      {report?.pstdAnalysis && <PlaybackAnalysisGraphs analysis={report.pstdAnalysis} />}
+      {report?.coverage && <div className="card"><strong>{report.coverage}</strong> · {(report.pstdAnalysis?.totalPacks ?? 0).toLocaleString()} VOB packs scanned</div>}
+      {!!report?.pstdAnalysis?.totalPacks && report.pstdAnalysis && <PlaybackAnalysisGraphs analysis={report.pstdAnalysis} />}
 
       {report ? (
         <div className="card" style={{ display: "grid", gap: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <span className={`badge ${report.ok ? "ok" : "err"}`}>
-                {report.ok ? "PASS — SPEC COMPLIANT" : "FAIL — ERRORS FOUND"}
+                {report.ok ? "Checks passed" : "Errors found"}
               </span>
               <span className="badge err">{report.errors} Error(s)</span>
               <span className="badge warn">{report.warnings} Warning(s)</span>
@@ -310,7 +317,7 @@ export function VerifierView({ discPath }: { discPath: string }) {
                 color: "var(--ok)",
               }}
             >
-              0 errors, 0 warnings — disc passes all DVD-Video Book Part 3, PgcEdit, IFO/BUP, NV_PCK, HLI, and VM rules.
+              No findings in the selected verification checks.
             </div>
           ) : (
             <div className="mono" style={{ display: "grid", gap: 6 }}>
@@ -344,9 +351,7 @@ export function VerifierView({ discPath }: { discPath: string }) {
       ) : (
         <div className="card">
           <p className="mono" style={{ color: "var(--muted)", margin: 0 }}>
-            Click &ldquo;Run Full Verification&rdquo; to audit UDF 1.02 / ISO 9660 structures, IFO/BUP byte identity,
-            deep VOB pack SCR monotonicity &amp; mux rate, NV_PCK / VOBU_SRI pointers, HLI button overlaps &amp; BFS
-            reachability, cell flags, and VM cross-domain legality.
+            {iso && !deep ? "Checks disc structure, IFO tables and menu cell starts." : "Checks disc structure and reads every VOB pack for timing and buffer diagnostics."}
           </p>
         </div>
       )}

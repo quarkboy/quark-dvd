@@ -150,6 +150,24 @@ impl PstdModel {
         }
     }
 
+    /// Wake the interleaver when either the blocked video or a buffered audio stream
+    /// can make progress. Waiting only for video can skip an audio decode deadline.
+    pub fn video_wait_until(&mut self, scr: u64, bytes: usize) -> Option<u64> {
+        if self.video.space_available(scr) >= bytes {
+            return None;
+        }
+        let video = self.video.earliest_drain_pts()?;
+        Some(
+            self.audio
+                .iter_mut()
+                .filter_map(|ch| {
+                    ch.drain_until(scr);
+                    ch.earliest_drain_pts()
+                })
+                .fold(video, u64::min),
+        )
+    }
+
     /// Advances `clock` if needed so `bytes` will fit in the 232 KiB video P-STD buffer without overflow.
     pub fn pace_video(&mut self, clock: &mut ScrClock, bytes: usize) {
         while self.video.space_available(clock.scr().0) < bytes {

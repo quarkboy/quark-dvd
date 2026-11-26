@@ -369,6 +369,11 @@ pub fn verify_video_ts(path: &Path) -> VerificationReport {
 
 /// Streaming verification of an `.iso` / `.img` DVD-Video disc image without loading VOBs into RAM.
 pub fn verify_iso_image(path: &Path) -> VerificationReport {
+    verify_iso_image_mode(path, false)
+}
+
+/// Optionally performs full MPEG pack and P-STD verification on the image payloads.
+pub fn verify_iso_image_mode(path: &Path, deep: bool) -> VerificationReport {
     let mut report = VerificationReport::default();
     let mut iso = match IsoReader::open(path) {
         Ok(r) => r,
@@ -466,8 +471,26 @@ pub fn verify_iso_image(path: &Path) -> VerificationReport {
         );
     }
 
+    for (idx, title) in vmg.titles.iter().enumerate() {
+        let name = format!("VTS_{:02}_0.IFO", title.vts_nr);
+        let actual = iso
+            .find_file(&name)
+            .and_then(|entry| entry.lba.checked_sub(iso.find_file("VIDEO_TS.IFO")?.lba));
+        if actual != Some(title.vts_start_sector) {
+            report.push(
+                Severity::Error,
+                "DVD-ISO-004",
+                format!("TT_SRPT[{}]", idx + 1),
+                format!(
+                    "title-set sector {} disagrees with {name} extent {actual:?}",
+                    title.vts_start_sector
+                ),
+            );
+        }
+    }
     if iso.find_file("VIDEO_TS.VOB").is_some() {
         verify_iso_vob_set(
+            deep,
             &mut iso,
             &["VIDEO_TS.VOB".to_string()],
             vmg.vmgm_vobu_admap.as_ref(),
@@ -554,6 +577,7 @@ pub fn verify_iso_image(path: &Path) -> VerificationReport {
         let menu_vob = format!("VTS_{vts_nr:02}_0.VOB");
         if iso.find_file(&menu_vob).is_some() {
             verify_iso_vob_set(
+                deep,
                 &mut iso,
                 std::slice::from_ref(&menu_vob),
                 vts.vtsm_vobu_admap.as_ref(),
@@ -576,6 +600,7 @@ pub fn verify_iso_image(path: &Path) -> VerificationReport {
         }
         if !title_vobs.is_empty() {
             verify_iso_vob_set(
+                deep,
                 &mut iso,
                 &title_vobs,
                 Some(&vts.vts_vobu_admap),
@@ -593,6 +618,7 @@ pub fn verify_iso_image(path: &Path) -> VerificationReport {
 
 #[allow(clippy::too_many_arguments)]
 fn verify_iso_vob_set(
+    deep: bool,
     iso: &mut IsoReader,
     vob_names: &[String],
     admap: Option<&VobuAddrMap>,
@@ -617,6 +643,12 @@ fn verify_iso_vob_set(
         }
     }
 
+    if deep {
+        match iso.vob_sectors(vob_names) {
+            Ok(iter) => verify_sector_iter(iter, total_sectors as usize, label, report),
+            Err(e) => report.push(Severity::Error, "DVD-FS-005", label, e.to_string()),
+        }
+    }
     // Spot-check C_ADT cell entry NV_PCKs + menu VOB HLI tables (instant even on 8 GB DVD-9!)
     if let Some(table) = c_adt {
         for cell in &table.cells {
@@ -1022,7 +1054,6 @@ fn verify_pgc(pgc: &Pgc, ctx: PgcVerifyCtx<'_>, loc: &str, report: &mut Verifica
     }
 
     // Cell playback & cell position hardware compliance checks (PgcEdit lines 367..464)
-    let mut used_cell_cmds: HashSet<u8> = HashSet::new();
     for (i, cell) in pgc.cell_playback.iter().enumerate() {
         let cloc = format!("{loc}/Cell[{}]", i + 1);
         if cell.first_sector > cell.last_sector {
@@ -1093,17 +1124,13 @@ fn verify_pgc(pgc: &Pgc, ctx: PgcVerifyCtx<'_>, loc: &str, report: &mut Verifica
                 );
             }
         }
-        if cell.cell_cmd_nr > 0 {
-            if usize::from(cell.cell_cmd_nr) > pgc.commands.cell_commands.len() {
-                report.push(
-                    Severity::Error,
-                    "DVD-CELL-007",
-                    &cloc,
-                    format!("references nonexistent cell command {}", cell.cell_cmd_nr),
-                );
-            } else {
-                used_cell_cmds.insert(cell.cell_cmd_nr);
-            }
+        if usize::from(cell.cell_cmd_nr) > pgc.commands.cell_commands.len() {
+            report.push(
+                Severity::Error,
+                "DVD-CELL-007",
+                &cloc,
+                format!("references nonexistent cell command {}", cell.cell_cmd_nr),
+            );
         }
         if let Some(pos) = pgc.cell_position.get(i)
             && (pos.vob_id == 0 || pos.cell_id == 0)
@@ -1116,18 +1143,6 @@ fn verify_pgc(pgc: &Pgc, ctx: PgcVerifyCtx<'_>, loc: &str, report: &mut Verifica
                     "illegal VOB/Cell ID {}/{} (must be > 0)",
                     pos.vob_id, pos.cell_id
                 ),
-            );
-        }
-    }
-
-    // Warn on unreferenced cell commands (PgcEdit line 1185)
-    for idx in 1..=pgc.commands.cell_commands.len() {
-        if !used_cell_cmds.contains(&(idx as u8)) {
-            report.push(
-                Severity::Warning,
-                "DVD-VM-028",
-                format!("{loc}/CellCmd[{idx}]"),
-                format!("cell command {idx} is never referenced by any cell"),
             );
         }
     }
@@ -1148,14 +1163,46 @@ fn verify_pgc(pgc: &Pgc, ctx: PgcVerifyCtx<'_>, loc: &str, report: &mut Verifica
         &format!("{loc}/Post"),
         report,
     );
-    verify_cmd_list(
-        &pgc.commands.cell_commands,
-        CmdArea::Cell,
-        pgc,
-        ctx,
-        &format!("{loc}/Cell"),
-        report,
-    );
+    for (number, &cmd, used) in cell_commands_with_usage(pgc) {
+        let command_loc = format!("{loc}/CellCmd[{number}]");
+        if used {
+            // At cell exit the player executes just the selected instruction.
+            verify_vm_command(
+                cmd,
+                CmdArea::Cell,
+                1,
+                1,
+                Some(pgc),
+                ctx,
+                &command_loc,
+                report,
+            );
+        } else {
+            report.push(
+                Severity::Warning,
+                "DVD-VM-028",
+                command_loc,
+                format!("cell command {number} ({cmd}) is never referenced by any cell"),
+            );
+        }
+    }
+}
+
+/// Cell playback records select one-based command slots within their own PGC. Zero selects none.
+fn cell_commands_with_usage(pgc: &Pgc) -> impl Iterator<Item = (usize, &VmCommand, bool)> {
+    let references: HashSet<usize> = pgc
+        .cell_playback
+        .iter()
+        .map(|cell| usize::from(cell.cell_cmd_nr))
+        .collect();
+    pgc.commands
+        .cell_commands
+        .iter()
+        .enumerate()
+        .map(move |(idx, cmd)| {
+            let number = idx + 1;
+            (number, cmd, references.contains(&number))
+        })
 }
 
 fn verify_cmd_list(
@@ -1442,37 +1489,57 @@ fn verify_vob_set(
     label: &str,
     report: &mut VerificationReport,
 ) {
-    let mut combined = Vec::new();
-    for p in paths {
-        let Ok(bytes) = fs::read(p) else {
-            report.push(
-                Severity::Error,
-                "DVD-FS-005",
-                p.display().to_string(),
-                "failed to read VOB file",
-            );
-            return;
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let mut segments = Vec::new();
+    let mut total_sectors = 0u32;
+    for path in paths {
+        let opened = fs::File::open(path).and_then(|file| Ok((file.metadata()?.len(), file)));
+        let (size, file) = match opened {
+            Ok(pair) => pair,
+            Err(e) => {
+                report.push(
+                    Severity::Error,
+                    "DVD-FS-005",
+                    path.display().to_string(),
+                    e.to_string(),
+                );
+                return;
+            }
         };
-        if (bytes.len() as u64) > MAX_VOB_FILE_SIZE {
+        if size > MAX_VOB_FILE_SIZE {
             report.push(
                 Severity::Error,
                 "DVD-FS-006",
-                p.display().to_string(),
-                format!(
-                    "VOB size {} exceeds DVD-Video 1 GiB limit ({MAX_VOB_FILE_SIZE})",
-                    bytes.len()
-                ),
+                path.display().to_string(),
+                format!("VOB size {size} exceeds {MAX_VOB_FILE_SIZE} bytes"),
             );
+            return;
         }
-        check_sector_multiple(&bytes, &p.display().to_string(), report);
-        combined.extend_from_slice(&bytes);
+        if size == 0 || !size.is_multiple_of(SECTOR_SIZE as u64) {
+            report.push(
+                Severity::Error,
+                "DVD-FS-004",
+                path.display().to_string(),
+                format!("invalid sector-aligned file size {size}"),
+            );
+            return;
+        }
+        let count = (size / SECTOR_SIZE as u64) as u32;
+        segments.push((total_sectors, count, BufReader::new(file)));
+        total_sectors += count;
     }
-
-    let total_sectors = (combined.len() / SECTOR_SIZE) as u32;
-    let sector_slice = |sec: u32| -> Option<&[u8]> {
-        let start = (sec as usize).checked_mul(SECTOR_SIZE)?;
-        let end = start.checked_add(SECTOR_SIZE)?;
-        combined.get(start..end)
+    let mut sector_slice = |sector: u32| {
+        let (start, _, input) = segments
+            .iter_mut()
+            .find(|(start, count, _)| sector >= *start && sector - start < *count)?;
+        input
+            .seek(SeekFrom::Start(
+                u64::from(sector - *start) * SECTOR_SIZE as u64,
+            ))
+            .ok()?;
+        let mut data = [0; SECTOR_SIZE];
+        input.read_exact(&mut data).ok()?;
+        Some(data)
     };
 
     if let Some(map) = admap {
@@ -1487,7 +1554,7 @@ fn verify_vob_set(
                 );
                 continue;
             };
-            let nav = match NavPack::parse(slice) {
+            let nav = match NavPack::parse(&slice) {
                 Ok(n) => n,
                 Err(e) => {
                     report.push(
@@ -1511,7 +1578,7 @@ fn verify_vob_set(
                     ),
                 );
             }
-            if sec + nav.dsi.vobu_ea >= total_sectors {
+            if sec.saturating_add(nav.dsi.vobu_ea) >= total_sectors {
                 report.push(
                     Severity::Error,
                     "DVD-VOB-003",
@@ -1548,7 +1615,7 @@ fn verify_vob_set(
             if nav.dsi.next_vobu != VOBU_SRI_NONE {
                 let offset = nav.dsi.next_vobu & 0x3FFF_FFFF;
                 let target = sec.saturating_add(offset);
-                if sector_slice(target).is_none_or(|s| !NavPack::is_nav_pack(s)) {
+                if sector_slice(target).is_none_or(|s| !NavPack::is_nav_pack(&s)) {
                     report.push(
                         Severity::Error,
                         "DVD-VOB-006",
@@ -1560,7 +1627,7 @@ fn verify_vob_set(
             if nav.dsi.prev_vobu != VOBU_SRI_NONE {
                 let offset = nav.dsi.prev_vobu & 0x3FFF_FFFF;
                 if let Some(target) = sec.checked_sub(offset) {
-                    if sector_slice(target).is_none_or(|s| !NavPack::is_nav_pack(s)) {
+                    if sector_slice(target).is_none_or(|s| !NavPack::is_nav_pack(&s)) {
                         report.push(
                             Severity::Error,
                             "DVD-VOB-006",
@@ -1589,7 +1656,7 @@ fn verify_vob_set(
     if let Some(table) = c_adt {
         for cell in &table.cells {
             let loc = format!("{label}/Cell(vob={},cell={})", cell.vob_id, cell.cell_id);
-            match sector_slice(cell.start_sector).and_then(|s| NavPack::parse(s).ok()) {
+            match sector_slice(cell.start_sector).and_then(|s| NavPack::parse(&s).ok()) {
                 None => report.push(
                     Severity::Error,
                     "DVD-VOB-007",
@@ -1616,7 +1683,20 @@ fn verify_vob_set(
         }
     }
     // Deep pack-level VOB stream verification (pack sync, SCR monotonicity, mux rate, PES framing)
-    verify_vob_stream_deep(&combined, label, report);
+    for (_, _, input) in &mut segments {
+        if let Err(e) = input.rewind() {
+            report.push(Severity::Error, "DVD-FS-005", label, e.to_string());
+            return;
+        }
+    }
+    let sectors = segments.into_iter().flat_map(|(_, count, mut reader)| {
+        (0..count).map(move |_| {
+            let mut sector = [0; SECTOR_SIZE];
+            reader.read_exact(&mut sector)?;
+            Ok(sector)
+        })
+    });
+    verify_sector_iter(sectors, total_sectors as usize, label, report);
 }
 
 /// DVD-Video P-STD hardware buffer capacities (bytes).
@@ -1698,8 +1778,18 @@ fn parse_pes_timestamp_5bytes(b: &[u8]) -> u64 {
 /// - Full P-STD hardware buffer replay (232 KiB video, 4 KiB audio, 53,220 B SPU) detecting
 ///   underflows (`DVD-VOB-005`) and overflows (`DVD-VOB-006`)
 /// - 1-second sliding-window combined mux bitrate (`<= 10.08 Mbps`, `DVD-VOB-007`) and telemetry sampling
-#[allow(clippy::cast_precision_loss)]
 pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut VerificationReport) {
+    let sectors = vob_bytes.as_chunks::<SECTOR_SIZE>().0;
+    verify_sector_iter(sectors.iter().map(Ok), sectors.len(), label, report);
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn verify_sector_iter<S: AsRef<[u8]>>(
+    sectors: impl Iterator<Item = std::io::Result<S>>,
+    count: usize,
+    label: &str,
+    report: &mut VerificationReport,
+) {
     let mut prev_scr_27mhz: Option<u64> = None;
     let mut first_scr_27mhz: Option<u64> = None;
     let mut cur_vob_cell: Option<(u16, u8)> = None;
@@ -1722,10 +1812,16 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
     let mut raw_samples: Vec<PstdTelemetryPoint> = Vec::new();
     let mut time_offset_sec = 0.0f64;
 
-    let sectors = vob_bytes.as_chunks::<SECTOR_SIZE>().0;
-    let sample_stride = (sectors.len() / 120).max(1);
-
-    for (sec_idx, sector) in sectors.iter().enumerate() {
+    let sample_stride = (count / 120).max(1);
+    for (sec_idx, item) in sectors.enumerate() {
+        let sector = match item {
+            Ok(item) => item,
+            Err(e) => {
+                report.push(Severity::Error, "DVD-FS-005", label, e.to_string());
+                return;
+            }
+        };
+        let sector = sector.as_ref();
         let loc = format!("{label}/Sector[{sec_idx}]");
         if &sector[0..4] != b"\x00\x00\x01\xBA" {
             if !bad_pack_reported {
@@ -1968,9 +2064,30 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
                     let (uf, of) = aud_chs[ch_idx].push(hdr.scr_base, dts, payload_bytes, check_uf);
                     if uf {
                         report.pstd_analysis.underflow_count += 1;
+                        if underflow_reported < 5 {
+                            report.push(
+                                Severity::Error,
+                                "DVD-VOB-011",
+                                &loc,
+                                format!(
+                                    "MPEG audio P-STD underflow: SCR {} > DTS {dts}",
+                                    hdr.scr_base
+                                ),
+                            );
+                            underflow_reported += 1;
+                        }
                     }
                     if of {
                         report.pstd_analysis.overflow_count += 1;
+                        if overflow_reported < 5 {
+                            report.push(
+                                Severity::Error,
+                                "DVD-VOB-012",
+                                &loc,
+                                format!("MPEG audio P-STD overflow on stream {stream_id:#04x}"),
+                            );
+                            overflow_reported += 1;
+                        }
                     }
                 }
             }
@@ -2010,7 +2127,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
             bitrate_spike_reported = true;
         }
 
-        if sec_idx % sample_stride == 0 || sec_idx + 1 == sectors.len() {
+        if sec_idx % sample_stride == 0 || sec_idx + 1 == count {
             let rel_sec = scr_27mhz.saturating_sub(first_scr_27mhz.unwrap_or(scr_27mhz)) as f64
                 / 27_000_000.0;
             let max_aud_pct = aud_chs
@@ -2028,7 +2145,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
         }
     }
 
-    report.pstd_analysis.total_packs += sectors.len();
+    report.pstd_analysis.total_packs += count;
     report.pstd_analysis.peak_video_buf_bytes =
         report.pstd_analysis.peak_video_buf_bytes.max(vid_ch.peak);
     let max_aud_peak = aud_chs.iter().map(|c| c.peak).max().unwrap_or(0);
@@ -2043,8 +2160,7 @@ pub fn verify_vob_stream_deep(vob_bytes: &[u8], label: &str, report: &mut Verifi
     }
 }
 
-/// Static analyzer helper: checks all VM commands across a disc for GPRMs that are read
-/// but never written anywhere on the disc (`DVD-VM-010`).
+/// Checks pre, post and referenced cell commands for GPRMs read but never written (`DVD-VM-029`).
 pub fn verify_disc_gprm_usage(vmg: &VmgIfo, vts_list: &[VtsIfo], report: &mut VerificationReport) {
     let mut written_mask: u16 = 0;
     let mut read_locs: Vec<(u8, String)> = Vec::new();
@@ -2055,7 +2171,7 @@ pub fn verify_disc_gprm_usage(vmg: &VmgIfo, vts_list: &[VtsIfo], report: &mut Ve
             .pre_commands
             .iter()
             .chain(&pgc.commands.post_commands)
-            .chain(&pgc.commands.cell_commands)
+            .chain(cell_commands_with_usage(pgc).filter_map(|(_, cmd, used)| used.then_some(cmd)))
         {
             let Ok(inst) = decode(cmd) else {
                 continue;
@@ -2196,8 +2312,8 @@ fn verify_hli(
 ) {
     let groups = hli.gi.btn_md_groups.max(1);
     let max_btns = 36 / usize::from(groups);
-    let declared = usize::from(hli.gi.nr_of_buttons).max(hli.buttons.len());
-    let n = hli.buttons.len() as u8;
+    let declared = usize::from(hli.gi.nr_of_buttons);
+    let n = hli.gi.nr_of_buttons;
 
     if declared > max_btns {
         report.push(
@@ -2255,100 +2371,109 @@ fn verify_hli(
         title_pgc_ttns: None,
     };
 
-    for (i, btn) in hli.buttons.iter().enumerate() {
-        let bloc = format!("{loc}/Btn[{}]", i + 1);
-        if btn.x_start >= btn.x_end || btn.y_start >= btn.y_end {
-            report.push(
-                Severity::Error,
-                "DVD-HLI-002",
-                &bloc,
-                format!(
-                    "degenerate button rectangle ({},{})..({},{})",
-                    btn.x_start, btn.y_start, btn.x_end, btn.y_end
-                ),
-            );
-        }
-        if btn.x_end > 720 || btn.y_end > 576 {
-            report.push(
-                Severity::Error,
-                "DVD-HLI-002",
-                &bloc,
-                format!(
-                    "button bounds ({},{}) exceed DVD frame dimensions",
-                    btn.x_end, btn.y_end
-                ),
-            );
-        }
-        for (dir_name, target) in [
-            ("up", btn.up),
-            ("down", btn.down),
-            ("left", btn.left),
-            ("right", btn.right),
-        ] {
-            if target > n {
+    for group in 0..usize::from(groups) {
+        let group_loc;
+        let loc = if group == 0 {
+            loc
+        } else {
+            group_loc = format!("{loc}/Group[{}]", group + 1);
+            &group_loc
+        };
+        let buttons = hli.button_group(group);
+        for (i, btn) in buttons.iter().enumerate() {
+            let bloc = format!("{loc}/Btn[{}]", i + 1);
+            if btn.x_start >= btn.x_end || btn.y_start >= btn.y_end {
                 report.push(
                     Severity::Error,
-                    "DVD-HLI-004",
+                    "DVD-HLI-002",
                     &bloc,
                     format!(
-                        "{dir_name} routing targets button {target}, but only {n} buttons exist"
+                        "degenerate button rectangle ({},{})..({},{})",
+                        btn.x_start, btn.y_start, btn.x_end, btn.y_end
                     ),
                 );
             }
-        }
-        verify_vm_command(
-            btn.command,
-            CmdArea::Button,
-            1,
-            1,
-            None,
-            btn_ctx,
-            &bloc,
-            report,
-        );
-    }
-
-    // Check pairwise button overlap
-    for i in 0..hli.buttons.len() {
-        for j in (i + 1)..hli.buttons.len() {
-            if hli.buttons[i].overlaps(&hli.buttons[j]) {
+            if btn.x_end > 720 || btn.y_end > 576 {
                 report.push(
                     Severity::Error,
-                    "DVD-HLI-003",
-                    loc,
+                    "DVD-HLI-002",
+                    &bloc,
                     format!(
-                        "button {} and button {} bounding boxes overlap",
-                        i + 1,
-                        j + 1
+                        "button bounds ({},{}) exceed DVD frame dimensions",
+                        btn.x_end, btn.y_end
                     ),
                 );
             }
+            for (dir_name, target) in [
+                ("up", btn.up),
+                ("down", btn.down),
+                ("left", btn.left),
+                ("right", btn.right),
+            ] {
+                if target > n {
+                    report.push(
+                        Severity::Error,
+                        "DVD-HLI-004",
+                        &bloc,
+                        format!(
+                            "{dir_name} routing targets button {target}, but only {n} buttons exist"
+                        ),
+                    );
+                }
+            }
+            verify_vm_command(
+                btn.command,
+                CmdArea::Button,
+                1,
+                1,
+                None,
+                btn_ctx,
+                &bloc,
+                report,
+            );
         }
-    }
 
-    // Button accessibility BFS check (inspired by PgcEdit menued.tcl verify_all_buttons_accessibility)
-    if n > 1 {
-        let start = if hli.gi.forced_selected_btn >= 1 && hli.gi.forced_selected_btn <= n {
-            hli.gi.forced_selected_btn
-        } else {
-            1
-        };
-        let mut visited: HashSet<u8> = HashSet::new();
-        let mut queue: VecDeque<u8> = VecDeque::new();
-        visited.insert(start);
-        queue.push_back(start);
-        while let Some(cur) = queue.pop_front() {
-            if let Some(btn) = hli.buttons.get(usize::from(cur - 1)) {
-                for next in [btn.up, btn.down, btn.left, btn.right] {
-                    if next >= 1 && next <= n && visited.insert(next) {
-                        queue.push_back(next);
-                    }
+        // Check pairwise button overlap
+        for i in 0..buttons.len() {
+            for j in (i + 1)..buttons.len() {
+                if buttons[i].overlaps(&buttons[j]) {
+                    report.push(
+                        Severity::Warning,
+                        "DVD-HLI-003",
+                        loc,
+                        format!(
+                            "button {} and button {} bounding boxes overlap",
+                            i + 1,
+                            j + 1
+                        ),
+                    );
                 }
             }
         }
-        for btn_nr in 1..=n {
-            if !visited.contains(&btn_nr) {
-                report.push(
+
+        // Button accessibility BFS check (inspired by PgcEdit menued.tcl verify_all_buttons_accessibility)
+        if n > 1 {
+            let start = if hli.gi.forced_selected_btn >= 1 && hli.gi.forced_selected_btn <= n {
+                hli.gi.forced_selected_btn
+            } else {
+                1
+            };
+            let mut visited: HashSet<u8> = HashSet::new();
+            let mut queue: VecDeque<u8> = VecDeque::new();
+            visited.insert(start);
+            queue.push_back(start);
+            while let Some(cur) = queue.pop_front() {
+                if let Some(btn) = buttons.get(usize::from(cur - 1)) {
+                    for next in [btn.up, btn.down, btn.left, btn.right] {
+                        if next >= 1 && next <= n && visited.insert(next) {
+                            queue.push_back(next);
+                        }
+                    }
+                }
+            }
+            for btn_nr in 1..=n {
+                if !visited.contains(&btn_nr) {
+                    report.push(
                     Severity::Warning,
                     "DVD-HLI-008",
                     loc,
@@ -2356,6 +2481,7 @@ fn verify_hli(
                         "button {btn_nr} is unreachable via directional remote routing from button {start}"
                     ),
                 );
+                }
             }
         }
     }

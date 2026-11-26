@@ -37,6 +37,7 @@ export interface PstdAnalysis {
 }
 
 export interface VerifyReport {
+  coverage?: string;
   ok: boolean;
   errors: number;
   warnings: number;
@@ -91,6 +92,15 @@ export type AssetCategory =
   | "button_img"
   | "spu_overlay";
 
+export interface BuildProgress {
+  id?: string;
+  stage?: string;
+  done?: number;
+  total?: number;
+  canCancel?: boolean;
+  cancelled?: boolean;
+}
+
 export interface ProjectAsset {
   id: string;
   name: string;
@@ -128,6 +138,8 @@ export interface MenuBtn {
 }
 
 export interface ProjectMenu {
+  languageUnit?: number | null;
+  alternateOverlays?: Array<{ index: number; path: string }>;
   id: string;
   name: string;
   domain: "VMGM" | "VTSM";
@@ -135,6 +147,8 @@ export interface ProjectMenu {
   menuId: number;
   stillTime: number;
   videoPath: string;
+  navigationPath?: string;
+  audioPath?: string;
   backgroundImagePath: string;
   overlayImagePath: string;
   preScript: string;
@@ -146,6 +160,7 @@ export interface ProjectMenu {
 }
 
 export interface TrackRef {
+  physicalIndex?: number | null;
   label: string;
   language: string;
   path: string;
@@ -157,6 +172,7 @@ export interface NamedChapter {
 }
 
 export interface ProjectTitle {
+  navigationPath?: string;
   id: string;
   name: string;
   vts: number;
@@ -181,6 +197,7 @@ export interface ProjectLinkAnnotation {
 export interface QuarkProject {
   schemaVersion: 2;
   meta: {
+    sourceDiscPath?: string;
     name: string;
     author: string;
     description: string;
@@ -204,7 +221,27 @@ export interface QuarkProject {
   links: ProjectLinkAnnotation[];
 }
 
+export interface PreflightFinding {
+  severity: "error" | "warning";
+  path?: string | null;
+  object: "build" | "menu" | "title" | "asset";
+  id: string;
+  field: string;
+  button: number | null;
+  message: string;
+}
+
+export interface PreflightReport {
+  findings: PreflightFinding[];
+  revision: string;
+  streamBytes: number;
+}
+
 export interface BuildDiscReport {
+  revision?: string;
+  folderStamp?: string | null;
+  isoStamp?: string | null;
+  isoBytes?: number | null;
   ok: boolean;
   volumeId: string;
   videoTsDir: string;
@@ -332,6 +369,12 @@ export interface SnappedChapter {
   snappedTc: string;
   deltaFrames: number;
   closedGop: boolean;
+}
+
+export interface ChapterTimeline {
+  starts: number[];
+  totalFrames: number;
+  fps: number;
 }
 
 export interface SnapChaptersResult {

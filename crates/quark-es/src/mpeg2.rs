@@ -126,6 +126,7 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
     let mut seq_found = false;
 
     let mut gops: Vec<GopInfo> = Vec::new();
+    let mut fractional_ticks = 0;
     let mut pending_seq_offset: Option<usize> = None;
     let mut current_gop: Option<GopInfo> = None;
 
@@ -167,7 +168,7 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
                     // Close previous GOP before a new sequence header
                     if let Some(mut g) = current_gop.take() {
                         g.end_offset = pos;
-                        finalize_gop(&mut g);
+                        finalize_gop(&mut g, frame_rate_code, &mut fractional_ticks);
                         gops.push(g);
                     }
                     pending_seq_offset = Some(pos);
@@ -188,7 +189,6 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
                         let rff = (payload[3] & 0x02) != 0;
                         pic.top_field_first = tff;
                         pic.repeat_first_field = rff;
-                        pic.duration_ticks = frame_duration_ticks(frame_rate_code, rff);
                     }
                 }
             }
@@ -196,7 +196,7 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
             0xB8 => {
                 if let Some(mut g) = current_gop.take() {
                     g.end_offset = pos;
-                    finalize_gop(&mut g);
+                    finalize_gop(&mut g, frame_rate_code, &mut fractional_ticks);
                     gops.push(g);
                 }
                 let (closed_gop, broken_link) = if payload.len() >= 4 {
@@ -256,7 +256,7 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
                         temporal_reference,
                         repeat_first_field: false,
                         top_field_first: true,
-                        duration_ticks: frame_duration_ticks(frame_rate_code, false),
+                        duration_ticks: 0,
                     });
                 }
             }
@@ -266,7 +266,7 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
 
     if let Some(mut g) = current_gop.take() {
         g.end_offset = data.len();
-        finalize_gop(&mut g);
+        finalize_gop(&mut g, frame_rate_code, &mut fractional_ticks);
         gops.push(g);
     }
 
@@ -319,7 +319,13 @@ pub fn analyze_mpeg2_video(data: &[u8]) -> EsResult<Mpeg2VideoInfo> {
     })
 }
 
-fn finalize_gop(gop: &mut GopInfo) {
+fn finalize_gop(gop: &mut GopInfo, frame_rate_code: u8, fractional_ticks: &mut u32) {
+    for picture in &mut gop.pictures {
+        let eighths =
+            *fractional_ticks + picture_tick_eighths(frame_rate_code, picture.repeat_first_field);
+        picture.duration_ticks = eighths / 8;
+        *fractional_ticks = eighths % 8;
+    }
     if let Some(last) = gop.pictures.last_mut() {
         last.byte_len = gop.end_offset.saturating_sub(last.offset);
     }
@@ -328,18 +334,23 @@ fn finalize_gop(gop: &mut GopInfo) {
 
 /// Returns frame display duration in 90 kHz ticks.
 pub fn frame_duration_ticks(frame_rate_code: u8, repeat_first_field: bool) -> u32 {
-    let base = match frame_rate_code {
-        1 => 3754, // 23.976 fps (24000/1001)
-        3 => 3600, // 25.000 fps (PAL)
-        5 => 3000, // 30.000 fps
-        _ => 3003, // 29.970 fps (30000/1001 NTSC)
+    (picture_tick_eighths(frame_rate_code, repeat_first_field) + 3) / 8
+}
+
+// An eighth of a 90 kHz tick represents both NTSC film frames and repeated
+// fields exactly. Carry the remainder across pictures, including GOP boundaries.
+fn picture_tick_eighths(frame_rate_code: u8, repeat_first_field: bool) -> u32 {
+    let field_eighths = match frame_rate_code {
+        1 => 15_015, // 24000/1001
+        2 => 15_000, // 24
+        3 => 14_400, // 25
+        5 => 12_000, // 30
+        6 => 7_200,  // 50
+        7 => 6_006,  // 60000/1001
+        8 => 6_000,  // 60
+        _ => 12_012, // 30000/1001
     };
-    if repeat_first_field {
-        // 3 fields instead of 2 fields (3:2 pulldown)
-        (base * 3) / 2
-    } else {
-        base
-    }
+    field_eighths * if repeat_first_field { 3 } else { 2 }
 }
 
 #[allow(clippy::too_many_arguments)]

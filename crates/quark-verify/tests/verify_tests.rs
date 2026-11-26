@@ -2,11 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use quark_fixtures::write_synthetic_disc;
-use quark_spec::ifo::VmgIfo;
+use quark_spec::ifo::{VmgIfo, VtsIfo};
 use quark_spec::types::VideoStandard;
 use quark_spec::vm::VmCommand;
 use quark_spec::vob::NavPack;
-use quark_verify::verify_video_ts;
+use quark_verify::{Severity, verify_video_ts};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("quark_dvd_test_{name}_{}", std::process::id()));
@@ -59,23 +59,112 @@ fn detects_bup_mismatch_and_illegal_vm_jump() {
 }
 
 #[test]
-fn detects_overlapping_menu_buttons() {
+fn love_hina_overlapping_buttons_are_advisory_but_invalid_routing_fails() {
     let dir = temp_dir("overlap_btn");
     write_synthetic_disc(&dir, VideoStandard::Ntsc).unwrap();
 
     let menu_vob_path = dir.join("VIDEO_TS/VTS_01_0.VOB");
     let mut vob = fs::read(&menu_vob_path).unwrap();
     let mut nav = NavPack::parse(&vob[..2048]).unwrap();
-    // Make Button 2 overlap Button 1
-    nav.pci.hli.buttons[1].y_start = 180;
+    // Love Hina's setup buttons 5 and 6 occupy almost the same rectangle.
+    let buttons = &mut nav.pci.hli.buttons;
+    (
+        buttons[0].x_start,
+        buttons[0].x_end,
+        buttons[0].y_start,
+        buttons[0].y_end,
+    ) = (572, 647, 403, 442);
+    (
+        buttons[1].x_start,
+        buttons[1].x_end,
+        buttons[1].y_start,
+        buttons[1].y_end,
+    ) = (569, 648, 403, 444);
+    // The disc has overlapping pairs with both shared and distinct actions.
+    for action in [buttons[0].command, buttons[1].command] {
+        nav.pci.hli.buttons[1].command = action;
+        vob[..2048].copy_from_slice(&nav.serialize());
+        fs::write(&menu_vob_path, &vob).unwrap();
+        let report = verify_video_ts(&dir);
+        assert!(report.is_ok(), "{:#?}", report.diagnostics);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "DVD-HLI-003" && d.severity == Severity::Warning)
+        );
+    }
+
+    nav.pci.hli.buttons[1].right = 3;
     vob[..2048].copy_from_slice(&nav.serialize());
     fs::write(&menu_vob_path, &vob).unwrap();
-
     let report = verify_video_ts(&dir);
-    assert!(!report.is_ok());
-    assert!(report.diagnostics.iter().any(|d| d.code == "DVD-HLI-003"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "DVD-HLI-004" && d.severity == Severity::Error)
+    );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn love_hina_resume_target_is_an_error_only_when_its_cell_command_is_selected() {
+    let dir = temp_dir("unused_resume");
+    write_synthetic_disc(&dir, VideoStandard::Ntsc).unwrap();
+    let manager = dir.join("VIDEO_TS/VIDEO_TS.IFO");
+    let mut vmg = VmgIfo::parse(&fs::read(&manager).unwrap()).unwrap();
+    vmg.titles[0].nr_of_ptts = 1;
+    let bytes = vmg.serialize().unwrap();
+    fs::write(&manager, &bytes).unwrap();
+    fs::write(manager.with_extension("BUP"), bytes).unwrap();
+    let path = dir.join("VIDEO_TS/VTS_01_0.IFO");
+    let mut vts = VtsIfo::parse(&fs::read(&path).unwrap()).unwrap();
+    let pgc = &mut vts.pgcit.entries[0].pgc;
+    pgc.cell_playback.truncate(1);
+    pgc.cell_position.truncate(1);
+    pgc.program_map.truncate(1);
+    pgc.playback_time = pgc.cell_playback[0].playback_time;
+    vts.ptt_srpt.titles[0].truncate(1);
+    // The two cell commands from Love Hina's one-cell title PGC.
+    pgc.commands.cell_commands = vec![
+        VmCommand([0x20, 1, 0, 0, 0, 0, 0, 0x0d]),
+        VmCommand([0x30, 8, 0, 1, 8, 0xc0, 0, 0]), // CallSS VMGM PGC 1, resume cell 8
+    ];
+    for reference in [0, 1, 2, 3] {
+        vts.pgcit.entries[0].pgc.cell_playback[0].cell_cmd_nr = reference;
+        let bytes = vts.serialize().unwrap();
+        fs::write(&path, &bytes).unwrap();
+        fs::write(path.with_extension("BUP"), bytes).unwrap();
+
+        let report = verify_video_ts(&dir);
+        assert_eq!(report.is_ok(), reference < 2, "{:#?}", report.diagnostics);
+        for nr in 1..=2 {
+            let suffix = format!("/CellCmd[{nr}]");
+            assert_eq!(
+                report.diagnostics.iter().any(|d| d.code == "DVD-VM-028"
+                    && d.severity == Severity::Warning
+                    && d.location.ends_with(&suffix)),
+                reference != nr
+            );
+        }
+        assert_eq!(
+            report.diagnostics.iter().any(|d| d.code == "DVD-VM-016"
+                && d.severity == Severity::Error
+                && d.message.contains("resume cell 8")),
+            reference == 2
+        );
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "DVD-CELL-007" && d.severity == Severity::Error),
+            reference == 3
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

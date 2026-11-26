@@ -187,8 +187,13 @@ pub struct StreamingVobDemuxer {
         ),
     >,
     spu_pending: BTreeMap<u8, PendingSpu>,
-    spu_tracks: BTreeMap<u8, Vec<SupEvent>>,
+    spu_files: BTreeMap<u8, (std::path::PathBuf, std::io::BufWriter<std::fs::File>)>,
+    lpcm_state: BTreeMap<u8, (quark_es::lpcm::LpcmFormat, Vec<u8>)>,
     nav_pack_count: usize,
+    gop_count: usize,
+    start_code: u32,
+    // Current NAV's source PTM and elapsed title time, for project-relative subtitles.
+    project_clock: Option<(u32, u64)>,
 }
 
 impl StreamingVobDemuxer {
@@ -206,9 +211,21 @@ impl StreamingVobDemuxer {
             video_file: None,
             audio_files: BTreeMap::new(),
             spu_pending: BTreeMap::new(),
-            spu_tracks: BTreeMap::new(),
+            spu_files: BTreeMap::new(),
+            lpcm_state: BTreeMap::new(),
             nav_pack_count: 0,
+            gop_count: 0,
+            start_code: u32::MAX,
+            project_clock: None,
         }
+    }
+
+    pub fn gop_count(&self) -> usize {
+        self.gop_count
+    }
+
+    pub fn set_project_clock(&mut self, source_ptm: u32, elapsed_ticks: u64) {
+        self.project_clock = Some((source_ptm, elapsed_ticks));
     }
 
     /// Feeds a single 2048-byte DVD `.VOB` sector into the streaming demuxer.
@@ -265,6 +282,10 @@ impl StreamingVobDemuxer {
                     }
                     if let Some((_, w)) = &mut self.video_file {
                         w.write_all(payload)?;
+                        for &byte in payload {
+                            self.start_code = (self.start_code << 8) | u32::from(byte);
+                            self.gop_count += usize::from(self.start_code == 0x0000_01b8);
+                        }
                     }
                 }
                 0xC0..=0xC7 => {
@@ -280,23 +301,46 @@ impl StreamingVobDemuxer {
                             self.write_audio(sub_id, "dts", &payload[4..])?;
                         }
                         0xA0..=0xA7 if payload.len() > 7 => {
-                            self.write_audio(sub_id, "lpcm", &payload[7..])?;
+                            self.write_lpcm(sub_id, payload[5], &payload[7..])?;
                         }
                         0x20..=0x3F if payload.len() > 1 => {
                             let spu_chunk = &payload[1..];
                             let entry = self.spu_pending.entry(sub_id).or_default();
                             if entry.buf.is_empty() && spu_chunk.len() >= 2 {
-                                entry.pts = pts.unwrap_or(0);
+                                let source = pts.unwrap_or(0);
+                                entry.pts =
+                                    self.project_clock.map_or(source, |(origin, elapsed)| {
+                                        elapsed.saturating_add_signed(i64::from(
+                                            (source as u32).wrapping_sub(origin).cast_signed(),
+                                        ))
+                                    });
                                 entry.expected_len =
                                     usize::from(u16::from_be_bytes([spu_chunk[0], spu_chunk[1]]));
                             }
                             entry.buf.extend_from_slice(spu_chunk);
                             if entry.expected_len >= 4 && entry.buf.len() >= entry.expected_len {
                                 let pkt = entry.buf.drain(..entry.expected_len).collect();
-                                self.spu_tracks.entry(sub_id).or_default().push(SupEvent {
+                                let event = SupEvent {
                                     pts_90khz: entry.pts,
                                     packet: pkt,
-                                });
+                                };
+                                if let std::collections::btree_map::Entry::Vacant(slot) =
+                                    self.spu_files.entry(sub_id)
+                                {
+                                    std::fs::create_dir_all(&self.subp_dir)?;
+                                    let path = self.subp_dir.join(format!(
+                                        "{}_subp_{:02}.sup",
+                                        self.prefix,
+                                        sub_id - 0x20 + 1
+                                    ));
+                                    let file = std::fs::File::create(&path)?;
+                                    slot.insert((path, std::io::BufWriter::new(file)));
+                                }
+                                self.spu_files
+                                    .get_mut(&sub_id)
+                                    .unwrap()
+                                    .1
+                                    .write_all(&quark_es::spu::write_sup_stream(&[event]))?;
                                 entry.expected_len = 0;
                                 entry.buf.clear();
                             }
@@ -310,6 +354,29 @@ impl StreamingVobDemuxer {
             pos = pes_end;
         }
         Ok(())
+    }
+
+    fn write_lpcm(&mut self, id: u8, header: u8, bytes: &[u8]) -> std::io::Result<()> {
+        let format = quark_es::lpcm::LpcmFormat::from_dvd_header(header)?;
+        let first = !self.lpcm_state.contains_key(&id);
+        let (previous, pending) = self
+            .lpcm_state
+            .entry(id)
+            .or_insert_with(|| (format, Vec::new()));
+        if *previous != format {
+            return Err(std::io::Error::other("LPCM format changes within track"));
+        }
+        pending.extend_from_slice(bytes);
+        let size = format.packed_group_bytes();
+        let complete = pending.len() / size * size;
+        let mut pcm = if first {
+            format.wave_header(0)?
+        } else {
+            Vec::new()
+        };
+        format.unpack(&pending[..complete], &mut pcm);
+        pending.drain(..complete);
+        self.write_audio(id, "wav", &pcm)
     }
 
     fn write_audio(&mut self, id: u8, ext: &'static str, data: &[u8]) -> std::io::Result<()> {
@@ -343,21 +410,25 @@ impl StreamingVobDemuxer {
             manifest.video_path = Some(path);
         }
         for (id, (ext, path, mut w)) in self.audio_files {
+            if let Some((format, tail)) = self.lpcm_state.get(&id) {
+                use std::io::{Seek, SeekFrom};
+                if !tail.is_empty() {
+                    return Err(std::io::Error::other("incomplete DVD LPCM sample group"));
+                }
+                let length =
+                    u32::try_from(w.stream_position()? - 68).map_err(std::io::Error::other)?;
+                if length % 2 != 0 {
+                    w.write_all(&[0])?;
+                }
+                w.seek(SeekFrom::Start(0))?;
+                w.write_all(&format.wave_header(length)?)?;
+            }
             w.flush()?;
             manifest.audio_paths.push((id, ext, path));
         }
-        for (sub_id, events) in self.spu_tracks {
-            if events.is_empty() {
-                continue;
-            }
-            std::fs::create_dir_all(&self.subp_dir)?;
-            let track_num = (sub_id.saturating_sub(0x20)) + 1;
-            let path = self
-                .subp_dir
-                .join(format!("{}_subp_{track_num:02}.sup", self.prefix));
-            let sup_bytes = quark_es::spu::write_sup_stream(&events);
-            std::fs::write(&path, sup_bytes)?;
-            manifest.spu_paths.push((sub_id, path));
+        for (id, (path, mut writer)) in self.spu_files {
+            writer.flush()?;
+            manifest.spu_paths.push((id, path));
         }
         Ok(manifest)
     }

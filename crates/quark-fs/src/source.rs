@@ -154,6 +154,61 @@ impl DiscSource {
         }
     }
 
+    /// Streams an inclusive cell extent in playback order, seeking once per VOB segment.
+    pub fn read_cell(
+        &mut self,
+        names: &[String],
+        first: u32,
+        last: u32,
+        mut consume: impl FnMut(&[u8; SECTOR_SIZE]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if first > last {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reversed VOB cell extent",
+            ));
+        }
+        let mut base = 0u64;
+        for name in names {
+            let size = self
+                .file_size(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.clone()))?;
+            let end = base + size / SECTOR_SIZE as u64;
+            let start = u64::from(first).max(base);
+            let limit = (u64::from(last) + 1).min(end);
+            if start < limit {
+                let mut segment;
+                let stream = match self {
+                    Self::Directory(dir) => {
+                        segment = File::open(dir.join(name))?;
+                        segment.seek(SeekFrom::Start((start - base) * SECTOR_SIZE as u64))?;
+                        &mut segment
+                    }
+                    Self::Iso(reader) => {
+                        let extent = reader.find_file(name).unwrap().lba;
+                        let lba = extent
+                            .checked_add((start - base) as u32)
+                            .ok_or_else(|| io::Error::other("invalid VOB extent"))?;
+                        reader.sector_stream(lba)?
+                    }
+                };
+                let mut sector = [0; SECTOR_SIZE];
+                for _ in start..limit {
+                    stream.read_exact(&mut sector)?;
+                    consume(&sector)?;
+                }
+            }
+            if end > u64::from(last) {
+                return Ok(());
+            }
+            base = end;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "cell extends past the last VOB segment",
+        ))
+    }
+
     /// Streams every 2048-byte sector across `vob_names` in order without allocating the VOB in RAM.
     pub fn for_each_vob_sector(
         &mut self,

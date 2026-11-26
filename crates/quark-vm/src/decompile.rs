@@ -39,21 +39,38 @@ pub fn decompile_to_qvm(cmds: &[VmCommand], header_comment: Option<&str>) -> Str
         if goto_targets.contains(&line_no) {
             let _ = writeln!(out, "line_{line_no:02}:");
         }
-        match decode(raw) {
-            Ok(inst) => {
-                let stmt = format_instruction_qvm(inst, cmds.len());
-                let _ = writeln!(out, "{stmt}");
-            }
-            Err(_) => {
-                let _ = writeln!(
-                    out,
-                    "// RAW {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X}",
-                    raw.0[0], raw.0[1], raw.0[2], raw.0[3], raw.0[4], raw.0[5], raw.0[6], raw.0[7]
-                );
-            }
+        let instruction = decode(raw).ok();
+        let statement = instruction.map(|inst| format_instruction_qvm(inst, cmds.len()));
+        if let (Some(inst), Some(stmt)) = (instruction, &statement)
+            && roundtrips(stmt, inst, raw, cmds.len())
+        {
+            let _ = writeln!(out, "{stmt}");
+        } else {
+            let note = statement
+                .as_deref()
+                .unwrap_or("unrecognized instruction")
+                .trim_start_matches("// ");
+            let _ = writeln!(
+                out,
+                "dvd_command({:016X}); // {note}",
+                u64::from_be_bytes(raw.0)
+            );
         }
     }
     out
+}
+
+// Formatting can be lossy for compound instructions and reserved operand bits. Emit
+// the readable form only when compiling it yields exactly this one instruction.
+fn roundtrips(stmt: &str, inst: Instruction, raw: VmCommand, lines: usize) -> bool {
+    use crate::VmDomain::{FirstPlay, Vmgm, VtsTitle, Vtsm};
+    if let Instruction::Goto { line, .. } = inst {
+        // Labels resolve in the enclosing command table.
+        return line != 0 && usize::from(line) <= lines && crate::isa::encode(inst) == Ok(raw);
+    }
+    [FirstPlay, Vmgm, Vtsm, VtsTitle]
+        .into_iter()
+        .any(|domain| crate::script::compile_script(stmt, domain).is_ok_and(|cmds| cmds == [raw]))
 }
 
 fn format_cond_prefix(cond: Option<crate::isa::Condition>) -> String {

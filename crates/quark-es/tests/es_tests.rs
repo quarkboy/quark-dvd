@@ -131,7 +131,7 @@ fn dts_sst_son_and_bmp_to_spu_pipeline() {
     let parsed = parse_subtitle_script(sst, VideoStandard::Ntsc).unwrap();
     assert_eq!(parsed.directory.as_deref(), Some("./subs"));
     assert_eq!(parsed.entries.len(), 2);
-    assert_eq!(parsed.entries[0].start_pts_90khz, 90_000);
+    assert_eq!(parsed.entries[0].start_pts_90khz, 90_090);
     assert!(!parsed.entries[0].forced);
     assert!(parsed.entries[1].forced);
     assert_eq!(parsed.entries[1].filename, "sub_0002.png");
@@ -299,4 +299,83 @@ fn mpeg2_iframe_decoder_produces_neutral_gray_without_magenta_shift() {
         "expected neutral gray, got ({r}, {g}, {b})"
     );
     assert!((r - 130).abs() <= 3, "expected ~130 luma, got {r}");
+}
+
+#[test]
+fn ac3_channel_count_includes_the_optional_lfe_channel() {
+    let mut frame = quark_es::audio::build_synthetic_ac3_stream(1);
+    for (acmod, offset, main) in [(7, 55, 5), (2, 53, 2), (1, 51, 1)] {
+        frame[6] = acmod << 5;
+        assert_eq!(quark_es::audio::analyze_ac3(&frame).unwrap().channels, main);
+        frame[offset / 8] |= 1 << (7 - offset % 8);
+        assert_eq!(
+            quark_es::audio::analyze_ac3(&frame).unwrap().channels,
+            main + 1
+        );
+    }
+}
+#[test]
+fn smpte_subtitle_times_follow_drop_and_non_drop_frame_labels() {
+    let ticks = |label| quark_es::sub_scripts::parse_timecode_90khz(label, VideoStandard::Ntsc);
+    assert_eq!(ticks("01:00:00:00").unwrap(), 324_324_000);
+    assert_eq!(ticks("00:01:00;02").unwrap(), 1800 * 3003);
+    assert_eq!(ticks("00:10:00;00").unwrap(), 17_982 * 3003);
+    assert!(ticks("00:01:00;01").is_err());
+}
+#[test]
+fn wave_chunks_and_dvd_pcm_groups_preserve_samples() {
+    use quark_es::lpcm::LpcmFormat;
+    for bits in [16, 20, 24] {
+        for channels in [1, 2] {
+            let fmt = LpcmFormat {
+                rate: 48_000,
+                bits,
+                channels,
+            };
+            let width = usize::from(bits.div_ceil(8));
+            let pcm: Vec<_> = (0..80 * usize::from(channels) * width)
+                .map(|i| {
+                    if bits == 20 && i % 3 == 0 {
+                        (i as u8) & 0xf0
+                    } else {
+                        i as u8
+                    }
+                })
+                .collect();
+            let mut header = fmt.wave_header(pcm.len() as u32).unwrap();
+            header.splice(12..12, b"JUNK\x03\x00\x00\x00xyz\0".iter().copied());
+            header.extend_from_slice(&pcm);
+            header.extend_from_slice(b"LIST\x04\x00\x00\x00INFO");
+            let length = (header.len() - 8) as u32;
+            header[4..8].copy_from_slice(&length.to_le_bytes());
+            let info = quark_es::audio::analyze_wav_lpcm(&header).unwrap();
+            assert_eq!(info.bits_per_sample, bits);
+            assert_eq!(info.frames.len(), 1);
+            let frame = info.frames[0];
+            assert_eq!(header[frame.offset..frame.offset + frame.len], pcm);
+            let mut packed = Vec::new();
+            fmt.pack(&pcm, &mut packed);
+            if bits == 24 && channels == 2 {
+                assert_eq!(packed[..12], [2, 1, 5, 4, 8, 7, 11, 10, 0, 3, 6, 9]);
+            }
+            let mut decoded = Vec::new();
+            fmt.unpack(&packed, &mut decoded);
+            assert_eq!(decoded, pcm);
+        }
+    }
+}
+
+#[test]
+fn ntsc_repeated_fields_keep_fractional_ticks_across_gops() {
+    let mut video = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 2, 1);
+    for offset in 0..video.len() - 8 {
+        if video[offset..offset + 5] == [0, 0, 1, 0xb5, 0x8f] {
+            video[offset + 7] |= 0x02;
+        }
+    }
+    let info = analyze_mpeg2_video(&video).unwrap();
+    // Six fields at 60000/1001 fields per second take exactly 9009 ticks.
+    assert_eq!(info.gops[0].duration_ticks, 4504);
+    assert_eq!(info.gops[1].duration_ticks, 4505);
+    assert_eq!(info.total_duration_ticks, 9009);
 }

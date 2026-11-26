@@ -84,3 +84,18 @@ fn project_v2_roundtrip_preserves_studio_metadata_and_builds_clean_dvd() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn opening_a_project_rejects_lossy_numeric_fields_and_future_versions() {
+    for text in [
+        r#"{"schemaVersion":3}"#,
+        r#"{"schemaVersion":2,"titles":[{"vts":1.5}]}"#,
+        r#"{"schemaVersion":2,"menus":[{"stillTime":256}]}"#,
+        r#"{"buttons":[{"x1":-1}]}"#,
+    ] {
+        assert!(
+            quark_project::QuarkProject::from_json_str(text).is_err(),
+            "{text}"
+        );
+    }
+}

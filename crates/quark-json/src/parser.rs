@@ -34,14 +34,23 @@ impl JsonValue {
     #[allow(clippy::cast_sign_loss)]
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Self::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
+            Self::Number(n)
+                if n.fract() == 0.0 && (0.0..18_446_744_073_709_551_616.0).contains(n) =>
+            {
+                Some(*n as u64)
+            }
             _ => None,
         }
     }
 
     pub fn as_i64(&self) -> Option<i64> {
         match self {
-            Self::Number(n) if n.is_finite() => Some(*n as i64),
+            Self::Number(n)
+                if n.fract() == 0.0
+                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(n) =>
+            {
+                Some(*n as i64)
+            }
             _ => None,
         }
     }
@@ -330,19 +339,45 @@ impl Parser<'_> {
         Err("unterminated JSON string".to_string())
     }
 
+    fn number_digits(&mut self) -> Result<(), String> {
+        let start = self.pos;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.pos += 1;
+        }
+        if start == self.pos {
+            return Err(format!("expected a digit at byte {start}"));
+        }
+        Ok(())
+    }
+
     fn parse_number(&mut self) -> Result<JsonValue, String> {
         let start = self.pos;
-        while let Some(b) = self.peek() {
-            if matches!(b, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'0') {
+            self.pos += 1;
+        } else {
+            self.number_digits()?;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            self.number_digits()?;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
-            } else {
-                break;
             }
+            self.number_digits()?;
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
         let n = s
             .parse::<f64>()
             .map_err(|e| format!("invalid number `{s}`: {e}"))?;
+        if !n.is_finite() {
+            return Err(format!("number outside supported range: {s}"));
+        }
         Ok(JsonValue::Number(n))
     }
 }

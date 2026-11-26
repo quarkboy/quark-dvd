@@ -93,9 +93,9 @@ pub const RULES: &[RuleMeta] = &[
     },
     RuleMeta {
         code: "DVD-CELL-007",
-        severity: Severity::Warning,
+        severity: Severity::Error,
         category: RuleCategory::Cell,
-        title: "Seamless flag set on first cell or across non-contiguous VOB ID",
+        title: "Cell references a nonexistent command table entry",
         spec_ref: "DVD-Video Book Part 3 §4.3.2",
     },
     RuleMeta {
@@ -450,9 +450,9 @@ pub const RULES: &[RuleMeta] = &[
     },
     RuleMeta {
         code: "DVD-VM-016",
-        severity: Severity::Warning,
+        severity: Severity::Error,
         category: RuleCategory::Vm,
-        title: "VM SetHL_BTN selects button index out of range (1..=36)",
+        title: "CallSS resume cell exceeds PGC cell count",
         spec_ref: "DVD-Video Book Part 3 §4.6.3",
     },
     RuleMeta {
@@ -515,14 +515,14 @@ pub const RULES: &[RuleMeta] = &[
         code: "DVD-VM-028",
         severity: Severity::Warning,
         category: RuleCategory::Vm,
-        title: "GPRM read before any write across disc",
+        title: "Cell command is never referenced by a playback cell",
         spec_ref: "Static VM analysis",
     },
     RuleMeta {
         code: "DVD-VM-029",
-        severity: Severity::Info,
+        severity: Severity::Warning,
         category: RuleCategory::Vm,
-        title: "GPRM written but never read across disc",
+        title: "GPRM read but never written by a PGC command",
         spec_ref: "Static VM analysis",
     },
     RuleMeta {

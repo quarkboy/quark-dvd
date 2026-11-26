@@ -30,12 +30,14 @@ pub const MAX_VOBU_DURATION_TICKS: u32 = 90_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MuxError {
     InvalidInput(String),
+    Cancelled,
     PstdViolation { underflows: usize, overflows: usize },
 }
 
 impl fmt::Display for MuxError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => f.write_str("Build cancelled."),
             Self::InvalidInput(msg) => write!(f, "mux input error: {msg}"),
             Self::PstdViolation {
                 underflows,
@@ -98,6 +100,8 @@ pub struct MuxJob<'a> {
 /// Result of multiplexing a `.VOB` stream.
 #[derive(Debug, Clone)]
 pub struct MuxOutput {
+    /// Playback duration of the emitted VOBUs, including held stills, in 90 kHz ticks.
+    pub duration_ticks: u64,
     /// Complete 2048-byte-aligned `.VOB` binary stream.
     pub vob_bytes: Vec<u8>,
     /// Sector offset (LBN) of every `NV_PCK` (for `VTS_VOBU_ADMAP` / `VTSM_VOBU_ADMAP`).
@@ -145,12 +149,77 @@ const SRI_OFFSETS_90KHZ: [u64; 19] = [
     5 * 9_000,
 ];
 
+/// Highlight state from an imported menu NAV pack, indexed in its demuxed video.
+#[derive(Debug, Clone)]
+pub struct MenuHighlight {
+    pub gop: usize,
+    pub source_ptm: u32,
+    pub hli: Hli,
+}
+
+/// Original VOBU boundary in an imported elementary stream. Equal adjacent GOP
+/// indices are legitimate for a DVD still held over audio-only VOBUs.
+#[derive(Debug, Clone, Copy)]
+pub struct VobuTiming {
+    pub gop: usize,
+    pub cell: u8,
+    pub ticks: u32,
+}
+
 /// Multiplexes elementary video, audio, and subpicture streams into a spec-compliant DVD `.VOB`.
 pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
+    mux_vob_with_highlights(job, &[])
+}
+
+pub fn mux_vob_with_highlights(
+    job: &MuxJob<'_>,
+    highlights: &[MenuHighlight],
+) -> MuxResult<MuxOutput> {
+    mux_vob_with_layout(job, highlights, &[], &[])
+}
+
+/// Multiplex an imported layout, retaining held pictures and physical audio stream numbers.
+pub fn mux_vob_with_layout(
+    job: &MuxJob<'_>,
+    highlights: &[MenuHighlight],
+    timing: &[VobuTiming],
+    audio_ids: &[u8],
+) -> MuxResult<MuxOutput> {
+    mux_vob_with_progress(job, highlights, timing, audio_ids, |_, _| true)
+}
+
+/// Reports the current VOBU and total during multiplexing. Returning false aborts the job.
+pub fn mux_vob_with_progress(
+    job: &MuxJob<'_>,
+    highlights: &[MenuHighlight],
+    timing: &[VobuTiming],
+    audio_ids: &[u8],
+    mut progress: impl FnMut(usize, usize) -> bool,
+) -> MuxResult<MuxOutput> {
+    if !audio_ids.is_empty()
+        && (audio_ids.len() != job.audio_tracks.len()
+            || audio_ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| *id >= 8 || audio_ids[..i].contains(id)))
+    {
+        return Err(MuxError::InvalidInput(
+            "invalid physical audio stream indices".into(),
+        ));
+    }
     if job.video_info.gops.is_empty() {
         return Err(MuxError::InvalidInput(
             "video stream contains no GOPs".to_string(),
         ));
+    }
+    if let Some(issue) = job
+        .video_info
+        .issues
+        .iter()
+        .chain(job.audio_tracks.iter().flat_map(|track| &track.info.issues))
+        .find(|issue| issue.severity == quark_es::IssueSeverity::Error)
+    {
+        return Err(MuxError::InvalidInput(issue.to_string()));
     }
     if job.audio_tracks.len() > 8 {
         return Err(MuxError::InvalidInput(
@@ -172,7 +241,43 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
     cell_starts.retain(|&g| g < job.video_info.gops.len());
 
     // Group GOPs into VOBUs (0.4s..=1.0s, breaking on cell boundaries)
-    let vobu_groups = group_gops_into_vobus(&job.video_info.gops, &cell_starts);
+    let gops = &job.video_info.gops;
+    // Keep authored still durations, including intervals which contain no new video.
+    // Replaced motion footage continues to use normal GOP-based grouping.
+    let use_timing = !timing.is_empty()
+        && timing.first().is_some_and(|v| v.gop == 0)
+        && timing.first().is_some_and(|v| v.cell == 1)
+        && timing.windows(2).all(|w| {
+            w[0].gop <= w[1].gop
+                && (w[0].cell == w[1].cell
+                    || (w[0].cell.checked_add(1) == Some(w[1].cell)
+                        && cell_starts.get(usize::from(w[0].cell)) == Some(&w[1].gop)))
+        })
+        && timing
+            .last()
+            .is_some_and(|v| usize::from(v.cell) == cell_starts.len())
+        && timing.iter().all(|v| v.gop <= gops.len() && v.ticks > 0)
+        && (highlights.is_empty() || highlights.len() == timing.len())
+        && timing.iter().enumerate().any(|(i, v)| {
+            let end = timing.get(i + 1).map_or(gops.len(), |n| n.gop);
+            let pics = &gops[v.gop..end];
+            pics.is_empty()
+                || (pics.len() == 1
+                    && pics[0].pictures.len() == 1
+                    && v.ticks > pics[0].duration_ticks * 2)
+        });
+    let vobu_groups = if use_timing {
+        timing
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let end = timing.get(i + 1).map_or(gops.len(), |n| n.gop);
+                (v.cell, v.gop, end)
+            })
+            .collect()
+    } else {
+        group_gops_into_vobus(gops, &cell_starts, highlights)
+    };
 
     let mut vob_bytes = Vec::new();
     let mut clock = ScrClock::new(0, DVD_MUX_RATE);
@@ -188,11 +293,15 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
     let mut spu_emitted = vec![false; job.spu_events.len()];
 
     let mut current_ptm: u64 = u64::from(job.initial_ptm);
+    let mut previous_anchor_pts = None;
     let mut current_cell_id = 0u8;
     let mut cell_start_ptm: u64 = current_ptm;
 
     // --- PASS 1: Emit placeholder NV_PCKs + Video/Audio/SPU packs ---
-    for &(cell_id, gop_start, gop_end) in &vobu_groups {
+    for (vobu_idx, &(cell_id, gop_start, gop_end)) in vobu_groups.iter().enumerate() {
+        if vobu_idx % 32 == 0 && !progress(vobu_idx, vobu_groups.len()) {
+            return Err(MuxError::Cancelled);
+        }
         if cell_id != current_cell_id {
             current_cell_id = cell_id;
             cell_start_ptm = current_ptm;
@@ -203,7 +312,12 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
             .map(|g| u64::from(g.duration_ticks))
             .sum();
         let vobu_s_ptm = current_ptm;
-        let vobu_e_ptm = current_ptm + vobu_duration.max(3003);
+        let vobu_e_ptm = current_ptm
+            + if use_timing {
+                u64::from(timing[vobu_idx].ticks)
+            } else {
+                vobu_duration.max(3003)
+            };
 
         // Keep SCR ahead of previous VOBU but comfortably before presentation time
         let target_scr = vobu_s_ptm.saturating_sub(22_500); // 250ms pre-roll
@@ -216,7 +330,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
 
         let mut audio_synci = [SYNCI_AUDIO_ABSENT; 8];
         for (i, _) in job.audio_tracks.iter().enumerate() {
-            audio_synci[i] = SYNCI_AUDIO_NONE;
+            audio_synci[audio_ids.get(i).copied().map_or(i, usize::from)] = SYNCI_AUDIO_NONE;
         }
         let mut subp_synci = [0u32; 32];
         for ev in &job.spu_events {
@@ -253,7 +367,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                         },
                         0xBD,
                         Some(&sub_id),
-                        first_spu_pack.then_some(ev_pts),
+                        first_spu_pack.then_some((ev_pts, None)),
                         None,
                         &ev.packet[spu_pos..],
                     );
@@ -273,13 +387,20 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                               audio_cursors: &mut [(usize, u64)],
                               audio_synci: &mut [u16; 8],
                               flush_all_in_vobu: bool| {
+            // Leave the tail of the audio for interleaving with the next VOBU's video.
+            // Forcing all of it into this VOBU can delay the next I-picture past its DTS.
+            let audio_limit = if flush_all_in_vobu && gop_end < job.video_info.gops.len() {
+                vobu_e_ptm.saturating_sub(18_000)
+            } else {
+                vobu_e_ptm
+            };
             loop {
                 let (cur_scr, _) = clock.scr();
                 // Pick the track with the earliest pending PTS inside this VOBU
                 let mut best: Option<(usize, u64)> = None;
                 for (track_idx, track) in job.audio_tracks.iter().enumerate() {
                     let (cursor_frame, cursor_pts) = audio_cursors[track_idx];
-                    if cursor_frame >= track.info.frames.len() || cursor_pts >= vobu_e_ptm {
+                    if cursor_frame >= track.info.frames.len() || cursor_pts >= audio_limit {
                         continue;
                     }
                     let next_frame_len = track.info.frames[cursor_frame].len;
@@ -287,7 +408,20 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                         if cursor_pts > cur_scr.saturating_add(27_000) {
                             continue;
                         }
-                        if pstd.audio_space_available(track_idx, cur_scr) < next_frame_len {
+                        let space = pstd.audio_space_available(track_idx, cur_scr);
+                        // A nearly full audio buffer can have room for just one small frame.
+                        // Filling that slot immediately burns a whole sector per frame across
+                        // commentary tracks. Wait for a full payload while the deadline permits.
+                        let mut batch_bytes = next_frame_len;
+                        if cursor_pts > cur_scr + 2_880 {
+                            for frame in &track.info.frames[cursor_frame + 1..] {
+                                if batch_bytes + frame.len > 1950 {
+                                    break;
+                                }
+                                batch_bytes += frame.len;
+                            }
+                        }
+                        if space < batch_bytes {
                             continue;
                         }
                     }
@@ -309,31 +443,19 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                 };
                 let mut payload = Vec::new();
                 let mut frame_count = 0u8;
-                while *cursor_frame < track.info.frames.len() && *cursor_pts < vobu_e_ptm {
+                while *cursor_frame < track.info.frames.len() && *cursor_pts < audio_limit {
                     let f = track.info.frames[*cursor_frame];
                     if !payload.is_empty() && payload.len() + f.len > max_bytes {
                         break;
                     }
                     let raw = &track.data[f.offset..f.offset + f.len];
                     if track.info.coding_mode == AudioCodingMode::Lpcm {
-                        // DVD-Video LPCM is big-endian (WAV is little-endian).
-                        match track.info.bits_per_sample {
-                            24 => {
-                                // DVD 24-bit LPCM packs 2 sample groups (6 bytes per sample pair) as
-                                // [Hi0, Mid0, Hi1, Mid1, Lo0, Lo1] per 2-sample pair.
-                                for chunk in raw.as_chunks::<6>().0 {
-                                    payload.extend_from_slice(&[
-                                        chunk[2], chunk[1], chunk[5], chunk[4], chunk[0], chunk[3],
-                                    ]);
-                                }
-                            }
-                            _ => {
-                                for pair in raw.as_chunks::<2>().0 {
-                                    payload.push(pair[1]);
-                                    payload.push(pair[0]);
-                                }
-                            }
+                        quark_es::lpcm::LpcmFormat {
+                            bits: track.info.bits_per_sample,
+                            channels: track.info.channels,
+                            rate: track.info.sample_rate_hz,
                         }
+                        .pack(raw, &mut payload);
                     } else {
                         payload.extend_from_slice(raw);
                     }
@@ -346,21 +468,20 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                 }
 
                 let pack_lbn = (vob_bytes.len() / SECTOR_SIZE) as u32;
-                if audio_synci[track_idx] == SYNCI_AUDIO_NONE {
-                    audio_synci[track_idx] = (pack_lbn - vobu_lbn) as u16;
+                let physical = audio_ids.get(track_idx).copied().unwrap_or(track_idx as u8);
+                if audio_synci[usize::from(physical)] == SYNCI_AUDIO_NONE {
+                    audio_synci[usize::from(physical)] = (pack_lbn - vobu_lbn) as u16;
                 }
 
                 pstd.pace_audio(track_idx, clock, payload.len());
                 let (scr_base, scr_ext) = clock.scr();
                 let (stream_id, sub_hdr): (u8, Option<Vec<u8>>) = match track.info.coding_mode {
-                    AudioCodingMode::Ac3 => (
-                        0xBD,
-                        Some(vec![0x80 + (track_idx as u8), frame_count, 0x00, 0x01]),
-                    ),
-                    AudioCodingMode::Dts => (
-                        0xBD,
-                        Some(vec![0x88 + (track_idx as u8), frame_count, 0x00, 0x01]),
-                    ),
+                    AudioCodingMode::Ac3 => {
+                        (0xBD, Some(vec![0x80 + physical, frame_count, 0x00, 0x01]))
+                    }
+                    AudioCodingMode::Dts => {
+                        (0xBD, Some(vec![0x88 + physical, frame_count, 0x00, 0x01]))
+                    }
                     AudioCodingMode::Lpcm => {
                         let quant = match track.info.bits_per_sample {
                             20 => 1u8,
@@ -372,7 +493,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                         (
                             0xBD,
                             Some(vec![
-                                0xA0 + (track_idx as u8),
+                                0xA0 + physical,
                                 frame_count,
                                 0x00,
                                 0x04,
@@ -382,7 +503,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                             ]),
                         )
                     }
-                    _ => (0xC0 + (track_idx as u8), None),
+                    _ => (0xC0 + physical, None),
                 };
 
                 let mut sent = 0usize;
@@ -413,7 +534,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
                         stream_id,
                         cont_hdr.as_deref(),
                         if sent == 0 {
-                            Some(first_frame_pts)
+                            Some((first_frame_pts, None))
                         } else {
                             None
                         },
@@ -431,64 +552,100 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
         };
 
         // Emit Video PES packs interleaved with due Audio PES packs for all GOPs in this VOBU
-        let vid_byte_start = job.video_info.gops[gop_start].start_offset;
-        let vid_byte_end = job.video_info.gops[gop_end - 1].end_offset;
-        let first_iframe_end = job.video_info.gops[gop_start]
-            .pictures
-            .iter()
-            .find(|p| p.coding_type == PictureType::I)
-            .map_or(vid_byte_end, |p| p.offset + p.byte_len);
-
-        let vid_slice = &job.video_data[vid_byte_start..vid_byte_end];
-        let mut vid_pos = 0usize;
+        let first_iframe_end = job.video_info.gops[gop_start..gop_end]
+            .first()
+            .and_then(|g| g.pictures.iter().find(|p| p.coding_type == PictureType::I))
+            .map_or(0, |p| p.offset + p.byte_len);
         let mut first_video_pack = true;
-        let mut last_vid_pts: u64 = 0;
-        let mut first_ref_ea = 1u32;
-
-        while vid_pos < vid_slice.len() {
-            emit_due_audio(
-                &mut vob_bytes,
-                &mut clock,
-                &mut pstd,
-                &mut audio_cursors,
-                &mut audio_synci,
-                false,
-            );
-            let est_take = (vid_slice.len() - vid_pos).min(2026);
-            pstd.pace_video(&mut clock, est_take);
-            let (scr_base, scr_ext) = clock.scr();
-            // Approximate per-picture DTS progression across the VOBU for accurate 232 KiB drain
-            let prog_dts = vobu_s_ptm
-                + (vobu_e_ptm.saturating_sub(vobu_s_ptm) * (vid_pos as u64))
-                    / (vid_slice.len().max(1) as u64);
-            let pts = if first_video_pack || prog_dts >= last_vid_pts.saturating_add(3003) {
-                last_vid_pts = prog_dts;
-                Some(prog_dts)
-            } else {
-                None
-            };
-            let written = write_pes_pack(
-                &mut vob_bytes,
-                PackHeader {
-                    scr_base,
-                    scr_ext,
-                    mux_rate: DVD_MUX_RATE,
-                    stuffing_len: 0,
-                },
-                0xE0,
-                None,
-                pts,
-                first_video_pack.then_some((true, 232)), // P-STD 232 KiB
-                &vid_slice[vid_pos..],
-            );
-            let cur_sector = (vob_bytes.len() / SECTOR_SIZE) as u32 - 1;
-            if vid_byte_start + vid_pos < first_iframe_end {
-                first_ref_ea = cur_sector - vobu_lbn;
+        let mut first_ref_ea = 0u32;
+        let mut display_clock = vobu_s_ptm;
+        for gop in &job.video_info.gops[gop_start..gop_end] {
+            // temporal_reference counts pictures in display order within the GOP.
+            let mut order: Vec<_> = (0..gop.pictures.len()).collect();
+            order.sort_by_key(|&i| gop.pictures[i].temporal_reference);
+            let mut presentation = vec![0; order.len()];
+            for i in order {
+                presentation[i] = display_clock;
+                display_clock += u64::from(gop.pictures[i].duration_ticks);
             }
-            pstd.push_video(scr_base, prog_dts, written);
-            vid_pos += written;
-            first_video_pack = false;
-            clock.advance_pack();
+            if gop.pictures.is_empty() {
+                return Err(MuxError::InvalidInput("empty video GOP".into()));
+            }
+            for (i, pic) in gop.pictures.iter().enumerate() {
+                let pts = presentation[i];
+                let dts =
+                    if use_timing && gop.pictures.len() == 1 && pic.coding_type == PictureType::I {
+                        previous_anchor_pts = Some(pts);
+                        pts
+                    } else if pic.coding_type == PictureType::B {
+                        pts
+                    } else {
+                        previous_anchor_pts.replace(pts).unwrap_or_else(|| {
+                            vobu_s_ptm.saturating_sub(u64::from(pic.duration_ticks))
+                        })
+                    };
+                let mut pos = if i == 0 { gop.start_offset } else { pic.offset };
+                let end = gop
+                    .pictures
+                    .get(i + 1)
+                    .map_or(gop.end_offset, |next| next.offset);
+                while pos < end {
+                    emit_due_audio(
+                        &mut vob_bytes,
+                        &mut clock,
+                        &mut pstd,
+                        &mut audio_cursors,
+                        &mut audio_synci,
+                        false,
+                    );
+                    // An unusually long sequence header may itself span multiple PES packets.
+                    let header_space = 2048 - 14 - 9 - 10 - usize::from(first_video_pack) * 3;
+                    let preamble = pos < pic.offset && pic.offset - pos + 4 > header_space;
+                    let limit = if preamble { pic.offset } else { end };
+                    let stamps = (!preamble && pos <= pic.offset)
+                        .then_some((pts, (pts != dts).then_some(dts)));
+                    if let Some(wake) =
+                        pstd.video_wait_until(clock.scr().0, (limit - pos).min(2025))
+                    {
+                        clock.advance_to_at_least(wake);
+                        continue;
+                    }
+                    let (scr_base, scr_ext) = clock.scr();
+                    let written = write_pes_pack(
+                        &mut vob_bytes,
+                        PackHeader {
+                            scr_base,
+                            scr_ext,
+                            mux_rate: DVD_MUX_RATE,
+                            stuffing_len: 0,
+                        },
+                        0xE0,
+                        None,
+                        stamps,
+                        first_video_pack.then_some((true, 232)),
+                        &job.video_data[pos..limit],
+                    );
+                    if pos < first_iframe_end {
+                        first_ref_ea = (vob_bytes.len() / SECTOR_SIZE) as u32 - 1 - vobu_lbn;
+                    }
+                    pstd.push_video(scr_base, dts, written);
+                    clock.advance_pack();
+                    first_video_pack = false;
+                    pos += written;
+                }
+            }
+        }
+
+        // A held still can occupy many NAV intervals without a new coded
+        // picture. Motion resumes with a new decode schedule, one picture
+        // before the new interval, rather than at the old still's PTS.
+        if use_timing
+            && (gop_start == gop_end
+                || (gop_end == gop_start + 1
+                    && job.video_info.gops[gop_start].pictures.len() == 1
+                    && vobu_e_ptm - vobu_s_ptm > 2 * vobu_duration))
+        {
+            previous_anchor_pts = None;
         }
 
         // Flush any remaining audio frames belonging to this VOBU
@@ -561,7 +718,37 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
         }
 
         let eltm = ticks_to_dvd_time(rec.cell_elapsed_ticks, frame_rate);
-        let hli = if let Some(base_hli) = &job.hli {
+        let gop = vobu_groups[i].1;
+        let active = if use_timing {
+            highlights.get(i)
+        } else {
+            highlights[..highlights.partition_point(|h| h.gop <= gop)].last()
+        };
+        let hli = if let Some(h) = active {
+            let mut copy = h.hli.clone();
+            if copy.gi.hli_ss != 0 {
+                // Preserve source time relative to the rebuilt VOBU, including indefinite end times.
+                let origin = if use_timing {
+                    rec.start_ptm
+                } else {
+                    records[vobu_groups
+                        .partition_point(|&(_, start, _)| start < h.gop)
+                        .min(i)]
+                    .start_ptm
+                };
+                let delta = origin.wrapping_sub(h.source_ptm);
+                copy.gi.hli_s_ptm = copy.gi.hli_s_ptm.wrapping_add(delta);
+                for end in [&mut copy.gi.hli_e_ptm, &mut copy.gi.btn_se_e_ptm] {
+                    if *end != u32::MAX {
+                        *end = end.wrapping_add(delta);
+                    }
+                }
+                if gop != h.gop {
+                    copy.gi.hli_ss = 2;
+                }
+            }
+            copy
+        } else if let Some(base_hli) = &job.hli {
             let mut copy = base_hli.clone();
             if i > 0 {
                 // HLI continuation (`hli_ss = 2`) keeps motion-menu buttons active across VOBUs
@@ -653,6 +840,7 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
     }
 
     Ok(MuxOutput {
+        duration_ticks: current_ptm - u64::from(job.initial_ptm),
         vob_bytes,
         vobu_sectors,
         cell_entries,
@@ -660,7 +848,11 @@ pub fn mux_vob(job: &MuxJob<'_>) -> MuxResult<MuxOutput> {
     })
 }
 
-fn group_gops_into_vobus(gops: &[GopInfo], cell_starts: &[usize]) -> Vec<(u8, usize, usize)> {
+fn group_gops_into_vobus(
+    gops: &[GopInfo],
+    cell_starts: &[usize],
+    highlights: &[MenuHighlight],
+) -> Vec<(u8, usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0usize;
     let mut cell_idx = 0usize;
@@ -675,7 +867,10 @@ fn group_gops_into_vobus(gops: &[GopInfo], cell_starts: &[usize]) -> Vec<(u8, us
         let start = i;
         let mut dur = gops[i].duration_ticks;
         i += 1;
-        while i < next_cell_gop && dur + gops[i].duration_ticks <= MAX_VOBU_DURATION_TICKS {
+        let next_highlight = highlights
+            .get(highlights.partition_point(|h| h.gop <= start))
+            .map_or(next_cell_gop, |h| h.gop.min(next_cell_gop));
+        while i < next_highlight && dur + gops[i].duration_ticks <= MAX_VOBU_DURATION_TICKS {
             dur += gops[i].duration_ticks;
             i += 1;
         }
@@ -691,7 +886,7 @@ fn write_pes_pack(
     pack_hdr: PackHeader,
     stream_id: u8,
     substream_hdr: Option<&[u8]>,
-    pts_90khz: Option<u64>,
+    timestamps: Option<(u64, Option<u64>)>,
     pstd_buf: Option<(bool, u16)>,
     payload: &[u8],
 ) -> usize {
@@ -700,8 +895,8 @@ fn write_pes_pack(
 
     // Compute PES header overhead
     let mut opt_len = 0usize;
-    if pts_90khz.is_some() {
-        opt_len += 5;
+    if let Some((_, dts)) = timestamps {
+        opt_len += if dts.is_some() { 10 } else { 5 };
     }
     if pstd_buf.is_some() {
         opt_len += 3; // PES extension flag + P-STD buffer flag + 2-byte size
@@ -725,8 +920,8 @@ fn write_pes_pack(
     w.write_u16(pes_packet_len);
     w.write_u8(0x80); // marker '10'
     let mut flags = 0u8;
-    if pts_90khz.is_some() {
-        flags |= 0x80;
+    if let Some((_, dts)) = timestamps {
+        flags |= if dts.is_some() { 0xc0 } else { 0x80 };
     }
     if pstd_buf.is_some() {
         flags |= 0x01;
@@ -734,8 +929,11 @@ fn write_pes_pack(
     w.write_u8(flags);
     w.write_u8((opt_len + stuffing) as u8);
 
-    if let Some(pts) = pts_90khz {
-        write_pts_5bytes(&mut w, 0x02, pts);
+    if let Some((pts, dts)) = timestamps {
+        write_pts_5bytes(&mut w, if dts.is_some() { 3 } else { 2 }, pts);
+        if let Some(dts) = dts {
+            write_pts_5bytes(&mut w, 1, dts);
+        }
     }
     if let Some((scale_1024, size)) = pstd_buf {
         w.write_u8(0x10); // P-STD_buffer_flag = 1

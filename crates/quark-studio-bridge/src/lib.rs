@@ -5,6 +5,10 @@
 //! tested Rust core logic.
 
 pub mod assets;
+mod build_job;
+mod build_record;
+mod chapter_preview;
+mod chapter_times;
 pub mod disc;
 pub mod dispatch;
 pub mod encoder;
@@ -13,6 +17,7 @@ pub mod fs_browser;
 pub mod import;
 pub mod menus;
 pub mod nav_graph;
+mod scene_art;
 pub mod util;
 pub mod vm;
 

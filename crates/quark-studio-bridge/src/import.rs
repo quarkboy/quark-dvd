@@ -2,6 +2,7 @@
 //! editable `.quark.json` v2 project with demuxed elementary streams in `<target_dir>/assets/`.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
 use quark_fs::DiscSource;
@@ -15,17 +16,16 @@ use quark_spec::ifo::PgciUt;
 use quark_spec::types::{AspectRatio, VideoStandard};
 use quark_spec::vob::Hli;
 
-use crate::fs_browser::{clean_display_path, load_project_resolved};
-use crate::util::disasm_cmd;
+use crate::fs_browser::clean_display_path;
 
 fn lang_code_str(code: [u8; 2]) -> String {
-    let s: String = code
-        .iter()
-        .copied()
-        .filter(u8::is_ascii_alphabetic)
-        .map(|b| (b as char).to_ascii_lowercase())
-        .collect();
-    if s.len() == 2 { s } else { "en".to_string() }
+    if code.iter().all(u8::is_ascii_alphabetic) {
+        code.into_iter()
+            .map(|c| char::from(c.to_ascii_lowercase()))
+            .collect()
+    } else {
+        String::new()
+    }
 }
 
 fn rel_to_target(target_dir: &Path, abs: &Path) -> String {
@@ -35,12 +35,21 @@ fn rel_to_target(target_dir: &Path, abs: &Path) -> String {
     )
 }
 
-fn demux_vob_list(
+struct ImportedCells {
+    timing: Vec<quark_mux::VobuTiming>,
+    streams: StreamedDemuxManifest,
+    gop_starts: Vec<usize>,
+    highlights: Vec<quark_mux::MenuHighlight>,
+}
+
+fn demux_cells(
     src: &mut DiscSource,
     vob_names: &[String],
     target_dir: &Path,
     prefix: &str,
-) -> Result<StreamedDemuxManifest, String> {
+    cells: &[quark_spec::pgc::CellPlayback],
+    collect_highlights: bool,
+) -> Result<ImportedCells, String> {
     let assets_dir = target_dir.join("assets");
     let mut demuxer = StreamingVobDemuxer::new(
         assets_dir.join("video"),
@@ -48,25 +57,52 @@ fn demux_vob_list(
         assets_dir.join("subtitles"),
         prefix,
     );
-    let mut io_err: Option<std::io::Error> = None;
-    src.for_each_vob_sector(vob_names, |_sec_idx, sector| {
-        if io_err.is_none()
-            && let Err(e) = demuxer.feed_sector(sector)
-        {
-            io_err = Some(e);
+    let mut timing = Vec::new();
+    let mut elapsed = 0u64;
+    let mut gop_starts = Vec::with_capacity(cells.len());
+    let mut highlights = Vec::new();
+    for cell in cells {
+        if cell.block_type != 0 {
+            return Err(format!(
+                "Cannot represent angle block in {prefix} as a single editable clip"
+            ));
         }
-    })
-    .map_err(|e| format!("stream VOBs {vob_names:?}: {e}"))?;
-    if let Some(e) = io_err {
-        return Err(format!("demux {prefix}: {e}"));
+        gop_starts.push(demuxer.gop_count());
+        src.read_cell(vob_names, cell.first_sector, cell.last_sector, |sector| {
+            if quark_spec::vob::NavPack::is_nav_pack(sector) {
+                let nav = quark_spec::vob::NavPack::parse(sector).map_err(std::io::Error::other)?;
+                demuxer.set_project_clock(nav.pci.vobu_s_ptm, elapsed);
+                timing.push(quark_mux::VobuTiming {
+                    gop: demuxer.gop_count(),
+                    cell: gop_starts.len() as u8,
+                    ticks: nav.pci.vobu_e_ptm.wrapping_sub(nav.pci.vobu_s_ptm),
+                });
+                elapsed += u64::from(nav.pci.vobu_e_ptm.wrapping_sub(nav.pci.vobu_s_ptm));
+                if collect_highlights {
+                    highlights.push(quark_mux::MenuHighlight {
+                        gop: demuxer.gop_count(),
+                        source_ptm: nav.pci.vobu_s_ptm,
+                        hli: nav.pci.hli,
+                    });
+                }
+            }
+            demuxer.feed_sector(sector)
+        })
+        .map_err(|e| format!("demux {prefix}: {e}"))?;
     }
-    demuxer
+    let streams = demuxer
         .finish()
-        .map_err(|e| format!("finish demux {prefix}: {e}"))
+        .map_err(|e| format!("finish demux {prefix}: {e}"))?;
+    Ok(ImportedCells {
+        timing,
+        streams,
+        gop_starts,
+        highlights,
+    })
 }
 
 fn hli_to_buttons(hli: &Hli) -> Vec<ProjectButton> {
-    hli.buttons
+    hli.button_group(0)
         .iter()
         .enumerate()
         .map(|(idx, b)| {
@@ -79,12 +115,14 @@ fn hli_to_buttons(hli: &Hli) -> Vec<ProjectButton> {
                 y1: b.y_start,
                 x2: b.x_end,
                 y2: b.y_end,
-                scheme: b.color_scheme.clamp(1, 3),
-                up: b.up.max(1),
-                down: b.down.max(1),
-                left: b.left.max(1),
-                right: b.right.max(1),
-                command: disasm_cmd(b.command),
+                scheme: b.color_scheme,
+                up: b.up,
+                down: b.down,
+                left: b.left,
+                right: b.right,
+                command: quark_vm::decompile::decompile_to_qvm(&[b.command], None)
+                    .trim()
+                    .to_owned(),
                 image_path: String::new(),
                 notes: String::new(),
             }
@@ -117,16 +155,34 @@ fn hli_color_schemes(hli: &Hli) -> [[u32; 2]; 3] {
     schemes
 }
 
+fn write_layout(
+    target_dir: &Path,
+    prefix: &str,
+    layout: &quark_ifo::pgc_layout::PgcLayout,
+) -> Result<String, String> {
+    let dir = target_dir.join("assets/navigation");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("{prefix}.qmn"));
+    fs::write(&file, layout.serialize().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok(rel_to_target(target_dir, &file))
+}
+
 fn import_menu_domain(
     domain: &str,
     vts_nr: u16,
     ut: Option<&PgciUt>,
-    menu_video_rel: &str,
-    hli: Option<&Hli>,
+    src: &mut DiscSource,
+    target_dir: &Path,
+    assets: &mut Vec<ProjectAsset>,
     menus_out: &mut Vec<ProjectMenu>,
-) {
+) -> Result<(), String> {
+    if ut.is_some_and(|u| u.units.len() > 1) {
+        return Err(format!(
+            "{domain} VTS {vts_nr} contains multiple menu language units; this project format supports one per domain"
+        ));
+    }
     let Some(lu) = ut.and_then(|u| u.units.first()) else {
-        return;
+        return Ok(());
     };
     for (idx, entry) in lu.pgcit.entries.iter().enumerate() {
         let pgcn = idx + 1;
@@ -139,11 +195,46 @@ fn import_menu_domain(
             quark_vm::decompile::decompile_to_qvm(&entry.pgc.commands.pre_commands, None);
         let post_script =
             quark_vm::decompile::decompile_to_qvm(&entry.pgc.commands.post_commands, None);
-        let buttons = if idx == 0 {
-            hli.map_or_default(hli_to_buttons)
+        let vob = if vts_nr == 0 {
+            "VIDEO_TS.VOB".into()
         } else {
-            Vec::new()
+            format!("VTS_{vts_nr:02}_0.VOB")
         };
+        let prefix = format!("menu_{vts_nr:02}_{pgcn:02}");
+        let media = demux_cells(
+            src,
+            &[vob],
+            target_dir,
+            &prefix,
+            &entry.pgc.cell_playback,
+            true,
+        )?;
+        let layout = quark_ifo::pgc_layout::PgcLayout {
+            timing: media.timing,
+            audio_attrs: vec![],
+            subp_attrs: vec![],
+            pgc: entry.pgc.clone(),
+            cell_start_gops: media.gop_starts,
+            highlights: media.highlights,
+        };
+        let navigation_path = write_layout(target_dir, &prefix, &layout)?;
+        let hli = layout
+            .highlights
+            .iter()
+            .map(|h| &h.hli)
+            .find(|h| h.gi.hli_ss != 0);
+        let buttons = hli.map_or_default(hli_to_buttons);
+        let video_path = media.streams.video_path.map_or_else(String::new, |vp| {
+            let path = rel_to_target(target_dir, &vp);
+            assets.push(ProjectAsset {
+                id: prefix,
+                name: format!("{domain} PGC {pgcn} video"),
+                category: "video".into(),
+                path: path.clone(),
+                notes: String::new(),
+            });
+            path
+        });
         let color_schemes = hli.map_or(
             [
                 [0x2130_FF00, 0x5120_FF00],
@@ -160,19 +251,33 @@ fn import_menu_domain(
             format!("VTS {vts_nr} Menu PGC {pgcn}")
         };
         menus_out.push(ProjectMenu {
+            language_unit: Some(u16::from_be_bytes(lu.language_code)),
+            alternate_overlays: media
+                .streams
+                .spu_paths
+                .iter()
+                .skip(1)
+                .map(|(id, path)| (id & 31, rel_to_target(target_dir, path)))
+                .collect(),
             id: format!("{}_{}_{}", domain.to_ascii_lowercase(), vts_nr, pgcn),
             name,
             domain: domain.to_string(),
             vts: u8::try_from(vts_nr).unwrap_or(1),
             menu_id,
             still_time: entry.pgc.still_time,
-            video_path: if idx == 0 {
-                menu_video_rel.to_string()
-            } else {
-                String::new()
-            },
+            video_path,
+            navigation_path,
+            audio_path: media
+                .streams
+                .audio_paths
+                .first()
+                .map_or_else(String::new, |(_, _, path)| rel_to_target(target_dir, path)),
             background_image_path: String::new(),
-            overlay_image_path: String::new(),
+            overlay_image_path: media
+                .streams
+                .spu_paths
+                .first()
+                .map_or_else(String::new, |(_, p)| rel_to_target(target_dir, p)),
             pre_script,
             post_script,
             notes: format!("Imported from {domain} PGC {pgcn}"),
@@ -181,18 +286,108 @@ fn import_menu_domain(
             buttons,
         });
     }
+    Ok(())
+}
+
+pub(crate) fn destination_info(target: &Path) -> String {
+    let project = target.join("project.quark.json");
+    let occupied = target.is_file()
+        || fs::symlink_metadata(&project).is_ok()
+        || fs::symlink_metadata(target.join("assets")).is_ok()
+        || fs::symlink_metadata(target.join(".quark-import-staging")).is_ok();
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("occupied", occupied);
+        o.field(
+            "projectPath",
+            project
+                .is_file()
+                .then(|| clean_display_path(&project))
+                .as_deref(),
+        );
+    });
+    w.finish()
 }
 
 /// Imports a DVD-Video `.iso`/`.img` or `VIDEO_TS` directory into `<target_dir>/project.quark.json`
 /// with all demuxed elementary streams saved under `<target_dir>/assets/`.
 pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Result<String, String> {
+    if target_dir.as_os_str().is_empty() {
+        return Err("Choose a project destination folder.".into());
+    }
     let mut src = DiscSource::open(disc_path)
-        .map_err(|e| format!("open disc {}: {e}", disc_path.display()))?;
+        .map_err(|e| format!("Open disc {}: {e}", disc_path.display()))?;
     let vmg = src.read_vmg_ifo()?;
+    fs::create_dir_all(target_dir).map_err(|e| format!("Create {}: {e}", target_dir.display()))?;
+    let project_file = target_dir.join("project.quark.json");
+    let assets = target_dir.join("assets");
+    for reserved in [&project_file, &assets] {
+        if fs::symlink_metadata(reserved).is_ok() {
+            return Err(format!(
+                "{} already exists. Open the existing project or choose a new destination folder.",
+                reserved.display()
+            ));
+        }
+    }
+    let staging = target_dir.join(".quark-import-staging");
+    fs::create_dir(&staging)
+        .map_err(|e| format!("Reserve import folder {}: {e}", staging.display()))?;
+    let result = (|| {
+        fs::create_dir(staging.join("assets")).map_err(|e| e.to_string())?;
+        let project = extract_project(disc_path, &staging, &mut src, &vmg)?;
+        // Validate the new project before publishing media. create_new prevents
+        // an existing document from being overwritten, even by a racing import.
+        let json = project.to_json_pretty();
+        let mut resolved = QuarkProject::from_json_str(&json)?;
+        fs::rename(staging.join("assets"), &assets).map_err(|e| format!("Publish assets: {e}"))?;
+        let write = fs::File::create_new(&project_file).and_then(|mut doc| {
+            doc.write_all(json.as_bytes())
+                .and_then(|()| doc.sync_all())
+                .inspect_err(|_| {
+                    drop(doc);
+                    let _ = fs::remove_file(&project_file);
+                })
+        });
+        if let Err(error) = write {
+            fs::rename(&assets, staging.join("assets")).map_err(|restore| {
+                format!(
+                    "Could not publish {}: {error}. Imported assets remain in {}: {restore}",
+                    project_file.display(),
+                    assets.display()
+                )
+            })?;
+            return Err(format!("Write {}: {error}", project_file.display()));
+        }
+        resolved.resolve_paths(target_dir);
+        let mut writer = JsonWriter::new();
+        writer.object(|o| {
+            o.field("ok", true);
+            o.field("projectPath", clean_display_path(&project_file).as_str());
+            o.field("assetsDir", clean_display_path(&assets).as_str());
+            o.field("menusImported", project.menus.len());
+            o.field("titlesImported", project.titles.len());
+            o.field("assetsExtracted", project.assets.len());
+            o.field("projectJson", resolved.to_json_pretty().as_str());
+        });
+        Ok(writer.finish())
+    })();
+    // This reservation was created exclusively by this invocation.
+    let cleanup = fs::remove_dir_all(&staging);
+    if let Err(e) = cleanup {
+        return Err(format!(
+            "Could not clear the import staging directory {}: {e}",
+            staging.display()
+        ));
+    }
+    result
+}
 
-    fs::create_dir_all(target_dir)
-        .map_err(|e| format!("create target dir {}: {e}", target_dir.display()))?;
-
+fn extract_project(
+    disc_path: &Path,
+    target_dir: &Path,
+    src: &mut DiscSource,
+    vmg: &quark_spec::ifo::VmgIfo,
+) -> Result<QuarkProject, String> {
     let volume_id = src
         .volume_id()
         .filter(|s| !s.trim().is_empty())
@@ -208,47 +403,27 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
     let mut aspect_str = "16:9";
     let mut assets: Vec<ProjectAsset> = Vec::new();
     let mut menus: Vec<ProjectMenu> = Vec::new();
-    let mut titles: Vec<ProjectTitle> = Vec::new();
+    let mut local_titles = std::collections::BTreeMap::new();
+    let menu_language = vmg
+        .vmgm_pgci_ut
+        .as_ref()
+        .and_then(|ut| ut.units.first())
+        .map(|lu| lu.language_code);
 
     // 1. VMGM menu VOB + PGCs
-    let vmgm_video_rel = if src.has_file("VIDEO_TS.VOB") {
-        let m = demux_vob_list(
-            &mut src,
-            &["VIDEO_TS.VOB".to_string()],
-            target_dir,
-            "vmgm_menu",
-        )?;
-        if let Some(vp) = &m.video_path {
-            let rel = rel_to_target(target_dir, vp);
-            assets.push(ProjectAsset {
-                id: "vmgm_menu_vid".to_string(),
-                name: "VMGM Menu Video".to_string(),
-                category: "video".to_string(),
-                path: rel.clone(),
-                notes: "Demuxed from VIDEO_TS.VOB".to_string(),
-            });
-            rel
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-    let vmgm_hli = src.first_hli("VIDEO_TS.VOB");
     import_menu_domain(
         "VMGM",
         0,
         vmg.vmgm_pgci_ut.as_ref(),
-        &vmgm_video_rel,
-        vmgm_hli.as_ref(),
+        src,
+        target_dir,
+        &mut assets,
         &mut menus,
-    );
+    )?;
 
     // 2. Each VTS: menus + title elementary streams
     for vts_nr in 1..=vmg.nr_of_title_sets {
-        let Ok(vts) = src.read_vts_ifo(vts_nr) else {
-            continue;
-        };
+        let vts = src.read_vts_ifo(vts_nr)?;
         if vts_nr == 1 {
             standard_str = match vts.vts_video_attr.standard {
                 VideoStandard::Pal => "PAL",
@@ -260,40 +435,15 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
             };
         }
 
-        // VTSM menu VOB
-        let menu_vob = format!("VTS_{vts_nr:02}_0.VOB");
-        let vtsm_video_rel = if src.has_file(&menu_vob) {
-            let m = demux_vob_list(
-                &mut src,
-                std::slice::from_ref(&menu_vob),
-                target_dir,
-                &format!("vts_{vts_nr:02}_menu"),
-            )?;
-            if let Some(vp) = &m.video_path {
-                let rel = rel_to_target(target_dir, vp);
-                assets.push(ProjectAsset {
-                    id: format!("vts_{vts_nr:02}_menu_vid"),
-                    name: format!("VTS {vts_nr} Menu Video"),
-                    category: "video".to_string(),
-                    path: rel.clone(),
-                    notes: format!("Demuxed from {menu_vob}"),
-                });
-                rel
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-        let vtsm_hli = src.first_hli(&menu_vob);
         import_menu_domain(
             "VTSM",
             vts_nr,
             vts.vtsm_pgci_ut.as_ref(),
-            &vtsm_video_rel,
-            vtsm_hli.as_ref(),
+            src,
+            target_dir,
+            &mut assets,
             &mut menus,
-        );
+        )?;
 
         // Title VOB segments VTS_xx_1.VOB .. VTS_xx_9.VOB
         let vob_names: Vec<String> = (1..=9)
@@ -301,92 +451,160 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
             .filter(|name| src.has_file(name))
             .collect();
 
-        let manifest = if vob_names.is_empty() {
-            StreamedDemuxManifest::default()
-        } else {
-            demux_vob_list(
-                &mut src,
+        for (title_index, parts) in vts.ptt_srpt.titles.iter().enumerate() {
+            let title_nr = title_index + 1;
+            let pgcn = parts
+                .first()
+                .ok_or_else(|| format!("VTS {vts_nr} title {title_nr} has no parts"))?
+                .pgcn;
+            if parts.iter().any(|part| part.pgcn != pgcn) {
+                return Err(format!("VTS {vts_nr} title {title_nr} spans multiple PGCs"));
+            }
+            let entry = pgcn
+                .checked_sub(1)
+                .and_then(|i| vts.pgcit.entries.get(usize::from(i)))
+                .ok_or_else(|| {
+                    format!("VTS {vts_nr} title {title_nr} references missing PGC {pgcn}")
+                })?;
+            let prefix = format!("vts_{vts_nr:02}_title_{title_nr:02}");
+            let media = demux_cells(
+                src,
                 &vob_names,
                 target_dir,
-                &format!("vts_{vts_nr:02}_title"),
-            )?
-        };
+                &prefix,
+                &entry.pgc.cell_playback,
+                true,
+            )?;
+            let manifest = media.streams;
+            let title_video_rel = manifest.video_path.as_ref().map_or_else(String::new, |vp| {
+                let rel = rel_to_target(target_dir, vp);
+                assets.push(ProjectAsset {
+                    id: format!("{prefix}_vid"),
+                    name: format!("VTS {vts_nr} Video"),
+                    category: "video".to_string(),
+                    path: rel.clone(),
+                    notes: format!("Demuxed from {}", vob_names.join(", ")),
+                });
+                rel
+            });
 
-        let title_video_rel = manifest.video_path.as_ref().map_or_else(String::new, |vp| {
-            let rel = rel_to_target(target_dir, vp);
-            assets.push(ProjectAsset {
-                id: format!("vts_{vts_nr:02}_vid"),
-                name: format!("VTS {vts_nr} Video"),
-                category: "video".to_string(),
-                path: rel.clone(),
-                notes: format!("Demuxed from {}", vob_names.join(", ")),
-            });
-            rel
-        });
-
-        let mut audio_tracks: Vec<TrackRef> = Vec::new();
-        for (idx, (_id, ext, ap)) in manifest.audio_paths.iter().enumerate() {
-            let rel = rel_to_target(target_dir, ap);
-            let lang = vts
-                .vts_audio_attrs
-                .get(idx)
-                .map_or_else(|| "en".to_string(), |a| lang_code_str(a.language_code));
-            assets.push(ProjectAsset {
-                id: format!("vts_{vts_nr:02}_aud_{}", idx + 1),
-                name: format!(
-                    "VTS {vts_nr} Audio {} ({})",
-                    idx + 1,
-                    ext.to_ascii_uppercase()
-                ),
-                category: "audio".to_string(),
-                path: rel.clone(),
-                notes: format!("Language: {lang}"),
-            });
-            audio_tracks.push(TrackRef {
-                label: format!("Audio {} ({})", idx + 1, ext.to_ascii_uppercase()),
-                language: lang,
-                path: rel,
-            });
-        }
-
-        let mut subtitle_tracks: Vec<TrackRef> = Vec::new();
-        for (idx, (_sub_id, sp)) in manifest.spu_paths.iter().enumerate() {
-            let rel = rel_to_target(target_dir, sp);
-            let lang = vts
-                .vts_subp_attrs
-                .get(idx)
-                .map_or_else(|| "en".to_string(), |s| lang_code_str(s.language_code));
-            assets.push(ProjectAsset {
-                id: format!("vts_{vts_nr:02}_subp_{}", idx + 1),
-                name: format!("VTS {vts_nr} Subtitle {} (.sup)", idx + 1),
-                category: "subp".to_string(),
-                path: rel.clone(),
-                notes: format!("Language: {lang}"),
-            });
-            subtitle_tracks.push(TrackRef {
-                label: format!("Subtitle {}", idx + 1),
-                language: lang,
-                path: rel,
-            });
-        }
-
-        let vobu_sectors = &vts.vts_vobu_admap.vobu_start_sectors;
-        for (pgc_idx, entry) in vts.pgcit.entries.iter().enumerate() {
-            let pgcn = pgc_idx + 1;
-            let mut chapters: Vec<NamedChapter> = Vec::new();
-            for (ch_idx, cell) in entry.pgc.cell_playback.iter().enumerate() {
-                let gop_idx = vobu_sectors
-                    .binary_search(&cell.first_sector)
-                    .unwrap_or_else(|i| i);
-                chapters.push(NamedChapter {
-                    name: format!("Chapter {}", ch_idx + 1),
-                    gop_index: gop_idx,
+            let mut audio_tracks: Vec<TrackRef> = Vec::new();
+            for (idx, (id, ext, ap)) in manifest.audio_paths.iter().enumerate() {
+                let rel = rel_to_target(target_dir, ap);
+                let logical_slot = entry.pgc.audio_control.iter().position(|&control| {
+                    control & 0x8000 != 0 && ((control >> 8) & 7) as u8 == (id & 7)
+                });
+                let lang = logical_slot
+                    .and_then(|slot| vts.vts_audio_attrs.get(slot))
+                    .filter(|a| a.language_present)
+                    .map_or_else(String::new, |a| lang_code_str(a.language_code));
+                assets.push(ProjectAsset {
+                    id: format!("{prefix}_aud_{}", idx + 1),
+                    name: format!(
+                        "VTS {vts_nr} Audio {} ({})",
+                        idx + 1,
+                        ext.to_ascii_uppercase()
+                    ),
+                    category: "audio".to_string(),
+                    path: rel.clone(),
+                    notes: format!("Language: {lang}"),
+                });
+                audio_tracks.push(TrackRef {
+                    physical_index: Some(id & 7),
+                    label: format!("Audio {} ({})", idx + 1, ext.to_ascii_uppercase()),
+                    language: lang,
+                    path: rel,
                 });
             }
-            if chapters.is_empty() {
+
+            let mut subtitle_tracks: Vec<TrackRef> = Vec::new();
+            for (idx, (sub_id, sp)) in manifest.spu_paths.iter().enumerate() {
+                let rel = rel_to_target(target_dir, sp);
+                let shift = if matches!(
+                    vts.vts_video_attr.aspect_ratio,
+                    quark_spec::types::AspectRatio::Ratio16x9
+                ) {
+                    16
+                } else {
+                    24
+                };
+                let logical_slot = [shift, 16, 8, 0, 24].into_iter().find_map(|display_shift| {
+                    entry.pgc.subp_control.iter().position(|&control| {
+                        control & 0x8000_0000 != 0
+                            && ((control >> display_shift) & 31) as u8 == (sub_id & 31)
+                    })
+                });
+                let lang = logical_slot
+                    .and_then(|slot| vts.vts_subp_attrs.get(slot))
+                    .filter(|s| s.language_present)
+                    .map_or_else(String::new, |s| lang_code_str(s.language_code));
+                assets.push(ProjectAsset {
+                    id: format!("{prefix}_subp_{}", idx + 1),
+                    name: format!("VTS {vts_nr} Subtitle {} (.sup)", idx + 1),
+                    category: "subp".to_string(),
+                    path: rel.clone(),
+                    notes: format!("Language: {lang}"),
+                });
+                subtitle_tracks.push(TrackRef {
+                    physical_index: Some(sub_id & 31),
+                    label: format!("Subtitle {}", idx + 1),
+                    language: lang,
+                    path: rel,
+                });
+            }
+
+            // A PGC may advertise selectable subtitle streams without carrying any
+            // SPU packets in its cells (e.g. a short navigation or bonus title).
+            // Keep that selection in the project even though there is no .sup asset.
+            let shift = if matches!(vts.vts_video_attr.aspect_ratio, AspectRatio::Ratio16x9) {
+                16
+            } else {
+                24
+            };
+            for (slot, &control) in entry
+                .pgc
+                .subp_control
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c & 0x8000_0000 != 0)
+            {
+                let physical = ((control >> shift) & 31) as u8;
+                if subtitle_tracks
+                    .iter()
+                    .any(|tr| tr.physical_index == Some(physical))
+                {
+                    continue;
+                }
+                let language = vts
+                    .vts_subp_attrs
+                    .get(slot)
+                    .filter(|a| a.language_present)
+                    .map_or_else(String::new, |a| lang_code_str(a.language_code));
+                subtitle_tracks.push(TrackRef {
+                    physical_index: Some(physical),
+                    label: format!("Subtitle {}", slot + 1),
+                    language,
+                    path: String::new(),
+                });
+            }
+
+            let mut chapters = Vec::new();
+            for (idx, part) in parts.iter().enumerate() {
+                let gop_index = part
+                    .pgn
+                    .checked_sub(1)
+                    .and_then(|p| entry.pgc.program_map.get(usize::from(p)))
+                    .and_then(|c| c.checked_sub(1))
+                    .and_then(|c| media.gop_starts.get(usize::from(c)))
+                    .ok_or_else(|| {
+                        format!(
+                            "invalid chapter {} in VTS {vts_nr} title {title_nr}",
+                            idx + 1
+                        )
+                    })?;
                 chapters.push(NamedChapter {
-                    name: "Chapter 1".to_string(),
-                    gop_index: 0,
+                    name: format!("Chapter {}", idx + 1),
+                    gop_index: *gop_index,
                 });
             }
             let pre_script =
@@ -394,28 +612,84 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
             let post_script =
                 quark_vm::decompile::decompile_to_qvm(&entry.pgc.commands.post_commands, None);
 
-            titles.push(ProjectTitle {
-                id: format!("title_vts{vts_nr}_pgc{pgcn}"),
-                name: format!("VTS {vts_nr} Title {pgcn}"),
-                vts: u8::try_from(vts_nr).unwrap_or(1),
-                video_path: title_video_rel.clone(),
-                audio_tracks: audio_tracks.clone(),
-                subtitle_tracks: subtitle_tracks.clone(),
-                chapters,
-                clut: palette_to_clut(&entry.pgc.palette),
-                pre_script,
-                post_script,
-                notes: format!("Imported from VTS_{vts_nr:02} PGC {pgcn}"),
-            });
+            local_titles.insert(
+                (vts_nr, title_nr),
+                ProjectTitle {
+                    id: format!("title_vts{vts_nr}_{title_nr}"),
+                    name: format!("VTS {vts_nr} Title {title_nr}"),
+                    vts: u8::try_from(vts_nr).unwrap_or(1),
+                    navigation_path: write_layout(
+                        target_dir,
+                        &prefix,
+                        &quark_ifo::pgc_layout::PgcLayout {
+                            timing: media.timing,
+                            audio_attrs: vts.vts_audio_attrs.clone(),
+                            subp_attrs: vts.vts_subp_attrs.clone(),
+                            pgc: entry.pgc.clone(),
+                            cell_start_gops: media.gop_starts,
+                            highlights: if media.highlights.iter().any(|h| h.hli.gi.hli_ss != 0) {
+                                media.highlights
+                            } else {
+                                Vec::new()
+                            },
+                        },
+                    )?,
+                    video_path: title_video_rel,
+                    audio_tracks,
+                    subtitle_tracks,
+                    chapters,
+                    clut: palette_to_clut(&entry.pgc.palette),
+                    pre_script,
+                    post_script,
+                    notes: format!("Imported from VTS_{vts_nr:02} PGC {pgcn}"),
+                },
+            );
         }
     }
 
+    let mut titles = Vec::with_capacity(vmg.titles.len());
+    let mut local_numbers = std::collections::BTreeMap::new();
+    for tt in &vmg.titles {
+        let number = local_numbers.entry(tt.vts_nr).or_insert(0usize);
+        *number += 1;
+        if *number != usize::from(tt.vts_title_nr) {
+            return Err(format!(
+                "VTS {} has reordered or aliased local titles which cannot be represented by this project",
+                tt.vts_nr
+            ));
+        }
+        let title = local_titles
+            .remove(&(u16::from(tt.vts_nr), *number))
+            .ok_or_else(|| format!("missing VTS {} title {}", tt.vts_nr, tt.vts_title_nr))?;
+        titles.push(title);
+    }
+    if !local_titles.is_empty() {
+        return Err("unlisted local titles cannot be represented in this project".into());
+    }
     let fp_script =
         quark_vm::decompile::decompile_to_qvm(&vmg.first_play_pgc.commands.pre_commands, None);
-    let slug = volume_id.to_ascii_lowercase();
+    let slug = volume_id
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let source_bytes = src.iso_reader().map_or_else(
+        || src.list_files().iter().map(|(_, n)| *n).sum(),
+        |iso| u64::from(iso.total_sectors) * 2048,
+    );
+    let capacity = u64::from(quark_fs::layer_break::DVD5_MAX_SECTORS) * 2048;
     let project = QuarkProject {
         schema_version: quark_project::PROJECT_SCHEMA_VERSION,
         meta: ProjectMeta {
+            source_disc_path: clean_display_path(
+                &disc_path.canonicalize().map_err(|e| e.to_string())?,
+            ),
             name: format!("{volume_id} (Imported)"),
             author: String::from_utf8_lossy(&vmg.provider_id).trim().to_string(),
             description: format!("Imported from {}", clean_display_path(disc_path)),
@@ -426,8 +700,17 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
             provider_id: String::from_utf8_lossy(&vmg.provider_id).trim().to_string(),
             standard: standard_str.to_string(),
             aspect: aspect_str.to_string(),
-            target_media: "DVD-5".to_string(),
-            default_language: "en".to_string(),
+            target_media: if source_bytes > capacity {
+                "DVD-9"
+            } else {
+                "DVD-5"
+            }
+            .into(),
+            default_language: lang_code_str(
+                menu_language
+                    .filter(|c| c.iter().all(u8::is_ascii_alphabetic))
+                    .unwrap_or(*b"en"),
+            ),
             first_play_script: fp_script.clone(),
             output_dir: "./build".to_string(),
             iso_path: format!("./{slug}.iso"),
@@ -445,24 +728,5 @@ pub fn import_disc_to_project_json(disc_path: &Path, target_dir: &Path) -> Resul
         links: Vec::new(),
     };
 
-    let project_file = target_dir.join("project.quark.json");
-    fs::write(&project_file, project.to_json_pretty())
-        .map_err(|e| format!("write {}: {e}", project_file.display()))?;
-
-    // Return the resolved JSON so Quark Studio can open it immediately with valid OS paths
-    let resolved_json = load_project_resolved(&project_file, false)?;
-    let proj_path_str = clean_display_path(&project_file);
-    let assets_dir_str = clean_display_path(&target_dir.join("assets"));
-
-    let mut w = JsonWriter::new();
-    w.object(|o| {
-        o.field("ok", true);
-        o.field("projectPath", proj_path_str.as_str());
-        o.field("assetsDir", assets_dir_str.as_str());
-        o.field("menusImported", project.menus.len());
-        o.field("titlesImported", project.titles.len());
-        o.field("assetsExtracted", project.assets.len());
-        o.field("projectJson", resolved_json.as_str());
-    });
-    Ok(w.finish())
+    Ok(project)
 }

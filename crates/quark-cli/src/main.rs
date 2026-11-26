@@ -11,11 +11,10 @@ use quark_es::audio::analyze_audio_auto;
 use quark_es::mpeg2::analyze_mpeg2_video;
 use quark_es::spu::{parse_sup_stream, write_sup_stream};
 use quark_fixtures::write_synthetic_disc;
-use quark_fs::build_dvd_iso;
 use quark_fs::reader::IsoReader;
+use quark_fs::write_directory_iso;
 use quark_ifo::celltimes::{map_frames_to_chapter_gops, parse_cell_times};
 use quark_ifo::fix_sectors::fix_vts_sectors;
-use quark_ifo::{CompiledDisc, DiscFile};
 use quark_mux::demux::demux_vob;
 use quark_mux::{DEFAULT_INITIAL_PTM, MuxAudioTrack, MuxJob, MuxSpuEvent, mux_vob};
 use quark_project::{QuarkProject, build_project};
@@ -147,7 +146,7 @@ fn print_usage() {
          \tquark build <PROJECT.quark.json> [-o <OUT_DIR>] [--iso <DISC.ISO>]\n\
          \tquark decompile <VIDEO_TS_DIR | DISC.ISO>\n\
          \tquark inspect <VIDEO_TS_DIR | DISC.ISO | IFO_FILE | VOB_FILE>\n\
-         \tquark verify <VIDEO_TS_DIR | DISC.ISO>\n\
+         \tquark verify <VIDEO_TS_DIR | DISC.ISO> [--deep] [--json]\n\
          \tquark probe <ES_FILE (.m2v/.m1v/.ac3/.dts/.mp2/.wav)>\n\
          \tquark mux --video <VIDEO.m2v> [--audio <A.ac3>] [--subp <S.sup>] [--chapters <CellTimes.txt>] -o <OUT.VOB>\n\
          \tquark demux <IN.VOB> -o <OUT_DIR>\n\
@@ -193,13 +192,18 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     }
 
-    let project = match QuarkProject::load(Path::new(project_path)) {
+    let mut project = match QuarkProject::load(Path::new(project_path)) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("error: failed to load project {project_path}: {e}");
             return ExitCode::FAILURE;
         }
     };
+    project.resolve_paths(
+        Path::new(project_path)
+            .parent()
+            .unwrap_or_else(|| Path::new(".")),
+    );
     match build_project(&project, out_dir.as_deref(), iso_path.as_deref()) {
         Ok(res) => {
             println!(
@@ -732,75 +736,19 @@ fn cmd_build_iso(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let in_path = Path::new(input);
-    let dir = if in_path.join("VIDEO_TS.IFO").exists() {
-        in_path.to_path_buf()
-    } else {
-        in_path.join("VIDEO_TS")
-    };
-
-    let Ok(vmg_bytes) = fs::read(dir.join("VIDEO_TS.IFO")) else {
-        eprintln!("error: VIDEO_TS.IFO not found in {}", dir.display());
-        return ExitCode::FAILURE;
-    };
-    let Ok(vmg) = VmgIfo::parse(&vmg_bytes) else {
-        eprintln!("error: invalid VIDEO_TS.IFO");
-        return ExitCode::FAILURE;
-    };
-
-    let mut names = vec!["VIDEO_TS.IFO".to_string()];
-    if dir.join("VIDEO_TS.VOB").exists() {
-        names.push("VIDEO_TS.VOB".to_string());
-    }
-    names.push("VIDEO_TS.BUP".to_string());
-    for vts in 1..=vmg.nr_of_title_sets {
-        names.push(format!("VTS_{vts:02}_0.IFO"));
-        let mvob = format!("VTS_{vts:02}_0.VOB");
-        if dir.join(&mvob).exists() {
-            names.push(mvob);
-        }
-        for seg in 1..=9u8 {
-            let tvob = format!("VTS_{vts:02}_{seg}.VOB");
-            if dir.join(&tvob).exists() {
-                names.push(tvob);
-            } else {
-                break;
-            }
-        }
-        names.push(format!("VTS_{vts:02}_0.BUP"));
-    }
-
-    let mut files = Vec::with_capacity(names.len());
-    let mut total_sectors = 0u32;
-    for name in names {
-        let Ok(data) = fs::read(dir.join(&name)) else {
-            eprintln!("error: missing file {name}");
+    let layout = match write_directory_iso(Path::new(input), &volume_id, 0, &out_path) {
+        Ok(layout) => layout,
+        Err(e) => {
+            eprintln!("error: failed to master {}: {e}", out_path.display());
             return ExitCode::FAILURE;
-        };
-        total_sectors += (data.len() / SECTOR_SIZE) as u32;
-        files.push(DiscFile {
-            name,
-            data,
-            pre_gap_sectors: 0,
-        });
-    }
-
-    let disc = CompiledDisc {
-        volume_id,
-        files,
-        total_sectors,
+        }
     };
-    let iso = build_dvd_iso(&disc, 0);
-    if let Err(e) = iso.write_to_file(&out_path) {
-        eprintln!("error: failed to write {}: {e}", out_path.display());
-        return ExitCode::FAILURE;
-    }
     println!(
         "Mastered UDF 1.02 / ISO 9660 Bridge image {} ({} sectors, {} bytes, {} VIDEO_TS file(s))",
         out_path.display(),
-        iso.layout.total_sectors,
-        iso.bytes.len(),
-        iso.layout.file_extents.len()
+        layout.total_sectors,
+        u64::from(layout.total_sectors) * SECTOR_SIZE as u64,
+        layout.file_extents.len()
     );
     ExitCode::SUCCESS
 }
@@ -814,7 +762,8 @@ fn load_disc_image_from_iso(path: &Path) -> Result<DiscImage, String> {
         c.cells.iter().find_map(|cell| {
             let sec = iso.read_vob_sector(&mvob, cell.start_sector).ok()?;
             let nav = NavPack::parse(&sec).ok()?;
-            (nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.buttons.is_empty()).then_some(nav.pci.hli)
+            (nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.button_group(0).is_empty())
+                .then_some(nav.pci.hli)
         })
     });
     let mut vts_list = Vec::with_capacity(usize::from(vmg.nr_of_title_sets));
@@ -829,7 +778,7 @@ fn load_disc_image_from_iso(path: &Path) -> Result<DiscImage, String> {
             c.cells.iter().find_map(|cell| {
                 let sec = iso.read_vob_sector(&mvob, cell.start_sector).ok()?;
                 let nav = NavPack::parse(&sec).ok()?;
-                (nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.buttons.is_empty())
+                (nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.button_group(0).is_empty())
                     .then_some(nav.pci.hli)
             })
         });
@@ -896,9 +845,11 @@ fn cmd_verify(raw_args: &[String]) -> ExitCode {
     let mut cursor = args::ArgCursor::new(raw_args);
     let mut target: Option<&str> = None;
     let mut json_out = false;
+    let mut deep = false;
     while let Some(arg) = cursor.next() {
         match arg {
             "--json" => json_out = true,
+            "--deep" => deep = true,
             other if other.starts_with('-') => {
                 eprintln!("error: unknown option `{other}` for `verify`");
                 return ExitCode::FAILURE;
@@ -911,10 +862,20 @@ fn cmd_verify(raw_args: &[String]) -> ExitCode {
         print_usage();
         return ExitCode::FAILURE;
     };
-    let report = verify_video_ts(Path::new(target));
+    let path = Path::new(target);
+    let image = path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("iso") || ext.eq_ignore_ascii_case("img"));
+    let report = if image {
+        quark_verify::verify_iso_image_mode(path, deep)
+    } else {
+        verify_video_ts(path)
+    };
     if json_out {
         let mut w = quark_json::JsonWriter::new_pretty(2);
         w.object(|o| {
+            o.field("mode", if image && !deep { "quick" } else { "deep" });
             o.field("ok", report.is_ok());
             o.field("errors", report.error_count());
             o.field("warnings", report.warning_count());
@@ -936,6 +897,9 @@ fn cmd_verify(raw_args: &[String]) -> ExitCode {
         });
         println!("{}", w.finish());
     } else {
+        if image && !deep {
+            println!("Quick image verification (use --deep for all MPEG packs).");
+        }
         for diag in &report.diagnostics {
             println!("{diag}");
         }
@@ -1206,8 +1170,8 @@ fn inspect_vob_bytes(path: &Path, bytes: &[u8]) {
             && let Ok(nav) = NavPack::parse(slice)
         {
             nav_count += 1;
-            if nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.buttons.is_empty() {
-                hli_buttons.push((sec, nav.pci.hli.buttons));
+            if nav.pci.hli.gi.hli_ss == 1 && !nav.pci.hli.button_group(0).is_empty() {
+                hli_buttons.push((sec, nav.pci.hli.button_group(0).to_vec()));
             }
         }
     }
@@ -1774,7 +1738,7 @@ fn cmd_export_ddp(args: &[String]) -> ExitCode {
             total_sectors,
             track_path,
         };
-        if let Err(e) = quark_fs::ddp::export_mds_descriptor(desc, &mds) {
+        if let Err(e) = quark_fs::ddp::export_mds_for_image(desc, &mds, Path::new(iso_path)) {
             eprintln!("error: export .mds: {e}");
             return ExitCode::FAILURE;
         }
@@ -2321,12 +2285,15 @@ fn cmd_decode_video(args: &[String]) -> ExitCode {
         eprintln!("error: no MPEG-2 video frames decoded from `{in_path}`");
         return ExitCode::FAILURE;
     }
-    let (fps_num, fps_den) = if frames[0].height == 576 {
-        (25, 1)
+    let (fps, sar, progressive) = dec.display_format();
+    let order = if progressive {
+        'p'
+    } else if frames[0].top_field_first {
+        't'
     } else {
-        (30000, 1001)
+        'b'
     };
-    let y4m = quark_mpeg2::y4m::write_y4m(&frames, fps_num, fps_den);
+    let y4m = quark_mpeg2::y4m::write_y4m_with_format(&frames, fps, sar, order);
     if let Err(e) = fs::write(&out_path, &y4m) {
         eprintln!("error: write {}: {e}", out_path.display());
         return ExitCode::FAILURE;

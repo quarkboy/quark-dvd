@@ -111,7 +111,7 @@ pub fn probe_vspipe(custom_path: Option<&str>) -> ToolStatus {
 }
 
 fn parse_y4m_header_line(hdr_line: &str) -> Mpeg2Result<(u32, u32, u32, u32)> {
-    if !hdr_line.starts_with("YUV4MPEG2") {
+    if hdr_line.split_whitespace().next() != Some("YUV4MPEG2") {
         return Err(Mpeg2Error::InvalidInput(
             "missing YUV4MPEG2 magic".to_string(),
         ));
@@ -125,20 +125,29 @@ fn parse_y4m_header_line(hdr_line: &str) -> Mpeg2Result<(u32, u32, u32, u32)> {
             width = v.parse().unwrap_or(0);
         } else if let Some(v) = tok.strip_prefix('H') {
             height = v.parse().unwrap_or(0);
-        } else if let Some(v) = tok.strip_prefix('F')
-            && let Some((num, den)) = v.split_once(':')
-        {
-            fps_num = num.parse().unwrap_or(fps_num);
-            fps_den = den.parse().unwrap_or(fps_den).max(1);
+        } else if let Some(v) = tok.strip_prefix('F') {
+            let invalid = || Mpeg2Error::InvalidInput(format!("invalid Y4M frame rate {v}"));
+            let (num, den) = v.split_once(':').ok_or_else(invalid)?;
+            fps_num = num.parse().map_err(|_| invalid())?;
+            fps_den = den.parse().map_err(|_| invalid())?;
+            if fps_num == 0 || fps_den == 0 {
+                return Err(invalid());
+            }
         } else if let Some(cs) = tok.strip_prefix('C')
-            && !cs.starts_with("420")
+            && !matches!(cs, "420" | "420jpeg" | "420mpeg2" | "420paldv")
         {
             return Err(Mpeg2Error::Unsupported(format!(
                 "unsupported Y4M colorspace `C{cs}` (only 4:2:0 `C420*` is supported)"
             )));
         }
     }
-    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+    if width == 0
+        || height == 0
+        || width > 4096
+        || height > 4096
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+    {
         return Err(Mpeg2Error::InvalidInput(format!(
             "invalid Y4M dimensions {width}x{height} (must be 1..=4096)"
         )));
@@ -158,7 +167,7 @@ fn read_y4m_frame_from_buf<R: BufRead>(
     if n == 0 {
         return Ok(None);
     }
-    if !fhdr.starts_with(b"FRAME") {
+    if fhdr.last() != Some(&b'\n') || fhdr.split(u8::is_ascii_whitespace).next() != Some(b"FRAME") {
         return Err(Mpeg2Error::InvalidInput(
             "expected Y4M FRAME header".to_string(),
         ));
@@ -384,6 +393,9 @@ impl ProcessY4mSource {
     pub fn height(&self) -> u32 {
         self.height
     }
+    pub fn frame_rate(&self) -> (u32, u32) {
+        (self.fps_num, self.fps_den)
+    }
 
     pub fn rewind(&mut self) -> Mpeg2Result<()> {
         self.spawn_stream()
@@ -462,6 +474,13 @@ impl AutoFrameSource {
         }
     }
 
+    pub fn frame_rate(&self) -> (u32, u32) {
+        match self {
+            Self::Y4m(r) => (r.fps_num(), r.fps_den()),
+            Self::Pipe(p) => (p.fps_num, p.fps_den),
+        }
+    }
+
     pub fn width(&self) -> u32 {
         match self {
             Self::Y4m(r) => r.width(),
@@ -523,27 +542,7 @@ impl<R: BufRead + Seek> Y4mStreamReader<R> {
                 "missing YUV4MPEG2 magic".to_string(),
             ));
         }
-        let mut width = 0u32;
-        let mut height = 0u32;
-        let mut fps_num = 30_000u32;
-        let mut fps_den = 1001u32;
-        for tok in hdr_line.split_whitespace().skip(1) {
-            if let Some(v) = tok.strip_prefix('W') {
-                width = v.parse().unwrap_or(0);
-            } else if let Some(v) = tok.strip_prefix('H') {
-                height = v.parse().unwrap_or(0);
-            } else if let Some(v) = tok.strip_prefix('F')
-                && let Some((num, den)) = v.split_once(':')
-            {
-                fps_num = num.parse().unwrap_or(fps_num);
-                fps_den = den.parse().unwrap_or(fps_den).max(1);
-            }
-        }
-        if width == 0 || height == 0 {
-            return Err(Mpeg2Error::InvalidInput(format!(
-                "invalid Y4M dimensions {width}x{height}"
-            )));
-        }
+        let (width, height, fps_num, fps_den) = parse_y4m_header_line(&hdr_line)?;
         let first_frame_offset = reader
             .stream_position()
             .map_err(|e| Mpeg2Error::InvalidInput(format!("seek Y4M header: {e}")))?;
@@ -583,53 +582,27 @@ impl<R: BufRead + Seek> Y4mStreamReader<R> {
 
     /// Reads the next 4:2:0 frame, returning `Ok(None)` cleanly at EOF.
     pub fn next_frame(&mut self) -> Mpeg2Result<Option<Yuv420Frame>> {
-        let mut fhdr = Vec::with_capacity(16);
-        let n = self
-            .reader
-            .read_until(b'\n', &mut fhdr)
-            .map_err(|e| Mpeg2Error::InvalidInput(format!("read Y4M frame header: {e}")))?;
-        if n == 0 {
-            return Ok(None);
-        }
-        if !fhdr.starts_with(b"FRAME") {
-            return Err(Mpeg2Error::InvalidInput(
-                "expected Y4M FRAME header".to_string(),
-            ));
-        }
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let y_len = w * h;
-        let c_len = (w / 2) * (h / 2);
-        let mut y = vec![0u8; y_len];
-        let mut cb = vec![0u8; c_len];
-        let mut cr = vec![0u8; c_len];
-        if self.reader.read_exact(&mut y).is_err()
-            || self.reader.read_exact(&mut cb).is_err()
-            || self.reader.read_exact(&mut cr).is_err()
-        {
-            return Ok(None);
-        }
-        Ok(Some(Yuv420Frame {
-            width: self.width,
-            height: self.height,
-            y,
-            cb,
-            cr,
-            temporal_ref: 0,
-            picture_type: 1,
-            top_field_first: true,
-            repeat_first_field: false,
-        }))
+        read_y4m_frame_from_buf(&mut self.reader, self.width, self.height)
     }
 }
 
 /// Writes a sequence of `Yuv420Frame`s into standard `YUV4MPEG2` (`.y4m`, `C420mpeg2`) bytes.
 pub fn write_y4m(frames: &[Yuv420Frame], fps_num: u32, fps_den: u32) -> Vec<u8> {
+    write_y4m_with_format(frames, (fps_num, fps_den), (1, 1), 'p')
+}
+
+/// Writes Y4M using an explicit frame rate, sample aspect ratio and field order.
+pub fn write_y4m_with_format(
+    frames: &[Yuv420Frame],
+    (fps_num, fps_den): (u32, u32),
+    (sar_n, sar_d): (u32, u32),
+    order: char,
+) -> Vec<u8> {
     let Some(first) = frames.first() else {
         return Vec::new();
     };
     let header = format!(
-        "YUV4MPEG2 W{} H{} F{fps_num}:{fps_den} Ip A1:1 C420mpeg2\n",
+        "YUV4MPEG2 W{} H{} F{fps_num}:{fps_den} I{order} A{sar_n}:{sar_d} C420mpeg2\n",
         first.width, first.height
     );
     let frame_bytes = first.y.len() + first.cb.len() + first.cr.len();
@@ -646,77 +619,10 @@ pub fn write_y4m(frames: &[Yuv420Frame], fps_num: u32, fps_den: u32) -> Vec<u8> 
 
 /// Parses a `YUV4MPEG2` (`.y4m`) 4:2:0 stream into `Vec<Yuv420Frame>`.
 pub fn read_y4m(data: &[u8]) -> Mpeg2Result<(Vec<Yuv420Frame>, u32, u32)> {
-    let Some(nl) = data.iter().position(|&b| b == b'\n') else {
-        return Err(Mpeg2Error::InvalidInput(
-            "missing Y4M header newline".to_string(),
-        ));
-    };
-    let hdr = std::str::from_utf8(&data[..nl])
-        .map_err(|_| Mpeg2Error::InvalidInput("non-UTF8 Y4M header".to_string()))?;
-    if !hdr.starts_with("YUV4MPEG2") {
-        return Err(Mpeg2Error::InvalidInput(
-            "missing YUV4MPEG2 magic".to_string(),
-        ));
-    }
-
-    let mut width = 0usize;
-    let mut height = 0usize;
-    let mut fps_num = 30_000u32;
-    let mut fps_den = 1001u32;
-
-    for tok in hdr.split_whitespace().skip(1) {
-        if let Some(v) = tok.strip_prefix('W') {
-            width = v.parse().unwrap_or(0);
-        } else if let Some(v) = tok.strip_prefix('H') {
-            height = v.parse().unwrap_or(0);
-        } else if let Some(v) = tok.strip_prefix('F')
-            && let Some((n, d)) = v.split_once(':')
-        {
-            fps_num = n.parse().unwrap_or(fps_num);
-            fps_den = d.parse().unwrap_or(fps_den).max(1);
-        }
-    }
-    if width == 0 || height == 0 {
-        return Err(Mpeg2Error::InvalidInput(format!(
-            "invalid Y4M dimensions {width}x{height}"
-        )));
-    }
-
-    let y_len = width * height;
-    let c_len = (width / 2) * (height / 2);
-    let mut pos = nl + 1;
+    let mut reader = Y4mStreamReader::open(std::io::Cursor::new(data))?;
     let mut frames = Vec::new();
-    while pos < data.len() {
-        let Some(rel_nl) = data[pos..].iter().position(|&b| b == b'\n') else {
-            break;
-        };
-        let fhdr = &data[pos..pos + rel_nl];
-        if !fhdr.starts_with(b"FRAME") {
-            return Err(Mpeg2Error::InvalidInput(
-                "expected Y4M FRAME header".to_string(),
-            ));
-        }
-        pos += rel_nl + 1;
-        if pos + y_len + c_len * 2 > data.len() {
-            break;
-        }
-        let y = data[pos..pos + y_len].to_vec();
-        pos += y_len;
-        let cb = data[pos..pos + c_len].to_vec();
-        pos += c_len;
-        let cr = data[pos..pos + c_len].to_vec();
-        pos += c_len;
-        frames.push(Yuv420Frame {
-            width: width as u32,
-            height: height as u32,
-            y,
-            cb,
-            cr,
-            temporal_ref: 0,
-            picture_type: 1,
-            top_field_first: true,
-            repeat_first_field: false,
-        });
+    while let Some(frame) = reader.next_frame()? {
+        frames.push(frame);
     }
-    Ok((frames, fps_num, fps_den))
+    Ok((frames, reader.fps_num(), reader.fps_den()))
 }

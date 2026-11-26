@@ -7,16 +7,16 @@
 //! without breaking disc builds.
 
 pub mod json;
+pub mod preflight;
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use quark_es::audio::build_synthetic_ac3_stream;
-use quark_es::mpeg2::build_synthetic_mpeg2_stream;
+use quark_es::mpeg2::analyze_mpeg2_video;
 use quark_es::spu::{SpuEncodeConfig, encode_image_to_spu, encode_spu_packet, parse_sup_stream};
-use quark_fs::build_dvd_iso;
-use quark_ifo::{DiscSpec, MenuSpec, TitleSpec, VtsSpec, compile_disc};
+use quark_fs::write_dvd_iso;
+use quark_ifo::{DiscSpec, MenuSpec, TitleSpec, VtsSpec, compile_disc_with_progress};
 use quark_mux::MuxSpuEvent;
 use quark_spec::types::{PuoMask, VideoStandard};
 use quark_spec::vm::VmCommand;
@@ -33,6 +33,8 @@ pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 /// Studio-only project metadata (never written to the DVD binary).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMeta {
+    /// Original disc selected during import, retained across saves and rebuilds.
+    pub source_disc_path: String,
     pub name: String,
     pub author: String,
     pub description: String,
@@ -42,6 +44,7 @@ pub struct ProjectMeta {
 impl Default for ProjectMeta {
     fn default() -> Self {
         Self {
+            source_disc_path: String::new(),
             name: "Untitled DVD Project".to_string(),
             author: String::new(),
             description: String::new(),
@@ -150,6 +153,8 @@ pub const DEFAULT_COLOR_SCHEMES: [[u32; 2]; 3] = [
 /// Named menu page (`VMGM` or `VTSM`) with studio metadata and DVD authoring parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMenu {
+    pub language_unit: Option<u16>,
+    pub alternate_overlays: Vec<(u8, String)>,
     pub id: String,
     pub name: String,
     pub domain: String,
@@ -157,6 +162,8 @@ pub struct ProjectMenu {
     pub menu_id: u8,
     pub still_time: u8,
     pub video_path: String,
+    pub navigation_path: String,
+    pub audio_path: String,
     pub background_image_path: String,
     pub overlay_image_path: String,
     pub pre_script: String,
@@ -170,6 +177,7 @@ pub struct ProjectMenu {
 /// Named audio or subtitle track attached to a title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackRef {
+    pub physical_index: Option<u8>,
     pub label: String,
     pub language: String,
     pub path: String,
@@ -185,6 +193,7 @@ pub struct NamedChapter {
 /// Named Title inside a VTS.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectTitle {
+    pub navigation_path: String,
     pub id: String,
     pub name: String,
     pub vts: u8,
@@ -236,6 +245,8 @@ impl Default for QuarkProject {
                 source: "jump_ss_vtsm(1, 1, 3);".to_string(),
             }],
             menus: vec![ProjectMenu {
+                language_unit: None,
+                alternate_overlays: Vec::new(),
                 id: "menu_root".to_string(),
                 name: "Main Root Menu".to_string(),
                 domain: "VTSM".to_string(),
@@ -243,6 +254,8 @@ impl Default for QuarkProject {
                 menu_id: 3,
                 still_time: 255,
                 video_path: String::new(),
+                navigation_path: String::new(),
+                audio_path: String::new(),
                 background_image_path: String::new(),
                 overlay_image_path: String::new(),
                 pre_script: "set_hl_btn(1);".to_string(),
@@ -288,6 +301,7 @@ impl Default for QuarkProject {
                 ],
             }],
             titles: vec![ProjectTitle {
+                navigation_path: String::new(),
                 id: "title_main".to_string(),
                 name: "Main Feature".to_string(),
                 vts: 1,
@@ -314,11 +328,120 @@ impl Default for QuarkProject {
     }
 }
 
+/// Strips Windows verbatim UNC prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\...` -> `\\...`)
+/// produced by `fs::canonicalize` so paths work cleanly with `ffmpeg`, `vspipe`, and UI fields.
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
 impl QuarkProject {
     /// Loads a `.quark.json` project file from disk (supports both schema v2 and legacy v1).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         Self::from_json_str(&text)
+    }
+
+    /// All distinct assigned media paths, including library files and editor artwork.
+    pub fn media_paths(&self) -> std::collections::BTreeSet<&str> {
+        let mut paths = std::collections::BTreeSet::new();
+        paths.extend(self.assets.iter().map(|a| a.path.as_str()));
+        for t in &self.titles {
+            paths.extend([t.video_path.as_str(), t.navigation_path.as_str()]);
+            paths.extend(
+                t.audio_tracks
+                    .iter()
+                    .chain(&t.subtitle_tracks)
+                    .map(|track| track.path.as_str()),
+            );
+        }
+        for m in &self.menus {
+            paths.extend([
+                m.video_path.as_str(),
+                m.audio_path.as_str(),
+                m.navigation_path.as_str(),
+                m.background_image_path.as_str(),
+                m.overlay_image_path.as_str(),
+            ]);
+            paths.extend(m.alternate_overlays.iter().map(|(_, path)| path.as_str()));
+            paths.extend(m.buttons.iter().map(|b| b.image_path.as_str()));
+        }
+        paths.remove("");
+        paths
+    }
+
+    /// Resolves project-relative media and output paths for a build, leaving serialized projects portable.
+    pub fn resolve_paths(&mut self, base: &Path) {
+        let resolve = |s: &mut String| {
+            let raw = s.trim();
+            // Keep a disconnected drive or UNC share recognizable when a project
+            // authored on Windows is opened on another platform.
+            let bytes = raw.as_bytes();
+            let windows_absolute = raw.starts_with(r"\\")
+                || (bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'/' | b'\\'));
+            if !raw.is_empty() && !windows_absolute && Path::new(raw).is_relative() {
+                let path = base.join(raw);
+                *s = clean_display_path(&path.canonicalize().unwrap_or(path));
+            }
+        };
+        // The original importer recorded a path relative to the process that imported
+        // the disc. Recover it when the project still lives below that working tree.
+        let recorded = Path::new(&self.meta.source_disc_path);
+        if recorded.is_relative()
+            && !recorded.as_os_str().is_empty()
+            && self.meta.description.strip_prefix("Imported from ")
+                == Some(self.meta.source_disc_path.as_str())
+            && let Some(found) = base
+                .ancestors()
+                .map(|p| p.join(recorded))
+                .find(|p| p.exists())
+        {
+            self.meta.source_disc_path = clean_display_path(&found.canonicalize().unwrap_or(found));
+        }
+        resolve(&mut self.meta.source_disc_path);
+        for asset in &mut self.assets {
+            resolve(&mut asset.path);
+        }
+        for menu in &mut self.menus {
+            resolve(&mut menu.video_path);
+            resolve(&mut menu.navigation_path);
+            resolve(&mut menu.audio_path);
+            for (_, path) in &mut menu.alternate_overlays {
+                resolve(path);
+            }
+            resolve(&mut menu.background_image_path);
+            resolve(&mut menu.overlay_image_path);
+            for button in &mut menu.buttons {
+                resolve(&mut button.image_path);
+            }
+        }
+        for title in &mut self.titles {
+            resolve(&mut title.video_path);
+            resolve(&mut title.navigation_path);
+            for track in title
+                .audio_tracks
+                .iter_mut()
+                .chain(&mut title.subtitle_tracks)
+            {
+                resolve(&mut track.path);
+            }
+        }
+        resolve(&mut self.settings.output_dir);
+        resolve(&mut self.settings.iso_path);
+    }
+
+    pub fn iso_target(&self) -> Option<&Path> {
+        let path = self.settings.iso_path.trim();
+        (!path.is_empty()).then(|| Path::new(path))
     }
 
     /// Saves this project document as formatted `.quark.json`.
@@ -334,7 +457,14 @@ impl QuarkProject {
     /// Parses either a schema v2 structured project or a legacy v1 Studio project JSON.
     pub fn from_json_str(text: &str) -> Result<Self, String> {
         let root = parse_json(text)?;
-        if root.get("settings").is_some() || root.get_u64("schemaVersion").unwrap_or(1) >= 2 {
+        if let Some(value) = root.get("schemaVersion") {
+            match value.as_u64() {
+                Some(1 | 2) => (),
+                _ => return Err(format!("unsupported project schemaVersion {value:?}")),
+            }
+        }
+        validate_project_numbers(&root)?;
+        if root.get("settings").is_some() || root.get_u64("schemaVersion") == Some(2) {
             Ok(parse_v2_project(&root))
         } else {
             Ok(parse_v1_project(&root))
@@ -358,6 +488,13 @@ impl QuarkProject {
             "    \"description\": \"{}\",",
             json_escape(&self.meta.description)
         );
+        if !self.meta.source_disc_path.is_empty() {
+            let _ = writeln!(
+                out,
+                "    \"sourceDiscPath\": \"{}\",",
+                json_escape(&self.meta.source_disc_path)
+            );
+        }
         let _ = writeln!(out, "    \"notes\": \"{}\"", json_escape(&self.meta.notes));
         let _ = writeln!(out, "  }},");
 
@@ -450,14 +587,25 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"stillTime\":{},\"videoPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},\"alternateOverlays\":[{}],\"stillTime\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
                 json_escape(&m.id),
                 json_escape(&m.name),
                 json_escape(&m.domain),
                 m.vts,
                 m.menu_id,
+                m.language_unit.map_or("null".into(), |v| v.to_string()),
+                m.alternate_overlays
+                    .iter()
+                    .map(|(idx, path)| format!(
+                        r#"{{"index":{idx},"path":"{}"}}"#,
+                        json_escape(path)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(","),
                 m.still_time,
                 json_escape(&m.video_path),
+                json_escape(&m.navigation_path),
+                json_escape(&m.audio_path),
                 json_escape(&m.background_image_path),
                 json_escape(&m.overlay_image_path),
                 json_escape(&m.pre_script),
@@ -510,11 +658,12 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
                 json_escape(&t.id),
                 json_escape(&t.name),
                 t.vts,
                 json_escape(&t.video_path),
+                json_escape(&t.navigation_path),
                 json_escape(&t.pre_script),
                 json_escape(&t.post_script),
                 json_escape(&t.notes),
@@ -530,7 +679,8 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    tr.physical_index.map_or("null".into(), |n| n.to_string()),
                     json_escape(&tr.label),
                     json_escape(&tr.language),
                     json_escape(&tr.path)
@@ -543,7 +693,8 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    tr.physical_index.map_or("null".into(), |n| n.to_string()),
                     json_escape(&tr.label),
                     json_escape(&tr.language),
                     json_escape(&tr.path)
@@ -635,6 +786,7 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
             && !s.is_empty()
         {
             t.audio_tracks.push(TrackRef {
+                physical_index: None,
                 label: "Main Audio".to_string(),
                 language: "en".to_string(),
                 path: s.to_string(),
@@ -644,6 +796,7 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
             && !s.is_empty()
         {
             t.subtitle_tracks.push(TrackRef {
+                physical_index: None,
                 label: "Subtitles 1".to_string(),
                 language: "en".to_string(),
                 path: s.to_string(),
@@ -686,6 +839,55 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
     proj
 }
 
+fn validate_project_numbers(root: &JsonValue) -> Result<(), String> {
+    fn fields(value: &JsonValue, names: &[&str], max: u64) -> Result<(), String> {
+        for &name in names {
+            if let Some(raw) = value.get(name)
+                && raw.as_u64().is_none_or(|v| v > max)
+            {
+                return Err(format!("{name} must be a whole number from 0 to {max}"));
+            }
+        }
+        Ok(())
+    }
+    fn items<'a>(value: &'a JsonValue, name: &str) -> &'a [JsonValue] {
+        value
+            .get(name)
+            .and_then(JsonValue::as_array)
+            .unwrap_or_default()
+    }
+    fn buttons(owner: &JsonValue) -> Result<(), String> {
+        for b in items(owner, "buttons") {
+            fields(
+                b,
+                &["id", "scheme", "up", "down", "left", "right"],
+                u64::from(u8::MAX),
+            )?;
+            fields(b, &["x1", "y1", "x2", "y2"], u64::from(u16::MAX))?;
+        }
+        Ok(())
+    }
+    buttons(root)?;
+    for owner in items(root, "menus").iter().chain(items(root, "titles")) {
+        fields(owner, &["vts", "menuId", "stillTime"], u64::from(u8::MAX))?;
+        buttons(owner)?;
+        for ch in items(owner, "chapters") {
+            fields(ch, &["gopIndex"], u64::from(u32::MAX))?;
+        }
+        for color in items(owner, "clut").iter().chain(
+            items(owner, "colorSchemes")
+                .iter()
+                .filter_map(JsonValue::as_array)
+                .flatten(),
+        ) {
+            if color.as_u64().is_none_or(|n| n > u64::from(u32::MAX)) {
+                return Err("palette and highlight colors must be unsigned 32-bit integers".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_v2_project(root: &JsonValue) -> QuarkProject {
     let mut proj = QuarkProject {
         schema_version: root
@@ -696,6 +898,17 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
 
     if let Some(meta) = root.get("meta") {
         proj.meta = ProjectMeta {
+            source_disc_path: meta
+                .get_str("sourceDiscPath")
+                .or_else(|| {
+                    // Studio's original importer saved the source in its generated description.
+                    (meta.get_str("notes")?
+                        == "Demuxed elementary streams are stored in ./assets/.")
+                        .then(|| meta.get_str("description")?.strip_prefix("Imported from "))
+                        .flatten()
+                })
+                .unwrap_or_default()
+                .to_owned(),
             name: meta
                 .get_str("name")
                 .unwrap_or("Untitled DVD Project")
@@ -762,6 +975,19 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
             .iter()
             .enumerate()
             .map(|(i, m)| ProjectMenu {
+                language_unit: m.get_u64("languageUnit").and_then(|n| n.try_into().ok()),
+                alternate_overlays: m
+                    .get("alternateOverlays")
+                    .and_then(JsonValue::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| {
+                        Some((
+                            o.get_u64("index")?.try_into().ok()?,
+                            o.get_str("path")?.to_owned(),
+                        ))
+                    })
+                    .collect(),
                 id: m
                     .get_str("id")
                     .map_or_else(|| format!("menu_{i}"), str::to_string),
@@ -771,6 +997,8 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                 menu_id: m.get_u64("menuId").unwrap_or(3) as u8,
                 still_time: m.get_u64("stillTime").unwrap_or(255) as u8,
                 video_path: m.get_str("videoPath").unwrap_or_default().to_string(),
+                navigation_path: m.get_str("navigationPath").unwrap_or_default().to_owned(),
+                audio_path: m.get_str("audioPath").unwrap_or_default().to_owned(),
                 background_image_path: m
                     .get_str("backgroundImagePath")
                     .unwrap_or_default()
@@ -832,6 +1060,7 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
             .iter()
             .enumerate()
             .map(|(i, t)| ProjectTitle {
+                navigation_path: t.get_str("navigationPath").unwrap_or_default().to_owned(),
                 id: t
                     .get_str("id")
                     .map_or_else(|| format!("title_{i}"), str::to_string),
@@ -844,6 +1073,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                     .map_or_else(Vec::new, |arr| {
                         arr.iter()
                             .map(|tr| TrackRef {
+                                physical_index: tr
+                                    .get_u64("physicalIndex")
+                                    .and_then(|v| v.try_into().ok()),
                                 label: tr.get_str("label").unwrap_or("Audio").to_string(),
                                 language: tr.get_str("language").unwrap_or("en").to_string(),
                                 path: tr.get_str("path").unwrap_or_default().to_string(),
@@ -856,6 +1088,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                     .map_or_else(Vec::new, |arr| {
                         arr.iter()
                             .map(|tr| TrackRef {
+                                physical_index: tr
+                                    .get_u64("physicalIndex")
+                                    .and_then(|v| v.try_into().ok()),
                                 label: tr.get_str("label").unwrap_or("Subtitles").to_string(),
                                 language: tr.get_str("language").unwrap_or("en").to_string(),
                                 path: tr.get_str("path").unwrap_or_default().to_string(),
@@ -931,6 +1166,27 @@ pub struct ProjectBuildResult {
     pub verification: VerificationReport,
 }
 
+fn menu_language(project: &QuarkProject, domain: &str, vts: u8) -> Result<[u8; 2], String> {
+    let mut units = project
+        .menus
+        .iter()
+        .filter(|m| {
+            m.domain.eq_ignore_ascii_case(domain) && (domain == "VMGM" || m.vts.max(1) == vts)
+        })
+        .filter_map(|m| m.language_unit);
+    let Some(unit) = units.next() else {
+        return Ok(lang_code_2(&project.settings.default_language));
+    };
+    if units.any(|other| other != unit) {
+        return Err(format!("multiple menu languages in {domain} {vts}"));
+    }
+    Ok(unit.to_be_bytes())
+}
+
+fn track_language(s: &str) -> [u8; 2] {
+    if s.is_empty() { [0; 2] } else { lang_code_2(s) }
+}
+
 fn lang_code_2(s: &str) -> [u8; 2] {
     let b = s.as_bytes();
     if b.len() >= 2 {
@@ -996,6 +1252,23 @@ fn build_menu_spu_events(
     if !menu.overlay_image_path.trim().is_empty() {
         let bytes = fs::read(menu.overlay_image_path.trim())
             .map_err(|e| format!("read menu overlay `{}`: {e}", menu.overlay_image_path))?;
+        if Path::new(menu.overlay_image_path.trim())
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sup"))
+        {
+            return parse_sup_stream(&bytes)
+                .map(|events| {
+                    events
+                        .into_iter()
+                        .map(|ev| MuxSpuEvent {
+                            stream_idx: 0,
+                            pts_offset_ticks: ev.pts_90khz,
+                            packet: ev.packet,
+                        })
+                        .collect()
+                })
+                .map_err(|e| format!("parse menu SUP: {e}"));
+        }
         let pkt = encode_image_to_spu(&bytes, &base_cfg)
             .map_err(|e| format!("encode menu overlay SPU: {e}"))?;
         return Ok(vec![MuxSpuEvent {
@@ -1053,6 +1326,45 @@ pub fn build_project(
     override_out_dir: Option<&Path>,
     override_iso_path: Option<&Path>,
 ) -> Result<ProjectBuildResult, String> {
+    build_project_with_progress(project, override_out_dir, override_iso_path, |_| true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildStep<'a> {
+    ReadMenu(&'a str),
+    ReadTitle(&'a str),
+    Compile,
+    Mux {
+        vts: u8,
+        title: usize,
+        done: usize,
+        total: usize,
+    },
+    StageFiles,
+    Verify,
+    Publish,
+    MasterIso,
+}
+
+/// Runs the same authoring pipeline used by the CLI. A rejected checkpoint
+/// aborts before publication. Once Publish is accepted the outputs finish writing.
+pub fn build_project_with_progress(
+    project: &QuarkProject,
+    override_out_dir: Option<&Path>,
+    override_iso_path: Option<&Path>,
+    mut progress: impl FnMut(BuildStep<'_>) -> bool,
+) -> Result<ProjectBuildResult, String> {
+    let mut checkpoint = |step| {
+        if progress(step) {
+            Ok(())
+        } else {
+            Err("Build cancelled.".to_owned())
+        }
+    };
+    let out_root =
+        override_out_dir.unwrap_or_else(|| Path::new(project.settings.output_dir.trim()));
+    let iso_target = override_iso_path.or_else(|| project.iso_target());
+    preflight::check_output_paths(project, out_root, iso_target, None, None)?;
     let standard = if project.settings.standard.eq_ignore_ascii_case("pal") {
         VideoStandard::Pal
     } else {
@@ -1084,10 +1396,12 @@ pub fn build_project(
         .iter()
         .filter(|m| m.domain.eq_ignore_ascii_case("VMGM"))
     {
+        checkpoint(BuildStep::ReadMenu(&m.name))?;
         vmgm_menus.push(compile_menu_spec(m, VmDomain::Vmgm, standard)?);
     }
     if vmgm_menus.is_empty() {
         vmgm_menus.push(MenuSpec {
+            layout: None,
             menu_id: 2,
             still_time: 0,
             pre_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
@@ -1109,30 +1423,28 @@ pub fn build_project(
             .iter()
             .filter(|m| m.domain.eq_ignore_ascii_case("VTSM") && m.vts.max(1) == vts_nr)
         {
+            checkpoint(BuildStep::ReadMenu(&m.name))?;
             menus.push(compile_menu_spec(m, VmDomain::Vtsm, standard)?);
         }
 
         let mut titles = Vec::new();
         for t in project.titles.iter().filter(|t| t.vts.max(1) == vts_nr) {
+            checkpoint(BuildStep::ReadTitle(&t.name))?;
             let video_es = if t.video_path.trim().is_empty() {
-                build_synthetic_mpeg2_stream(standard, 6, 12)
+                black_video(standard).to_vec()
             } else {
                 fs::read(t.video_path.trim())
                     .map_err(|e| format!("read title video `{}`: {e}", t.video_path))?
             };
             let mut audio_tracks = Vec::new();
+            let mut audio_ids = Vec::new();
             for tr in &t.audio_tracks {
                 if !tr.path.trim().is_empty() {
                     let bytes = fs::read(tr.path.trim())
                         .map_err(|e| format!("read audio `{}`: {e}", tr.path))?;
-                    audio_tracks.push((lang_code_2(&tr.language), bytes));
+                    audio_ids.push(tr.physical_index.unwrap_or(audio_tracks.len() as u8));
+                    audio_tracks.push((track_language(&tr.language), bytes));
                 }
-            }
-            if audio_tracks.is_empty() {
-                audio_tracks.push((
-                    lang_code_2(&project.settings.default_language),
-                    build_synthetic_ac3_stream(80),
-                ));
             }
             let mut spu_events = Vec::new();
             for (s_idx, tr) in t.subtitle_tracks.iter().enumerate() {
@@ -1143,7 +1455,7 @@ pub fn build_project(
                         .map_err(|e| format!("parse .sup `{}`: {e}", tr.path))?;
                     for ev in parsed {
                         spu_events.push(MuxSpuEvent {
-                            stream_idx: s_idx as u8,
+                            stream_idx: tr.physical_index.unwrap_or(s_idx as u8),
                             pts_offset_ticks: ev.pts_90khz,
                             packet: ev.packet,
                         });
@@ -1156,6 +1468,19 @@ pub fn build_project(
                 t.chapters.iter().map(|c| c.gop_index).collect()
             };
             titles.push(TitleSpec {
+                audio_ids,
+                subp_ids: t
+                    .subtitle_tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| t.physical_index.unwrap_or(i as u8))
+                    .collect(),
+                layout: load_layout(&t.navigation_path)?,
+                subtitle_languages: t
+                    .subtitle_tracks
+                    .iter()
+                    .map(|tr| track_language(&tr.language))
+                    .collect(),
                 video_es,
                 audio_tracks,
                 spu_events,
@@ -1167,20 +1492,13 @@ pub fn build_project(
             });
         }
         if titles.is_empty() {
-            titles.push(TitleSpec {
-                video_es: build_synthetic_mpeg2_stream(standard, 6, 12),
-                audio_tracks: vec![(*b"en", build_synthetic_ac3_stream(80))],
-                spu_events: Vec::new(),
-                chapter_gops: vec![0],
-                clut: None,
-                pre_script: String::new(),
-                post_script: "call_ss_vtsm(3, 1);".to_string(),
-                uop_ctl: PuoMask(0),
-            });
+            return Err(format!(
+                "VTS {vts_nr} has no titles; add a title or renumber the title sets"
+            ));
         }
 
         title_sets.push(VtsSpec {
-            language_code: lang_code_2(&project.settings.default_language),
+            language_code: menu_language(project, "VTSM", vts_nr)?,
             menus,
             titles,
         });
@@ -1191,36 +1509,53 @@ pub fn build_project(
         provider_id: project.settings.provider_id.clone(),
         standard,
         first_play_script: project.settings.first_play_script.clone(),
-        vmgm_language: lang_code_2(&project.settings.default_language),
+        vmgm_language: menu_language(project, "VMGM", 0)?,
         vmgm_menus,
         title_sets,
     };
 
-    let compiled = compile_disc(&disc_spec).map_err(|e| format!("compile disc: {e}"))?;
-    let out_root =
-        override_out_dir.unwrap_or_else(|| Path::new(project.settings.output_dir.trim()));
-    compiled
-        .write_video_ts(out_root)
+    let order: Vec<_> = project.titles.iter().map(|t| t.vts.max(1)).collect();
+    checkpoint(BuildStep::Compile)?;
+    let compiled = compile_disc_with_progress(&disc_spec, &order, |vts, title, done, total| {
+        checkpoint(BuildStep::Mux {
+            vts,
+            title,
+            done,
+            total,
+        })
+        .is_ok()
+    })
+    .map_err(|e| format!("compile disc: {e}"))?;
+    drop(disc_spec);
+    checkpoint(BuildStep::StageFiles)?;
+    let verification = compiled
+        .write_video_ts_checked(out_root, |staged| {
+            checkpoint(BuildStep::Verify).map_err(std::io::Error::other)?;
+            let report = verify_video_ts(staged);
+            if let Some(error) = report
+                .diagnostics
+                .iter()
+                .find(|d| d.severity == quark_verify::Severity::Error)
+            {
+                return Err(std::io::Error::other(format!(
+                    "{} at {}: {}",
+                    error.code, error.location, error.message
+                )));
+            }
+            checkpoint(BuildStep::Publish).map_err(std::io::Error::other)?;
+            Ok(report)
+        })
         .map_err(|e| format!("write VIDEO_TS to {}: {e}", out_root.display()))?;
     let video_ts_dir = out_root.join("VIDEO_TS");
-    let verification = verify_video_ts(&video_ts_dir);
 
-    let iso_target = override_iso_path.or_else(|| {
-        let s = project.settings.iso_path.trim();
-        if s.is_empty() {
-            None
-        } else {
-            Some(Path::new(s))
-        }
-    });
     let iso_written = if let Some(iso_path) = iso_target {
+        progress(BuildStep::MasterIso);
         if let Some(parent) = iso_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|e| format!("create iso dir: {e}"))?;
         }
-        let iso = build_dvd_iso(&compiled, 0);
-        iso.write_to_file(iso_path)
+        write_dvd_iso(&compiled, 0, iso_path)
             .map_err(|e| format!("write ISO {}: {e}", iso_path.display()))?;
         Some(iso_path.to_string_lossy().to_string())
     } else {
@@ -1237,33 +1572,78 @@ pub fn build_project(
     })
 }
 
+// Closed 12-picture GOPs, 720x480 at 30000/1001 or 720x576 at 25 fps, 16:9.
+fn black_video(standard: VideoStandard) -> &'static [u8] {
+    match standard {
+        VideoStandard::Ntsc => include_bytes!("../media/black_ntsc.m2v"),
+        VideoStandard::Pal => include_bytes!("../media/black_pal.m2v"),
+    }
+}
+
+fn load_layout(path: &str) -> Result<Option<quark_ifo::pgc_layout::PgcLayout>, String> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let data = fs::read(path).map_err(|e| format!("read navigation layout {path}: {e}"))?;
+    quark_ifo::pgc_layout::PgcLayout::parse(&data)
+        .map(Some)
+        .map_err(|e| format!("navigation layout {path}: {e}"))
+}
+
 fn compile_menu_spec(
     m: &ProjectMenu,
     domain: VmDomain,
     standard: VideoStandard,
 ) -> Result<MenuSpec, String> {
-    let menu_video = if m.video_path.trim().is_empty() {
-        build_synthetic_mpeg2_stream(standard, 1, 6)
+    let menu_video = if !m.video_path.trim().is_empty() {
+        Some(
+            fs::read(m.video_path.trim())
+                .map_err(|e| format!("read menu video `{}`: {e}", m.video_path))?,
+        )
+    } else if m.buttons.is_empty()
+        && m.overlay_image_path.is_empty()
+        && m.background_image_path.is_empty()
+    {
+        None
+    } else if !m.background_image_path.trim().is_empty() {
+        return Err(format!(
+            "Menu `{}` needs encoded video for its selected background image",
+            m.name
+        ));
     } else {
-        fs::read(m.video_path.trim())
-            .map_err(|e| format!("read menu video `{}`: {e}", m.video_path))?
+        let black = black_video(standard);
+        let info = analyze_mpeg2_video(black).map_err(|e| e.to_string())?;
+        Some(black[..info.gops[0].end_offset].to_vec())
     };
 
+    let mut layout = load_layout(&m.navigation_path)?;
+    let imported = layout.is_some();
     let mut buttons = Vec::with_capacity(m.buttons.len());
     for b in &m.buttons {
-        let cmd = compile_button_cmd(&b.command, domain)?;
+        let direction = |target: u8| if imported { target } else { target.max(1) };
+        let end = |start: u16, stop: u16| {
+            if imported {
+                stop
+            } else {
+                stop.max(start.saturating_add(4))
+            }
+        };
         buttons.push(ButtonInfo {
-            color_scheme: b.scheme.clamp(1, 3),
+            color_scheme: if imported {
+                b.scheme
+            } else {
+                b.scheme.clamp(1, 3)
+            },
             x_start: b.x1,
-            x_end: b.x2.max(b.x1.saturating_add(4)),
+            x_end: end(b.x1, b.x2),
             auto_action: false,
             y_start: b.y1,
-            y_end: b.y2.max(b.y1.saturating_add(4)),
-            up: b.up.max(1),
-            down: b.down.max(1),
-            left: b.left.max(1),
-            right: b.right.max(1),
-            command: cmd,
+            y_end: end(b.y1, b.y2),
+            up: direction(b.up),
+            down: direction(b.down),
+            left: direction(b.left),
+            right: direction(b.right),
+            command: compile_button_cmd(&b.command, domain)?,
         });
     }
     if buttons.len() > 36 {
@@ -1277,6 +1657,12 @@ fn compile_menu_spec(
         None
     } else {
         let btn_count = buttons.len() as u8;
+        // A forced PCI highlight overrides the pre-command on DVD players.
+        // Keep the two in agreement for authored menus with a fixed entry button.
+        let pre = compile_script(&m.pre_script, domain).map_err(|e| e.to_string())?;
+        let focus = (1..=btn_count)
+            .find(|&id| pre.as_slice() == [VmCommand::set_hl_btn(id)])
+            .unwrap_or(1);
         Some(Hli {
             gi: HliGi {
                 hli_ss: 1,
@@ -1288,7 +1674,7 @@ fn compile_menu_spec(
                 btn_offset: 0,
                 nr_of_buttons: btn_count,
                 nr_of_numeric_buttons: btn_count,
-                forced_selected_btn: 1,
+                forced_selected_btn: focus,
                 forced_activated_btn: 0,
             },
             color_schemes: [
@@ -1300,17 +1686,134 @@ fn compile_menu_spec(
         })
     };
 
-    let spu_events = build_menu_spu_events(m, standard)?;
+    if let Some(layout) = &mut layout {
+        // The designer exposes the first active button set. Apply edits to its repetitions,
+        // retaining all other program-specific commands and authored selection flags.
+        if let Some(first) = layout
+            .highlights
+            .iter()
+            .map(|h| &h.hli)
+            .find(|h| h.gi.hli_ss != 0)
+            .cloned()
+        {
+            for entry in &mut layout.highlights {
+                let src = &mut entry.hli;
+                if src.gi.hli_ss == 0 {
+                    continue;
+                }
+                if src.button_group(0) == first.button_group(0) {
+                    if let Some(edited) = &hli {
+                        let mut buttons = edited.buttons.clone();
+                        for (btn, original) in buttons.iter_mut().zip(&src.buttons) {
+                            btn.auto_action = original.auto_action;
+                        }
+                        if buttons.len() != usize::from(src.gi.nr_of_buttons) {
+                            src.gi.nr_of_buttons = buttons.len() as u8;
+                            src.gi.nr_of_numeric_buttons =
+                                src.gi.nr_of_numeric_buttons.min(src.gi.nr_of_buttons);
+                            if src.gi.forced_selected_btn > src.gi.nr_of_buttons {
+                                src.gi.forced_selected_btn = 0;
+                            }
+                            if src.gi.forced_activated_btn > src.gi.nr_of_buttons {
+                                src.gi.forced_activated_btn = 0;
+                            }
+                        }
+                        let groups = usize::from(src.gi.btn_md_groups.clamp(1, 3));
+                        let stride = 36 / groups;
+                        if buttons.len() > stride {
+                            return Err(format!(
+                                "menu {} exceeds {stride} buttons per display mode",
+                                m.name
+                            ));
+                        }
+                        if groups == 1 {
+                            src.buttons = buttons;
+                        } else {
+                            for group in 1..groups {
+                                for (i, edited) in buttons.iter().enumerate() {
+                                    let slot = &mut src.buttons[group * stride + i];
+                                    if let Some(original) = first.button_group(0).get(i) {
+                                        if edited.command != original.command {
+                                            slot.command = edited.command;
+                                        }
+                                        if edited.up != original.up {
+                                            slot.up = edited.up;
+                                        }
+                                        if edited.down != original.down {
+                                            slot.down = edited.down;
+                                        }
+                                        if edited.left != original.left {
+                                            slot.left = edited.left;
+                                        }
+                                        if edited.right != original.right {
+                                            slot.right = edited.right;
+                                        }
+                                    } else {
+                                        *slot = *edited;
+                                    }
+                                }
+                            }
+                            src.buttons[..buttons.len()].copy_from_slice(&buttons);
+                        }
+                    } else {
+                        *src = Hli::default();
+                    }
+                }
+                if src.color_schemes == first.color_schemes
+                    && let Some(edited) = &hli
+                {
+                    src.color_schemes = edited.color_schemes;
+                }
+            }
+        } else if hli.is_some() {
+            layout.highlights.clear();
+        }
+    }
+    let mut spu_events = build_menu_spu_events(m, standard)?;
+    for (idx, path) in &m.alternate_overlays {
+        let data = fs::read(path).map_err(|e| format!("read menu overlay {path}: {e}"))?;
+        for ev in parse_sup_stream(&data).map_err(|e| format!("parse menu overlay {path}: {e}"))? {
+            spu_events.push(MuxSpuEvent {
+                stream_idx: *idx,
+                pts_offset_ticks: ev.pts_90khz,
+                packet: ev.packet,
+            });
+        }
+    }
     Ok(MenuSpec {
+        layout,
         menu_id: m.menu_id,
         still_time: m.still_time,
         pre_script: m.pre_script.clone(),
         post_script: m.post_script.clone(),
-        video_es: Some(menu_video),
-        audio_es: None,
+        video_es: menu_video,
+        audio_es: if m.audio_path.is_empty() {
+            None
+        } else {
+            Some(
+                fs::read(&m.audio_path)
+                    .map_err(|e| format!("read menu audio {}: {e}", m.audio_path))?,
+            )
+        },
         hli,
         spu_events,
         clut: Some(m.clut),
         uop_ctl: PuoMask(0),
     })
+}
+
+#[cfg(test)]
+mod scene_menu_tests {
+    use super::*;
+
+    #[test]
+    fn authored_pci_agrees_with_fixed_parent_highlight() {
+        let mut menu = QuarkProject::default().menus.remove(0);
+        let mut second = menu.buttons[0].clone();
+        second.id = 2;
+        menu.buttons = vec![menu.buttons[0].clone(), second];
+        menu.pre_script = "set_hl_btn(2);".into();
+        let spec = compile_menu_spec(&menu, VmDomain::Vtsm, VideoStandard::Ntsc).unwrap();
+        assert_eq!(spec.hli.unwrap().gi.forced_selected_btn, 2);
+    }
 }

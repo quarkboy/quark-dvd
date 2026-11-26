@@ -107,6 +107,12 @@ pub fn plan_ilvu_interleaving(angles: &[AngleStreamSpec<'_>]) -> MuxResult<IlvuP
             )));
         }
         for (gi, g) in a.video_info.gops.iter().enumerate() {
+            if g.duration_ticks != angles[0].video_info.gops[gi].duration_ticks {
+                return Err(MuxError::InvalidInput(format!(
+                    "angle {} GOP {gi} ends at a different switch time",
+                    a.angle_nr
+                )));
+            }
             if !g.closed_gop {
                 return Err(MuxError::InvalidInput(format!(
                     "angle {} GOP {gi} is not closed_gop (required for seamless angle switching)",
@@ -225,6 +231,18 @@ pub fn mux_multi_angle_vob(angles: &[AngleStreamSpec<'_>]) -> MuxResult<MuxOutpu
         }
     }
 
+    let mut elapsed = 0u64;
+    let starts: Vec<_> = angles[0]
+        .video_info
+        .gops
+        .iter()
+        .map(|g| {
+            let start = elapsed;
+            elapsed += u64::from(g.duration_ticks);
+            start
+        })
+        .collect();
+
     // Pass 3: assemble interleaved VOB and patch every NV_PCK with exact LBN, SML_PBI, SML_AGLI, NSML_AGLI
     let mut vob_bytes = Vec::with_capacity((cursor as usize) * SECTOR_SIZE);
     let mut vobu_sectors = Vec::with_capacity(gop_count * n_angles);
@@ -241,6 +259,26 @@ pub fn mux_multi_angle_vob(angles: &[AngleStreamSpec<'_>]) -> MuxResult<MuxOutpu
                 nav.pci.nv_pck_lbn = cur_lbn;
                 nav.dsi.nv_pck_lbn = cur_lbn;
                 nav.dsi.vobu_c_idn = 1;
+                let elapsed = crate::ticks_to_dvd_time(starts[gi], nav.pci.e_eltm.frame_rate);
+                nav.pci.e_eltm = elapsed;
+                nav.dsi.c_eltm = elapsed;
+                let link = |target: usize| 0x8000_0000 | cur_lbn.abs_diff(grid_lbn[target][ai]);
+                let next = (gi + 1 < gop_count).then(|| link(gi + 1));
+                let prev = gi.checked_sub(1).map(link);
+                nav.dsi.next_vobu = next.unwrap_or(crate::VOBU_SRI_NONE);
+                nav.dsi.prev_vobu = prev.unwrap_or(crate::VOBU_SRI_NONE);
+                nav.dsi.next_video = next.unwrap_or(crate::VOBU_SRI_NO_VIDEO);
+                nav.dsi.prev_video = prev.unwrap_or(crate::VOBU_SRI_NO_VIDEO);
+                for (i, &offset) in crate::SRI_OFFSETS_90KHZ.iter().enumerate() {
+                    let next = starts.partition_point(|&t| t < starts[gi] + offset);
+                    if next < gop_count {
+                        nav.dsi.fwda[i] = link(next);
+                    }
+                    if let Some(t) = starts[gi].checked_sub(offset) {
+                        let prev = starts.partition_point(|&s| s <= t) - 1;
+                        nav.dsi.bwda[18 - i] = link(prev);
+                    }
+                }
                 nav.dsi.vobu_ea = cur_secs.saturating_sub(1);
                 nav.dsi.sml_pbi.category =
                     ilvu_flags::ILVU | ilvu_flags::UNIT_START | ilvu_flags::UNIT_END;
@@ -252,8 +290,8 @@ pub fn mux_multi_angle_vob(angles: &[AngleStreamSpec<'_>]) -> MuxResult<MuxOutpu
                     nav.dsi.sml_pbi.nxt_ilvu_sa = next_lbn.saturating_sub(cur_lbn);
                     nav.dsi.sml_pbi.nxt_ilvu_sz = next_secs.min(u32::from(u16::MAX)) as u16;
                 } else {
-                    nav.dsi.sml_pbi.nxt_ilvu_sa = 0;
-                    nav.dsi.sml_pbi.nxt_ilvu_sz = 0;
+                    nav.dsi.sml_pbi.nxt_ilvu_sa = u32::MAX;
+                    nav.dsi.sml_pbi.nxt_ilvu_sz = u16::MAX;
                 }
 
                 // Populate SML_AGLI[0..9] (seamless next-GOP angle jumps) & NSML_AGLI[0..9]
@@ -270,7 +308,7 @@ pub fn mux_multi_angle_vob(angles: &[AngleStreamSpec<'_>]) -> MuxResult<MuxOutpu
                         nav.pci.nsml_agli[slot] = delta;
                     } else {
                         nav.dsi.sml_agli[slot] = SmlAgliEntry {
-                            address: 0,
+                            address: 0x7fff_ffff,
                             size: 0,
                         };
                         nav.pci.nsml_agli[slot] = 0;
@@ -296,6 +334,7 @@ pub fn mux_multi_angle_vob(angles: &[AngleStreamSpec<'_>]) -> MuxResult<MuxOutpu
         .collect();
 
     Ok(MuxOutput {
+        duration_ticks: angles[0].video_info.total_duration_ticks,
         vob_bytes,
         vobu_sectors,
         cell_entries,

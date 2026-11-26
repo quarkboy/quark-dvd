@@ -244,7 +244,8 @@ pub fn extract_nav_graph_json(path: &Path) -> Result<String, String> {
             if idx == 0
                 && let Some(hli) = &vmgm_hli
             {
-                let btn_cmds: Vec<VmCommand> = hli.buttons.iter().map(|b| b.command).collect();
+                let btn_cmds: Vec<VmCommand> =
+                    hli.button_group(0).iter().map(|b| b.command).collect();
                 collect_edges_from_cmds(&id, "VMGM", 0, &btn_cmds, &vmg, &vts_list, &mut edges);
             }
             let label = if entry.is_entry_pgc() {
@@ -288,7 +289,8 @@ pub fn extract_nav_graph_json(path: &Path) -> Result<String, String> {
                 if idx == 0
                     && let Some(hli) = &vtsm_hli
                 {
-                    let btn_cmds: Vec<VmCommand> = hli.buttons.iter().map(|b| b.command).collect();
+                    let btn_cmds: Vec<VmCommand> =
+                        hli.button_group(0).iter().map(|b| b.command).collect();
                     collect_edges_from_cmds(
                         &id, "VTSM", vts_nr, &btn_cmds, &vmg, &vts_list, &mut edges,
                     );

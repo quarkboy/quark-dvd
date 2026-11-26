@@ -653,6 +653,22 @@ impl VmgIfo {
 
     /// Serializes `VIDEO_TS.IFO` with sector-aligned subtables and updated internal sector pointers.
     pub fn serialize(&self) -> SpecResult<Vec<u8>> {
+        self.serialize_with_vts_attributes(&[])
+    }
+
+    /// Builds VTS_ATRT from the serialized title-set management headers.
+    pub fn serialize_with_vts_attributes(&self, title_sets: &[&[u8]]) -> SpecResult<Vec<u8>> {
+        if !title_sets.is_empty()
+            && (title_sets.len() != usize::from(self.nr_of_title_sets)
+                || title_sets
+                    .iter()
+                    .any(|ifo| ifo.len() < SECTOR_SIZE || &ifo[..12] != DVD_VTS_ID))
+        {
+            return Err(SpecError::InvalidField {
+                context: "VTS_ATRT",
+                message: "title-set headers do not match VMG inventory".into(),
+            });
+        }
         let mut w = Writer::with_capacity(SECTOR_SIZE * 4);
         w.write_bytes(DVD_VMG_ID);
         w.write_u32(self.vmg_last_sector);
@@ -748,8 +764,12 @@ impl VmgIfo {
             w.patch_u32(off_start + i * 4, rel);
             // Minimal VTS_ATR entry (0x318 bytes = 792 bytes)
             w.write_u32(0x317);
-            w.write_u32(0); // vts_cat
-            w.write_zeros(0x310);
+            if let Some(ifo) = title_sets.get(i) {
+                w.write_bytes(&ifo[0x22..0x26]);
+                w.write_bytes(&ifo[0x100..0x410]);
+            } else {
+                w.write_zeros(0x314);
+            }
         }
         let atrt_last = (w.len() - atrt_start).saturating_sub(1) as u32;
         w.patch_u32(atrt_start + 4, atrt_last);

@@ -15,6 +15,7 @@ target/
 *.avi
 *.m2v
 !templates/**/*.m2v
+!crates/quark-project/media/black_*.m2v
 .DS_Store
 node_modules/
 dist/

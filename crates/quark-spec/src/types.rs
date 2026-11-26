@@ -424,7 +424,7 @@ impl SubpictureAttributes {
     pub fn rle(lang: [u8; 2]) -> Self {
         Self {
             coding_mode: 0,
-            language_present: true,
+            language_present: lang[0] != 0 || lang[1] != 0,
             language_code: lang,
             code_extension: 1,
         }

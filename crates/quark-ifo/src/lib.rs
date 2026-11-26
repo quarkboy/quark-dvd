@@ -2,15 +2,16 @@
 
 pub mod celltimes;
 pub mod fix_sectors;
+pub mod pgc_layout;
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use quark_es::audio::analyze_audio_auto;
 use quark_es::mpeg2::analyze_mpeg2_video;
-use quark_mux::{DEFAULT_INITIAL_PTM, MuxAudioTrack, MuxJob, MuxSpuEvent, mux_vob};
+use quark_mux::{DEFAULT_INITIAL_PTM, MuxAudioTrack, MuxJob, MuxSpuEvent};
 use quark_spec::ifo::{
     CellAddrEntry, CellAddrTable, MenuLanguageUnit, PgcEntry, PgciUt, Pgcit, PttEntry, TimeMap,
     TitleInfo, VmgIfo, VobuAddrMap, VtsIfo, VtsPttSrpt, VtsTmapti,
@@ -33,6 +34,7 @@ pub enum IfoError {
     InvalidSpec(String),
     Es(quark_es::EsError),
     Mux(quark_mux::MuxError),
+    MuxAt(String, quark_mux::MuxError),
     Vm(quark_vm::VmError),
     Spec(quark_spec::SpecError),
 }
@@ -64,6 +66,7 @@ impl fmt::Display for IfoError {
             Self::InvalidSpec(m) => write!(f, "invalid disc spec: {m}"),
             Self::Es(e) => write!(f, "{e}"),
             Self::Mux(e) => write!(f, "{e}"),
+            Self::MuxAt(object, e) => write!(f, "{object}: {e}"),
             Self::Vm(e) => write!(f, "{e}"),
             Self::Spec(e) => write!(f, "{e}"),
         }
@@ -79,6 +82,7 @@ pub type IfoResult<T> = Result<T, IfoError>;
 pub struct MenuSpec {
     /// Entry menu ID (`2` = Title Menu in VMGM; `3` = Root, `4` = Subp, `5` = Audio, `6` = Angle, `7` = PTT in VTSM; `0` = non-entry PGC).
     pub menu_id: u8,
+    pub layout: Option<pgc_layout::PgcLayout>,
     pub still_time: u8,
     pub pre_script: String,
     pub post_script: String,
@@ -98,10 +102,15 @@ pub struct MenuSpec {
 /// Specification for a single Title inside a VTS.
 #[derive(Debug, Clone)]
 pub struct TitleSpec {
+    pub audio_ids: Vec<u8>,
+    pub subp_ids: Vec<u8>,
+    pub layout: Option<pgc_layout::PgcLayout>,
     /// Elementary MPEG-1/2 video stream bytes.
     pub video_es: Vec<u8>,
     /// Elementary audio tracks (`(language_code, bytes)`).
     pub audio_tracks: Vec<([u8; 2], Vec<u8>)>,
+    /// Language of each logical subtitle track in stream-index order.
+    pub subtitle_languages: Vec<[u8; 2]>,
     /// Pre-encoded SPU events.
     pub spu_events: Vec<MuxSpuEvent>,
     /// 0-based GOP indices where chapters/cells begin (defaults to `[0]`).
@@ -156,15 +165,117 @@ pub struct CompiledDisc {
 impl CompiledDisc {
     /// Writes all compiled files into `root/VIDEO_TS/` (plus an empty `root/AUDIO_TS/`).
     pub fn write_video_ts(&self, root: &Path) -> io::Result<()> {
+        self.write_video_ts_checked(root, |_| Ok(()))
+    }
+
+    /// Validates the freshly written generation before replacing an existing directory.
+    pub fn write_video_ts_checked<T>(
+        &self,
+        root: &Path,
+        check: impl FnOnce(&Path) -> io::Result<T>,
+    ) -> io::Result<T> {
         let video_ts = root.join("VIDEO_TS");
         let audio_ts = root.join("AUDIO_TS");
-        fs::create_dir_all(&video_ts)?;
         fs::create_dir_all(&audio_ts)?;
-        for file in &self.files {
-            fs::write(video_ts.join(&file.name), &file.data)?;
+        let staging = root.join(".quark-video-ts-publish");
+        fs::create_dir(&staging).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot reserve {} for publication: {e}", staging.display()),
+            )
+        })?;
+        let new = staging.join("new");
+        let previous = staging.join("previous");
+        let result = (|| {
+            fs::create_dir(&new)?;
+            for file in &self.files {
+                if !is_authored_filename(&file.name) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid authored file name {}", file.name),
+                    ));
+                }
+                let mut output = fs::File::create_new(new.join(&file.name))?;
+                output.write_all(&file.data)?;
+                output.sync_all()?;
+            }
+            let checked = check(&new)?;
+            match fs::symlink_metadata(&video_ts) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    fs::rename(&new, &video_ts)?;
+                    return Ok(checked);
+                }
+                Ok(meta) if meta.is_dir() => (),
+                Ok(_) => return Err(io::Error::other("VIDEO_TS is not a directory")),
+                Err(e) => return Err(e),
+            }
+            for entry in fs::read_dir(&video_ts)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    return Err(io::Error::other(format!(
+                        "cannot preserve non-file entry {}",
+                        entry.path().display()
+                    )));
+                }
+                let name = entry.file_name();
+                if !name.to_str().is_some_and(is_authored_filename) {
+                    let target = new.join(name);
+                    if fs::hard_link(entry.path(), &target).is_err() {
+                        fs::copy(entry.path(), target)?;
+                    }
+                }
+            }
+            fs::rename(&video_ts, &previous)?;
+            if let Err(e) = fs::rename(&new, &video_ts) {
+                fs::rename(&previous, &video_ts).map_err(|restore| {
+                    io::Error::other(format!(
+                        "publish failed ({e}); previous VIDEO_TS saved at {}: {restore}",
+                        previous.display()
+                    ))
+                })?;
+                return Err(e);
+            }
+            fs::remove_dir_all(&previous)?;
+            Ok(checked)
+        })();
+        // Keep the previous generation available if restoring or cleaning it failed.
+        if !previous.try_exists()? {
+            fs::remove_dir_all(&staging)?;
         }
-        Ok(())
+        result
     }
+}
+
+fn is_authored_filename(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem == "VIDEO_TS" {
+        return matches!(extension, "IFO" | "BUP" | "VOB");
+    }
+    matches!(
+        stem.as_bytes(),
+        [
+            b'V',
+            b'T',
+            b'S',
+            b'_',
+            b'0'..=b'9',
+            b'0'..=b'9',
+            b'_',
+            b'0'..=b'9'
+        ]
+    ) && (extension == "VOB" || (stem.ends_with("_0") && matches!(extension, "IFO" | "BUP")))
+}
+
+fn check_stream_issues(issues: &[quark_es::ComplianceIssue]) -> Result<(), IfoError> {
+    if let Some(issue) = issues
+        .iter()
+        .find(|issue| issue.severity == quark_es::IssueSeverity::Error)
+    {
+        return Err(IfoError::InvalidSpec(issue.to_string()));
+    }
+    Ok(())
 }
 
 struct CompiledVts {
@@ -179,6 +290,20 @@ struct CompiledVts {
 
 /// Compiles a complete multi-VTS `DiscSpec` into sector-accurate `.IFO`, `.BUP`, and `.VOB` files.
 pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
+    compile_disc_in_title_order(spec, &[])
+}
+
+/// Compiles TT_SRPT in the supplied global title order. Each number selects the next local title in that VTS.
+pub fn compile_disc_in_title_order(spec: &DiscSpec, order: &[u8]) -> IfoResult<CompiledDisc> {
+    compile_disc_with_progress(spec, order, |_, _, _, _| true)
+}
+
+/// Reports VTS and title numbers, then completed and total VOBUs during the title mux.
+pub fn compile_disc_with_progress(
+    spec: &DiscSpec,
+    order: &[u8],
+    mut progress: impl FnMut(u8, usize, usize, usize) -> bool,
+) -> IfoResult<CompiledDisc> {
     if spec.title_sets.is_empty() || spec.title_sets.len() > usize::from(MAX_VTS_COUNT) {
         return Err(IfoError::InvalidSpec(format!(
             "title_sets count must be 1..={MAX_VTS_COUNT} (got {})",
@@ -239,7 +364,8 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
             )?;
 
         // Mux all titles in this VTS into a unified VTS title VOB stream
-        let mut combined_title_vob: Vec<u8> = Vec::new();
+        let mut title_vob_chunks = Vec::new();
+        let mut title_sectors = 0u32;
         let mut vts_c_adt_cells: Vec<CellAddrEntry> = Vec::new();
         let mut vts_vobu_sectors: Vec<u32> = Vec::new();
         let mut pgcit_entries: Vec<PgcEntry> = Vec::new();
@@ -248,28 +374,168 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
         let mut title_chapter_counts: Vec<u16> = Vec::new();
 
         let mut vts_video_attr = default_video_attr;
-        let mut vts_audio_attrs: Vec<AudioAttributes> = Vec::new();
-        let mut has_subp = false;
+        let original = vts_spec
+            .titles
+            .iter()
+            .filter_map(|t| t.layout.as_ref())
+            .find(|l| !l.audio_attrs.is_empty() || !l.subp_attrs.is_empty());
+        let mut vts_audio_attrs: Vec<AudioAttributes> =
+            original.map_or_else(Vec::new, |l| l.audio_attrs.clone());
+        let mut audio_seen = [false; 8];
+        let mut sub_seen = [false; 32];
+        let mut vts_subp_attrs = original.map_or_else(Vec::new, |l| l.subp_attrs.clone());
 
         for (t_idx, title) in vts_spec.titles.iter().enumerate() {
+            if !progress(vts_nr, t_idx + 1, 0, 0) {
+                return Err(quark_mux::MuxError::Cancelled.into());
+            }
             let vob_id = (t_idx + 1) as u16;
             let video_info = analyze_mpeg2_video(&title.video_es)?;
-            if t_idx == 0 {
-                vts_video_attr = video_info.to_video_attributes();
+            check_stream_issues(&video_info.issues)?;
+            let video_attr = video_info.to_video_attributes();
+            if video_info.standard != spec.standard || (t_idx > 0 && video_attr != vts_video_attr) {
+                return Err(IfoError::InvalidSpec(format!(
+                    "Incompatible video attributes in VTS {vts_nr} title {}",
+                    t_idx + 1
+                )));
             }
+            vts_video_attr = video_attr;
 
+            let source = title
+                .layout
+                .as_ref()
+                .filter(|l| !l.audio_attrs.is_empty() || !l.subp_attrs.is_empty());
+            let mut audio_control = [0u16; 8];
+            let mut subp_control = [0u32; 32];
             let mut parsed_audio = Vec::with_capacity(title.audio_tracks.len());
-            for (lang, bytes) in &title.audio_tracks {
+            for (i, (lang, bytes)) in title.audio_tracks.iter().enumerate() {
+                let physical = title.audio_ids.get(i).copied().unwrap_or(i as u8);
+                if physical >= 8 {
+                    return Err(IfoError::InvalidSpec("audio stream index exceeds 7".into()));
+                }
                 let info = analyze_audio_auto(bytes)?;
-                if t_idx == 0 {
-                    vts_audio_attrs.push(info.to_audio_attributes(*lang));
+                check_stream_issues(&info.issues)?;
+                let attr = info.to_audio_attributes(*lang);
+                let mut slots: Vec<_> = source
+                    .into_iter()
+                    .flat_map(|l| l.pgc.audio_control.iter().enumerate())
+                    .filter(|(_, c)| **c & 0x8700 == 0x8000 | u16::from(physical) << 8)
+                    .map(|(i, _)| i)
+                    .collect();
+                if slots.is_empty() {
+                    slots.push(usize::from(physical));
+                }
+                for slot in slots {
+                    audio_control[slot] = 0x8000 | u16::from(physical) << 8;
+                    if slot > vts_audio_attrs.len() {
+                        return Err(IfoError::InvalidSpec(
+                            "gap in logical audio stream table".into(),
+                        ));
+                    }
+                    if let Some(existing) = vts_audio_attrs.get_mut(slot) {
+                        if audio_seen[slot]
+                            && (existing.coding_mode != attr.coding_mode
+                                || existing.language_code != attr.language_code
+                                || existing.quantization != attr.quantization
+                                || existing.sample_rate_khz != attr.sample_rate_khz)
+                        {
+                            return Err(IfoError::InvalidSpec(format!(
+                                "Incompatible VTS {vts_nr} audio slot {}",
+                                slot + 1
+                            )));
+                        }
+                        let channels = if audio_seen[slot] {
+                            existing.channels.max(attr.channels)
+                        } else {
+                            attr.channels
+                        };
+                        *existing = AudioAttributes {
+                            channels,
+                            code_extension: existing.code_extension,
+                            application_info: existing.application_info,
+                            application_mode: existing.application_mode,
+                            ..attr
+                        };
+                    } else {
+                        vts_audio_attrs.push(attr);
+                    }
+                    audio_seen[slot] = true;
                 }
                 parsed_audio.push((bytes.as_slice(), info));
             }
-            if !title.spu_events.is_empty() {
-                has_subp = true;
+            let count = if title.subp_ids.is_empty() {
+                title
+                    .spu_events
+                    .iter()
+                    .map(|s| usize::from(s.stream_idx) + 1)
+                    .max()
+                    .unwrap_or(0)
+                    .max(title.subtitle_languages.len())
+            } else {
+                title.subp_ids.len()
+            };
+            for i in 0..count {
+                let physical = title.subp_ids.get(i).copied().unwrap_or(i as u8);
+                if physical >= 32 {
+                    return Err(IfoError::InvalidSpec(
+                        "subtitle stream index exceeds 31".into(),
+                    ));
+                }
+                let slots: Vec<_> = source
+                    .into_iter()
+                    .flat_map(|l| l.pgc.subp_control.iter().copied().enumerate())
+                    .filter(|(_, c)| {
+                        c & 0x8000_0000 != 0
+                            && [0, 8, 16, 24]
+                                .iter()
+                                .any(|s| ((c >> s) & 31) == u32::from(physical))
+                    })
+                    .collect();
+                let fallback = [(
+                    usize::from(physical),
+                    0x8000_0000 | (u32::from(physical) * 0x0101_0101),
+                )];
+                let mapped = if slots.is_empty() {
+                    &fallback[..]
+                } else {
+                    slots.as_slice()
+                };
+                for &(slot, control) in mapped {
+                    subp_control[slot] = control;
+                    let indexed = title
+                        .subtitle_languages
+                        .get(i)
+                        .copied()
+                        .unwrap_or(vts_spec.language_code);
+                    // One physical overlay can be shared by several logical languages.
+                    let lang = if mapped.len() > 1 {
+                        source
+                            .and_then(|l| l.subp_attrs.get(slot))
+                            .map_or(indexed, |a| a.language_code)
+                    } else {
+                        indexed
+                    };
+                    if slot > vts_subp_attrs.len() {
+                        return Err(IfoError::InvalidSpec(
+                            "gap in logical subtitle table".into(),
+                        ));
+                    }
+                    let attr = SubpictureAttributes::rle(lang);
+                    if let Some(existing) = vts_subp_attrs.get_mut(slot) {
+                        if sub_seen[slot] && existing.language_code != lang {
+                            return Err(IfoError::InvalidSpec(format!(
+                                "Conflicting language for VTS {vts_nr} subtitle {}",
+                                slot + 1
+                            )));
+                        }
+                        existing.language_code = lang;
+                        existing.language_present = attr.language_present;
+                    } else {
+                        vts_subp_attrs.push(attr);
+                    }
+                    sub_seen[slot] = true;
+                }
             }
-
             let audio_tracks: Vec<MuxAudioTrack<'_>> = parsed_audio
                 .iter()
                 .map(|(data, info)| MuxAudioTrack {
@@ -278,25 +544,63 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
                 })
                 .collect();
 
-            let base_sector = (combined_title_vob.len() / SECTOR_SIZE) as u32;
-            let mux_out = mux_vob(&MuxJob {
-                video_data: &title.video_es,
-                video_info: video_info.clone(),
-                audio_tracks,
-                spu_events: title.spu_events.clone(),
-                vob_id,
-                cell_start_gops: title.chapter_gops.clone(),
-                hli: None,
-                uop_ctl: title.uop_ctl,
-                initial_ptm: DEFAULT_INITIAL_PTM,
-            })?;
+            let mut cell_gops = title.chapter_gops.clone();
+            let mut program_gops = title.chapter_gops.clone();
+            if let Some(layout) = &title.layout {
+                layout.validate_cells(video_info.gops.len())?;
+                cell_gops.extend_from_slice(&layout.cell_start_gops);
+                for &cell in &layout.pgc.program_map {
+                    let gop = cell
+                        .checked_sub(1)
+                        .and_then(|c| layout.cell_start_gops.get(usize::from(c)))
+                        .ok_or_else(|| {
+                            IfoError::InvalidSpec("title program references missing cell".into())
+                        })?;
+                    program_gops.push(*gop);
+                }
+            }
+            cell_gops.push(0);
+            cell_gops.sort_unstable();
+            cell_gops.dedup();
+            program_gops.push(0);
+            program_gops.sort_unstable();
+            program_gops.dedup();
+            if cell_gops.len() > 255 {
+                return Err(IfoError::InvalidSpec("title exceeds 255 cells".into()));
+            }
+            let base_sector = title_sectors;
+            let mux_out = quark_mux::mux_vob_with_progress(
+                &MuxJob {
+                    video_data: &title.video_es,
+                    video_info: video_info.clone(),
+                    audio_tracks,
+                    spu_events: title.spu_events.clone(),
+                    vob_id,
+                    cell_start_gops: cell_gops.clone(),
+                    hli: None,
+                    uop_ctl: title.uop_ctl,
+                    initial_ptm: DEFAULT_INITIAL_PTM,
+                },
+                title
+                    .layout
+                    .as_ref()
+                    .map_or(&[][..], |l| l.highlights.as_slice()),
+                title
+                    .layout
+                    .as_ref()
+                    .filter(|l| l.cell_start_gops == cell_gops)
+                    .map_or(&[][..], |l| l.timing.as_slice()),
+                &title.audio_ids,
+                |done, total| progress(vts_nr, t_idx + 1, done, total),
+            )
+            .map_err(|e| IfoError::MuxAt(format!("VTS {vts_nr} title {}", t_idx + 1), e))?;
 
             // Patch absolute VTS-relative LBNs if base_sector > 0
             let mut vob_bytes = mux_out.vob_bytes;
             if base_sector > 0 {
                 patch_vob_lbn_offset(&mut vob_bytes, &mux_out.vobu_sectors, base_sector);
             }
-            combined_title_vob.extend_from_slice(&vob_bytes);
+            title_sectors += (vob_bytes.len() / SECTOR_SIZE) as u32;
 
             for &sec in &mux_out.vobu_sectors {
                 vts_vobu_sectors.push(base_sector + sec);
@@ -305,17 +609,16 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
             let total_dur = ticks_to_dvd_time(video_info.total_duration_ticks, frame_rate);
             let mut pgc = Pgc::dummy(total_dur);
             pgc.prohibited_ops = title.uop_ctl;
-            for (i, slot) in pgc
-                .audio_control
-                .iter_mut()
-                .enumerate()
-                .take(title.audio_tracks.len().min(8))
-            {
-                *slot = 0x8000 | ((i as u16) << 8);
+            if let Some(layout) = &title.layout {
+                pgc.next_pgc_nr = layout.pgc.next_pgc_nr;
+                pgc.prev_pgc_nr = layout.pgc.prev_pgc_nr;
+                pgc.goup_pgc_nr = layout.pgc.goup_pgc_nr;
+                pgc.pg_playback_mode = layout.pgc.pg_playback_mode;
+                pgc.still_time = layout.pgc.still_time;
+                pgc.prohibited_ops = layout.pgc.prohibited_ops;
             }
-            if !title.spu_events.is_empty() {
-                pgc.subp_control[0] = 0x8000_0000;
-            }
+            pgc.audio_control = audio_control;
+            pgc.subp_control = subp_control;
             if let Some(clut) = title.clut {
                 for (dst, &word) in pgc.palette.iter_mut().zip(&clut) {
                     *dst = quark_spec::types::YCbCrColor {
@@ -328,9 +631,22 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
             pgc.commands = PgcCommandTable {
                 pre_commands: compile_script(&title.pre_script, VmDomain::VtsTitle)?,
                 post_commands: compile_script(&title.post_script, VmDomain::VtsTitle)?,
-                cell_commands: Vec::new(),
+                cell_commands: title
+                    .layout
+                    .as_ref()
+                    .map_or_else(Vec::new, |l| l.pgc.commands.cell_commands.clone()),
             };
 
+            // Derive IFO cell times and the elapsed-time seek map from the emitted NAV packs.
+            let mut elapsed = vec![0u64];
+            for &sector in &mux_out.vobu_sectors {
+                let start = sector as usize * SECTOR_SIZE;
+                let nav = quark_spec::vob::NavPack::parse(&vob_bytes[start..start + SECTOR_SIZE])?;
+                let duration = nav.pci.vobu_e_ptm.wrapping_sub(nav.pci.vobu_s_ptm);
+                elapsed.push(elapsed.last().copied().unwrap() + u64::from(duration));
+            }
+            let total_ticks = *elapsed.last().unwrap();
+            pgc.playback_time = ticks_to_dvd_time(total_ticks, frame_rate);
             let mut ptts = Vec::new();
             for (c_idx, cell) in mux_out.cell_entries.iter().enumerate() {
                 let abs_start = base_sector + cell.start_sector;
@@ -342,16 +658,58 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
                     last_sector: abs_last,
                 });
                 let cell_num = (c_idx + 1) as u8;
-                pgc.program_map.push(cell_num);
-                pgc.cell_playback
-                    .push(CellPlayback::simple(abs_start, abs_last, total_dur));
+                if program_gops.binary_search(&cell_gops[c_idx]).is_ok() {
+                    pgc.program_map.push(cell_num);
+                }
+                let first = mux_out
+                    .vobu_sectors
+                    .partition_point(|&s| s < cell.start_sector);
+                let end = mux_out
+                    .vobu_sectors
+                    .partition_point(|&s| s <= cell.last_sector);
+                let duration = ticks_to_dvd_time(elapsed[end] - elapsed[first], frame_rate);
+                let mut playback = CellPlayback::simple(abs_start, abs_last, duration);
+                if let Some(l) = &title.layout {
+                    let original = l
+                        .cell_start_gops
+                        .partition_point(|&g| g <= cell_gops[c_idx])
+                        - 1;
+                    let mut cell_info = l.pgc.cell_playback[original];
+                    cell_info.first_sector = abs_start;
+                    cell_info.last_sector = abs_last;
+                    cell_info.first_ilvu_end_sector = 0;
+                    cell_info.playback_time = duration;
+                    if cell_gops.get(c_idx + 1) != l.cell_start_gops.get(original + 1) {
+                        cell_info.cell_cmd_nr = 0;
+                        cell_info.cell_still_time = 0;
+                    }
+                    playback = cell_info;
+                }
+                playback.last_vobu_start_sector = base_sector + mux_out.vobu_sectors[end - 1];
+                pgc.cell_playback.push(playback);
                 pgc.cell_position.push(CellPosition {
                     vob_id: cell.vob_id,
                     cell_id: cell.cell_id,
                 });
+            }
+            let mut chapters = if title.layout.is_some() {
+                title.chapter_gops.clone()
+            } else {
+                program_gops.clone()
+            };
+            if chapters.is_empty() {
+                chapters.push(0);
+            }
+            for gop in chapters {
+                let pgn = program_gops.binary_search(&gop).unwrap() + 1;
+                if pgn > pgc.program_map.len() {
+                    return Err(IfoError::InvalidSpec(
+                        "chapter lies outside title video".into(),
+                    ));
+                }
                 ptts.push(PttEntry {
                     pgcn: (t_idx + 1) as u16,
-                    pgn: u16::from(cell_num),
+                    pgn: pgn as u16,
                 });
             }
 
@@ -365,27 +723,21 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
             });
             tmaps.push(TimeMap {
                 time_unit: 1,
-                entries: mux_out
-                    .vobu_sectors
-                    .iter()
-                    .map(|&s| base_sector + s)
+                entries: (90_000..total_ticks)
+                    .step_by(90_000)
+                    .map(|t| {
+                        base_sector + mux_out.vobu_sectors[elapsed.partition_point(|&e| e <= t) - 1]
+                    })
                     .collect(),
             });
+            append_vob_segments(&mut title_vob_chunks, vob_bytes, MAX_VOB_FILE_SIZE as usize);
         }
 
-        // Split combined_title_vob at MAX_VOB_FILE_SIZE (1 GiB - 2048 bytes)
-        let title_vob_chunks = split_vob_1gib(&combined_title_vob);
         if title_vob_chunks.len() > 9 {
             return Err(IfoError::InvalidSpec(format!(
                 "VTS {vts_nr} exceeds 9 VOB segments (9 GiB max per VTS)"
             )));
         }
-
-        let vts_subp_attrs = if has_subp {
-            vec![SubpictureAttributes::rle(vts_spec.language_code)]
-        } else {
-            Vec::new()
-        };
 
         let mut vts_ifo = VtsIfo {
             vts_last_sector: 0,
@@ -425,7 +777,6 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
         let menu_sectors = vtsm_vob
             .as_ref()
             .map_or(0u32, |b| (b.len() / SECTOR_SIZE) as u32);
-        let title_sectors = (combined_title_vob.len() / SECTOR_SIZE) as u32;
         let intervening = menu_sectors + title_sectors;
         let bup_pre_gap = ECC_BLOCK_SECTORS.saturating_sub(vtsi_sectors + intervening);
 
@@ -466,6 +817,28 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
                 vts_start_sector: 0, // patched below
             });
         }
+    }
+
+    if titles.len() > usize::from(quark_spec::MAX_TITLE_COUNT) {
+        return Err(IfoError::InvalidSpec(
+            "DVD-Video permits at most 99 titles".into(),
+        ));
+    }
+    if !order.is_empty() {
+        if order.len() != titles.len() {
+            return Err(IfoError::InvalidSpec(
+                "global and local title counts differ".into(),
+            ));
+        }
+        let mut ordered = Vec::with_capacity(titles.len());
+        for &vts in order {
+            let index = titles
+                .iter()
+                .position(|title| title.vts_nr == vts)
+                .ok_or_else(|| IfoError::InvalidSpec(format!("no remaining title in VTS {vts}")))?;
+            ordered.push(titles.remove(index));
+        }
+        titles = ordered;
     }
 
     let mut vmg_ifo = VmgIfo {
@@ -516,7 +889,11 @@ pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
     for t in &mut vmg_ifo.titles {
         t.vts_start_sector = vts_starts[usize::from(t.vts_nr - 1)];
     }
-    let vmg_bytes = vmg_ifo.serialize()?;
+    let headers: Vec<_> = compiled_vts_list
+        .iter()
+        .map(|vts| vts.ifo_bytes.as_slice())
+        .collect();
+    let vmg_bytes = vmg_ifo.serialize_with_vts_attributes(&headers)?;
 
     // --- 4. Emit DiscFile list in strict DVD-Video physical sector order ---
     let mut files = Vec::new();
@@ -602,10 +979,15 @@ fn compile_menu_domain(
     let mut audio_attr = None;
     let mut vob_id = 0u16;
 
-    for m in menus {
-        let mut pgc = Pgc::dummy(zero_time);
+    for (menu_index, m) in menus.iter().enumerate() {
+        let mut pgc = m
+            .layout
+            .as_ref()
+            .map_or_else(|| Pgc::dummy(zero_time), |l| l.pgc.clone());
         pgc.still_time = m.still_time;
-        pgc.prohibited_ops = m.uop_ctl;
+        if m.layout.is_none() {
+            pgc.prohibited_ops = m.uop_ctl;
+        }
         if let Some(clut) = m.clut {
             for (dst, &word) in pgc.palette.iter_mut().zip(&clut) {
                 *dst = quark_spec::types::YCbCrColor {
@@ -618,7 +1000,7 @@ fn compile_menu_domain(
         pgc.commands = PgcCommandTable {
             pre_commands: compile_script(&m.pre_script, domain)?,
             post_commands: compile_script(&m.post_script, domain)?,
-            cell_commands: Vec::new(),
+            cell_commands: std::mem::take(&mut pgc.commands.cell_commands),
         };
 
         if let Some(vid_bytes) = &m.video_es {
@@ -641,17 +1023,34 @@ fn compile_menu_domain(
                 .collect();
 
             let base_sector = (combined_vob.len() / SECTOR_SIZE) as u32;
-            let mux_out = mux_vob(&MuxJob {
-                video_data: vid_bytes,
-                video_info: video_info.clone(),
-                audio_tracks,
-                spu_events: m.spu_events.clone(),
-                vob_id,
-                cell_start_gops: vec![0],
-                hli: m.hli.clone(),
-                uop_ctl: m.uop_ctl,
-                initial_ptm: DEFAULT_INITIAL_PTM,
-            })?;
+            let starts =
+                if let Some(layout) = m.layout.as_ref().filter(|l| !l.cell_start_gops.is_empty()) {
+                    layout.validate_cells(video_info.gops.len())?;
+                    layout.cell_start_gops.clone()
+                } else {
+                    vec![0]
+                };
+            let highlights = m
+                .layout
+                .as_ref()
+                .map_or(&[][..], |l| l.highlights.as_slice());
+            let mux_out = quark_mux::mux_vob_with_layout(
+                &MuxJob {
+                    video_data: vid_bytes,
+                    video_info: video_info.clone(),
+                    audio_tracks,
+                    spu_events: m.spu_events.clone(),
+                    vob_id,
+                    cell_start_gops: starts,
+                    hli: m.hli.clone(),
+                    uop_ctl: m.uop_ctl,
+                    initial_ptm: DEFAULT_INITIAL_PTM,
+                },
+                highlights,
+                m.layout.as_ref().map_or(&[][..], |l| l.timing.as_slice()),
+                &[],
+            )
+            .map_err(|e| IfoError::MuxAt(format!("{domain:?} menu PGC {}", menu_index + 1), e))?;
 
             let mut vob_bytes = mux_out.vob_bytes;
             if base_sector > 0 {
@@ -662,21 +1061,39 @@ fn compile_menu_domain(
                 vobu_sectors.push(base_sector + s);
             }
 
-            let dur = ticks_to_dvd_time(video_info.total_duration_ticks, frame_rate);
+            let dur = ticks_to_dvd_time(mux_out.duration_ticks, frame_rate);
             pgc.playback_time = dur;
-            if let Some(cell) = mux_out.cell_entries.first() {
+            let original_cells = std::mem::take(&mut pgc.cell_playback);
+            pgc.cell_position.clear();
+            if original_cells.is_empty() {
+                pgc.program_map = vec![1];
+            }
+            for (idx, cell) in mux_out.cell_entries.iter().enumerate() {
                 let abs_start = base_sector + cell.start_sector;
                 let abs_last = base_sector + cell.last_sector;
                 c_adt_cells.push(CellAddrEntry {
                     vob_id,
-                    cell_id: 1,
+                    cell_id: cell.cell_id,
                     start_sector: abs_start,
                     last_sector: abs_last,
                 });
-                pgc.program_map.push(1);
-                pgc.cell_playback
-                    .push(CellPlayback::simple(abs_start, abs_last, dur));
-                pgc.cell_position.push(CellPosition { vob_id, cell_id: 1 });
+                let mut playback = original_cells
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_else(|| CellPlayback::simple(abs_start, abs_last, dur));
+                playback.first_sector = abs_start;
+                playback.first_ilvu_end_sector = 0;
+                playback.last_sector = abs_last;
+                let last = mux_out
+                    .vobu_sectors
+                    .partition_point(|&s| s <= cell.last_sector)
+                    - 1;
+                playback.last_vobu_start_sector = base_sector + mux_out.vobu_sectors[last];
+                pgc.cell_playback.push(playback);
+                pgc.cell_position.push(CellPosition {
+                    vob_id,
+                    cell_id: cell.cell_id,
+                });
             }
         }
 
@@ -733,12 +1150,27 @@ fn compile_menu_domain(
     ))
 }
 
-fn split_vob_1gib(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let max_len = MAX_VOB_FILE_SIZE as usize;
-    if bytes.len() <= max_len {
-        return vec![bytes.to_vec()];
+fn append_vob_segments(files: &mut Vec<Vec<u8>>, mut title: Vec<u8>, limit: usize) {
+    if let Some(last) = files.last_mut()
+        && last.len() < limit
+    {
+        let take = (limit - last.len()).min(title.len());
+        last.extend_from_slice(&title[..take]);
+        if take == title.len() {
+            return;
+        }
+        files.extend(title[take..].chunks(limit).map(<[u8]>::to_vec));
+    } else if title.len() <= limit {
+        files.push(title);
+    } else {
+        let tail = title.split_off(limit);
+        files.push(title);
+        if tail.len() <= limit {
+            files.push(tail);
+        } else {
+            files.extend(tail.chunks(limit).map(<[u8]>::to_vec));
+        }
     }
-    bytes.chunks(max_len).map(<[u8]>::to_vec).collect()
 }
 
 fn patch_vob_lbn_offset(vob_bytes: &mut [u8], vobu_sectors: &[u32], base_sector: u32) {

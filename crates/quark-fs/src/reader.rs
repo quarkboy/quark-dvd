@@ -51,14 +51,13 @@ impl IsoReader {
         let mut has_nsr02 = false;
         for sec in 17..32u32 {
             if let Ok(s) = read_sector_raw(&mut file, sec)
-                && (&s[1..6] == b"NSR02" || &s[1..6] == b"NSR03")
+                && &s[1..6] == b"NSR02"
             {
                 has_nsr02 = true;
                 break;
             }
         }
-        let has_udf_avdp =
-            read_sector_raw(&mut file, 256).is_ok_and(|s| u16::from_le_bytes([s[0], s[1]]) == 2);
+        let has_udf_avdp = read_sector_raw(&mut file, 256).is_ok_and(|s| valid_tag(&s, 2, 256));
 
         let root_entries = read_iso_directory(&mut file, root_lba, root_size)?;
         let video_ts_dir = root_entries
@@ -86,10 +85,162 @@ impl IsoReader {
         })
     }
 
+    /// Checks this writer's UDF 1.02 physical-partition profile against the planned ISO extents.
+    pub fn check_mastered_inventory(&mut self, layout: &crate::IsoLayout) -> io::Result<()> {
+        let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
+        if !self.has_udf_vrs
+            || !self.has_udf_avdp
+            || self.total_sectors != layout.total_sectors
+            || self.file.metadata()?.len() != u64::from(layout.total_sectors) * SECTOR_SIZE as u64
+        {
+            return Err(invalid("invalid mastered volume or image length"));
+        }
+        let expected: std::collections::BTreeMap<_, _> = layout
+            .file_extents
+            .iter()
+            .map(|(name, lba, size)| (name.clone(), (*lba, *size)))
+            .collect();
+        let iso: std::collections::BTreeMap<_, _> = self
+            .video_ts_files
+            .iter()
+            .map(|e| (e.name.clone(), (e.lba, e.size)))
+            .collect();
+        if iso != expected || self.video_ts_files.len() != layout.file_extents.len() {
+            return Err(invalid("ISO directory differs from mastering manifest"));
+        }
+        let anchor = read_sector_raw(&mut self.file, 256)?;
+        let vds = le32(&anchor, 20);
+        let mut partition = None;
+        let mut fsd = None;
+        for offset in 0..le32(&anchor, 16) / SECTOR_SIZE as u32 {
+            let lba = vds
+                .checked_add(offset)
+                .ok_or_else(|| invalid("invalid VDS extent"))?;
+            let sector = read_sector_raw(&mut self.file, lba)?;
+            let tag = u16::from_le_bytes([sector[0], sector[1]]);
+            if !valid_tag(&sector, tag, lba) {
+                return Err(invalid("invalid volume descriptor tag"));
+            }
+            match tag {
+                5 => partition = Some(le32(&sector, 188)),
+                6 if sector[240..242] == [2, 1] => fsd = Some(le32(&sector, 252)),
+                8 => break,
+                _ => (),
+            }
+        }
+        let part = partition.ok_or_else(|| invalid("missing UDF partition"))?;
+        let fsd = fsd.ok_or_else(|| invalid("missing UDF 1.02 logical volume"))?;
+        let mut descriptor = |lbn: u32, id| {
+            let lba = part
+                .checked_add(lbn)
+                .ok_or_else(|| invalid("invalid partition address"))?;
+            let bytes = read_sector_raw(&mut self.file, lba)?;
+            if !valid_tag(&bytes, id, lbn) {
+                return Err(invalid("invalid partition descriptor tag"));
+            }
+            Ok(bytes)
+        };
+        let fsd = descriptor(fsd, 256)?;
+        let root = descriptor(le32(&fsd, 404), 261)?;
+        let root_files = mastered_directory(&mut self.file, part, &root, SECTOR_SIZE)?;
+        let audio_lbn = root_files
+            .get("AUDIO_TS")
+            .ok_or_else(|| invalid("missing UDF AUDIO_TS directory"))?;
+        let audio = read_partition_fe(&mut self.file, part, *audio_lbn)?;
+        if !mastered_directory(&mut self.file, part, &audio, SECTOR_SIZE)?.is_empty() {
+            return Err(invalid("unexpected AUDIO_TS entry"));
+        }
+        let video_lbn = root_files
+            .get("VIDEO_TS")
+            .ok_or_else(|| invalid("missing UDF VIDEO_TS directory"))?;
+        let video = read_partition_fe(&mut self.file, part, *video_lbn)?;
+        let max_len = 40
+            + layout
+                .file_extents
+                .iter()
+                .map(|(n, _, _)| (39 + n.len()).next_multiple_of(4))
+                .sum::<usize>();
+        let entries = mastered_directory(&mut self.file, part, &video, max_len)?;
+        if entries.len() != expected.len() {
+            return Err(invalid("UDF directory differs from mastering manifest"));
+        }
+        for (name, (lba, len)) in expected {
+            let lbn = entries
+                .get(&name)
+                .ok_or_else(|| invalid("missing file in UDF directory"))?;
+            let fe = read_partition_fe(&mut self.file, part, *lbn)?;
+            let length = u64::from_le_bytes(fe[56..64].try_into().unwrap());
+            let ad_len = le32(&fe, 172) as usize;
+            if length != u64::from(len)
+                || fe[27] != 5
+                || ad_len > SECTOR_SIZE - 176
+                || !ad_len.is_multiple_of(8)
+            {
+                return Err(invalid("invalid UDF file entry"));
+            }
+            let mut used = 0u32;
+            for ad in fe[176..176 + ad_len].as_chunks::<8>().0 {
+                let size = le32(ad, 0);
+                let start = part.checked_add(le32(ad, 4));
+                if size == 0
+                    || size >> 30 != 0
+                    || !used.is_multiple_of(SECTOR_SIZE as u32)
+                    || start != lba.checked_add(used / SECTOR_SIZE as u32)
+                    || size > len - used
+                {
+                    return Err(invalid("UDF file extent differs from mastering manifest"));
+                }
+                used += size;
+            }
+            if used != len {
+                return Err(invalid("incomplete UDF file allocation"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn find_file(&self, name: &str) -> Option<&IsoEntry> {
         self.video_ts_files
             .iter()
             .find(|e| e.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Sequential VOB sectors, seeking only when a new file extent starts.
+    pub fn vob_sectors(
+        &mut self,
+        names: &[String],
+    ) -> io::Result<impl Iterator<Item = io::Result<[u8; SECTOR_SIZE]>> + '_> {
+        let mut extents = names
+            .iter()
+            .map(|name| {
+                self.find_file(name)
+                    .cloned()
+                    .ok_or_else(|| io::Error::other(format!("missing {name}")))
+            })
+            .collect::<io::Result<Vec<_>>>()?
+            .into_iter();
+        let mut remaining = 0;
+        Ok(std::iter::from_fn(move || {
+            while remaining == 0 {
+                let entry = extents.next()?;
+                if !(entry.size as usize).is_multiple_of(SECTOR_SIZE) {
+                    return Some(Err(io::Error::other("unaligned VOB extent")));
+                }
+                if let Err(e) = self.sector_stream(entry.lba) {
+                    return Some(Err(e));
+                }
+                remaining = entry.size as usize / SECTOR_SIZE;
+            }
+            remaining -= 1;
+            let mut sector = [0; SECTOR_SIZE];
+            Some(self.file.read_exact(&mut sector).map(|()| sector))
+        }))
+    }
+
+    pub(crate) fn sector_stream(&mut self, lba: u32) -> io::Result<&mut File> {
+        self.file
+            .seek(SeekFrom::Start(u64::from(lba) * SECTOR_SIZE as u64))?;
+        Ok(&mut self.file)
     }
 
     /// Reads an entire `VIDEO_TS` file (intended for `.IFO`/`.BUP` or small menu `.VOB`s).
@@ -129,6 +280,79 @@ impl IsoReader {
             format!("relative VOB sector {rel_sector} out of bounds"),
         ))
     }
+}
+
+fn le32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn valid_tag(bytes: &[u8], id: u16, location: u32) -> bool {
+    if bytes.len() < 16 || bytes[..2] != id.to_le_bytes() || le32(bytes, 12) != location {
+        return false;
+    }
+    let len = usize::from(u16::from_le_bytes([bytes[10], bytes[11]]));
+    let checksum = bytes[..16]
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != 4)
+        .fold(0u8, |sum, (_, &b)| sum.wrapping_add(b));
+    bytes[4] == checksum
+        && bytes
+            .get(16..16 + len)
+            .is_some_and(|data| crate::udf_crc16(data).to_le_bytes() == bytes[8..10])
+}
+
+fn read_partition_fe(file: &mut File, partition: u32, lbn: u32) -> io::Result<[u8; SECTOR_SIZE]> {
+    let lba = partition
+        .checked_add(lbn)
+        .ok_or_else(|| io::Error::other("invalid file entry address"))?;
+    let fe = read_sector_raw(file, lba)?;
+    if !valid_tag(&fe, 261, lbn) {
+        return Err(io::Error::other("invalid UDF file entry tag"));
+    }
+    Ok(fe)
+}
+
+fn mastered_directory(
+    file: &mut File,
+    partition: u32,
+    fe: &[u8; SECTOR_SIZE],
+    limit: usize,
+) -> io::Result<std::collections::BTreeMap<String, u32>> {
+    let length = u64::from_le_bytes(fe[56..64].try_into().unwrap());
+    if fe[27] != 4 || length > limit as u64 || u64::from(le32(fe, 176)) != length {
+        return Err(io::Error::other("invalid UDF directory length"));
+    }
+    let start = le32(fe, 180);
+    file.seek(SeekFrom::Start(
+        (u64::from(partition) + u64::from(start)) * SECTOR_SIZE as u64,
+    ))?;
+    let mut buf = vec![0; length as usize];
+    file.read_exact(&mut buf)?;
+    let mut entries = std::collections::BTreeMap::new();
+    let mut pos = 0;
+    while pos < buf.len() {
+        let fid = &buf[pos..];
+        if fid.len() < 38 || !valid_tag(fid, 257, start + (pos / SECTOR_SIZE) as u32) {
+            return Err(io::Error::other("invalid UDF directory record"));
+        }
+        let begin = 38 + usize::from(u16::from_le_bytes([fid[36], fid[37]]));
+        let end = begin + usize::from(fid[19]);
+        let name = fid
+            .get(begin..end)
+            .ok_or_else(|| io::Error::other("truncated UDF file identifier"))?;
+        if fid[18] & 8 == 0 {
+            let data = name
+                .strip_prefix(&[8])
+                .ok_or_else(|| io::Error::other("invalid mastered filename encoding"))?;
+            let name = std::str::from_utf8(data).map_err(io::Error::other)?;
+            if entries.insert(name.to_string(), le32(fid, 24)).is_some() {
+                return Err(io::Error::other("duplicate UDF filename"));
+            }
+        }
+        pos += end.next_multiple_of(4);
+    }
+    Ok(entries)
 }
 
 fn read_sector_raw(file: &mut File, lba: u32) -> io::Result<[u8; SECTOR_SIZE]> {

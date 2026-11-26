@@ -26,7 +26,16 @@ pub struct SubtitleScript {
 
 /// Parses `HH:MM:SS:FF` (or `HH:MM:SS;FF`) timecode into 90 kHz DVD clock ticks.
 pub fn parse_timecode_90khz(tc: &str, standard: VideoStandard) -> EsResult<u64> {
-    let parts: Vec<&str> = tc.trim().split([':', ';']).collect();
+    let tc = tc.trim();
+    if standard == VideoStandard::Ntsc {
+        return crate::cc::parse_smpte_timecode_2997(tc)
+            .map(|f| f as u64 * 3003)
+            .ok_or_else(|| EsError::InvalidStream {
+                kind: "SUB-SCRIPT",
+                message: format!("invalid NTSC timecode `{tc}`"),
+            });
+    }
+    let parts: Vec<&str> = tc.split(':').collect();
     if parts.len() != 4 {
         return Err(EsError::InvalidStream {
             kind: "SUB-SCRIPT",
@@ -43,10 +52,13 @@ pub fn parse_timecode_90khz(tc: &str, standard: VideoStandard) -> EsResult<u64> 
     let mm = parse_u64(parts[1])?;
     let ss = parse_u64(parts[2])?;
     let ff = parse_u64(parts[3])?;
-    let ticks_per_frame: u64 = match standard {
-        VideoStandard::Ntsc => 3003,
-        VideoStandard::Pal => 3600,
-    };
+    if hh >= 24 || mm >= 60 || ss >= 60 || ff >= 25 {
+        return Err(EsError::InvalidStream {
+            kind: "SUB-SCRIPT",
+            message: format!("invalid PAL timecode `{tc}`"),
+        });
+    }
+    let ticks_per_frame = 3600;
     let total_secs = hh * 3600 + mm * 60 + ss;
     Ok(total_secs * 90_000 + ff * ticks_per_frame)
 }

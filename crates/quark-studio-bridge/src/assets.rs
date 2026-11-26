@@ -357,105 +357,25 @@ pub fn snap_chapters_json(
     celltimes_text: &str,
     standard: &str,
 ) -> Result<String, String> {
-    let std_enum = if standard.eq_ignore_ascii_case("pal") {
+    if !video_path.as_os_str().is_empty() {
+        return crate::chapter_preview::ChapterIndex::default().snap(video_path, celltimes_text);
+    }
+    let standard = if standard.eq_ignore_ascii_case("pal") {
         VideoStandard::Pal
     } else {
         VideoStandard::Ntsc
     };
-    let fps: u64 = if std_enum == VideoStandard::Pal {
-        25
-    } else {
-        30
-    };
-
-    let vid_bytes = if video_path.as_os_str().is_empty() {
-        build_synthetic_mpeg2_stream(std_enum, 10, 12)
-    } else {
-        fs::read(video_path).map_err(|e| format!("read video {}: {e}", video_path.display()))?
-    };
-    let info = analyze_mpeg2_video(&vid_bytes).map_err(|e| format!("analyze MPEG-2: {e}"))?;
-
-    let mut requested_frames: Vec<u64> = Vec::new();
-    for raw in celltimes_text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
-            continue;
-        }
-        if line.contains(':') {
-            let parts: Vec<&str> = line.split([':', ';']).collect();
-            if parts.len() == 4
-                && let (Ok(h), Ok(m), Ok(s), Ok(f)) = (
-                    parts[0].parse::<u64>(),
-                    parts[1].parse::<u64>(),
-                    parts[2].parse::<u64>(),
-                    parts[3].parse::<u64>(),
-                )
-                && let Some(secs) = h
-                    .checked_mul(3600)
-                    .and_then(|v| m.checked_mul(60).and_then(|mv| v.checked_add(mv)))
-                    .and_then(|v| v.checked_add(s))
-                && let Some(total) = secs.checked_mul(fps).and_then(|v| v.checked_add(f))
-            {
-                requested_frames.push(total);
-            }
-        } else if let Ok(frame_nr) = line.parse::<u64>() {
-            requested_frames.push(frame_nr);
-        }
-    }
-    if requested_frames.is_empty() {
-        requested_frames.push(0);
-    }
-
-    let mut gop_start_frames = Vec::with_capacity(info.gops.len());
-    let mut acc = 0u64;
-    for g in &info.gops {
-        gop_start_frames.push((acc, g.closed_gop));
-        acc += g.pictures.len() as u64;
-    }
-
-    let fmt_tc = |frame: u64| -> String {
-        let total_s = frame / fps;
-        let ff = frame % fps;
-        let hh = total_s / 3600;
-        let mm = (total_s % 3600) / 60;
-        let ss = total_s % 60;
-        format!("{hh:02}:{mm:02}:{ss:02}:{ff:02}")
-    };
-
-    let std_s = format!("{:?}", info.standard);
-    let mut w = JsonWriter::new();
-    w.object(|o| {
-        o.field("standard", std_s.as_str());
-        o.field("totalGops", info.gops.len());
-        o.field("totalFrames", info.total_frames);
-        o.field_array("chapters", |a| {
-            for (idx, &req) in requested_frames.iter().enumerate() {
-                let mut best_gop = 0usize;
-                let mut best_dist = u64::MAX;
-                for (gi, &(g_frame, _)) in gop_start_frames.iter().enumerate() {
-                    let dist = g_frame.abs_diff(req);
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best_gop = gi;
-                    }
-                }
-                let (snapped_frame, closed_gop) =
-                    gop_start_frames.get(best_gop).copied().unwrap_or((0, true));
-                let delta = snapped_frame.cast_signed() - req.cast_signed();
-                let req_tc = fmt_tc(req);
-                let snap_tc = fmt_tc(snapped_frame);
-                a.elem_object(|co| {
-                    co.field("index", idx + 1);
-                    co.field("requestedFrame", req);
-                    co.field("requestedTc", req_tc.as_str());
-                    co.field("gopIndex", best_gop);
-                    co.field("iframeNumber", snapped_frame);
-                    co.field("snappedTc", snap_tc.as_str());
-                    co.field("deltaFrames", delta);
-                    co.field("closedGop", closed_gop);
-                });
-            }
-        });
-    });
-    Ok(w.finish())
+    let bytes = build_synthetic_mpeg2_stream(standard, 10, 12);
+    let info = analyze_mpeg2_video(&bytes).map_err(|e| e.to_string())?;
+    let mut frames = 0_u64;
+    let starts: Vec<_> = info
+        .gops
+        .iter()
+        .map(|gop| {
+            let start = frames;
+            frames += gop.pictures.len() as u64;
+            (start, gop.closed_gop)
+        })
+        .collect();
+    crate::chapter_times::report(&starts, frames, info.frame_rate_code, celltimes_text)
 }

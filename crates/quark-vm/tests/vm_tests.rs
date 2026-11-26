@@ -196,3 +196,81 @@ fn vm_simulator_full_disc_navigation_flow() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn simulator_resolves_programs_to_cells_and_keeps_counter_mode() {
+    let dir = std::env::temp_dir().join(format!("quark_vm_program_{}", std::process::id()));
+    write_synthetic_disc(&dir, VideoStandard::Ntsc).unwrap();
+    let mut disc = DiscImage::load(&dir).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let pgc = &mut disc.vts_list[0].pgcit.entries[0].pgc;
+    pgc.program_map = vec![1, 4];
+    pgc.cell_playback.resize(4, pgc.cell_playback[0]);
+    pgc.commands.pre_commands.clear();
+    disc.vts_list[0].ptt_srpt.titles[0] = vec![
+        quark_spec::ifo::PttEntry { pgcn: 1, pgn: 1 },
+        quark_spec::ifo::PttEntry { pgcn: 1, pgn: 2 },
+    ];
+    for link in [
+        LinkOp::Pgn { pgn: 2, button: 0 },
+        LinkOp::Pttn { pttn: 2, button: 0 },
+    ] {
+        let mut image = disc.clone();
+        image.vmg.first_play_pgc.commands.pre_commands = [
+            Instruction::SetSystem {
+                op: SetSystemOp::SetGprmMode {
+                    dst_gprm: 2,
+                    src: Operand::Imm(11),
+                    counter_mode: true,
+                },
+                link: None,
+                cond: None,
+            },
+            Instruction::Set {
+                dst_gprm: 0,
+                op: SetOp::Div,
+                src: Operand::Imm(0),
+                cond: None,
+                link: None,
+            },
+            Instruction::Set {
+                dst_gprm: 1,
+                op: SetOp::Mod,
+                src: Operand::Imm(0),
+                cond: None,
+                link: None,
+            },
+            Instruction::JumpCall {
+                op: JumpCallOp::JumpTt(1),
+                cond: None,
+            },
+        ]
+        .into_iter()
+        .map(|i| encode(i).unwrap())
+        .collect();
+        image.vts_list[0].pgcit.entries[0].pgc.commands.pre_commands =
+            vec![encode(Instruction::Link { link, cond: None }).unwrap()];
+        let mut sim = VmSimulator::new(image);
+        sim.boot().unwrap();
+        assert_eq!((sim.current_cell, sim.sprm[7]), (4, 2));
+        assert_eq!(&sim.gprm[..2], &[u16::MAX; 2]);
+        sim.advance_time(3);
+        assert_eq!(sim.gprm[2], 14);
+    }
+}
+
+#[test]
+fn imported_compound_menu_instructions_keep_their_link_and_line_number() {
+    use quark_spec::vm::VmCommand;
+    let cmds = [
+        0x5604_0000_0c00_0007_u64,
+        0x5106_0081_8000_0003,
+        0x5604_0000_1000_0007,
+    ]
+    .map(|v| VmCommand(v.to_be_bytes()));
+    for command in cmds {
+        let script = quark_vm::decompile::decompile_to_qvm(&[command], None);
+        assert_eq!(compile_script(&script, VmDomain::Vtsm).unwrap(), [command]);
+    }
+    assert!(compile_script("dvd_command(123);", VmDomain::Vtsm).is_err());
+}

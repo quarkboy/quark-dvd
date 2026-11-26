@@ -11,9 +11,29 @@ use crate::util::DVD5_MAX_SECTORS;
 
 /// Runs `quark-verify` on a `VIDEO_TS` directory or `.iso`/`.img` and returns a JSON diagnostic payload.
 pub fn verify_disc_json(path: &Path) -> String {
-    let report = verify_video_ts(path);
+    verify_disc_json_mode(path, false)
+}
+
+pub(crate) fn verify_disc_json_mode(path: &Path, deep: bool) -> String {
+    let iso = path.is_file()
+        && path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("iso") || s.eq_ignore_ascii_case("img"));
+    let report = if iso {
+        quark_verify::verify_iso_image_mode(path, deep)
+    } else {
+        verify_video_ts(path)
+    };
+    let coverage = if iso && !deep {
+        "ISO structure and cell starts"
+    } else if iso {
+        "ISO structure and full VOB scan"
+    } else {
+        "VIDEO_TS structure and full VOB scan"
+    };
     let mut w = JsonWriter::new();
     w.object(|o| {
+        o.field("coverage", coverage);
         o.field("ok", report.is_ok());
         o.field("errors", report.error_count());
         o.field("warnings", report.warning_count());
@@ -138,12 +158,56 @@ fn format_disc_inspect_json(vmg: &VmgIfo, vts_list: &[Option<VtsIfo>]) -> String
     w.finish()
 }
 
+pub(crate) fn preflight_project_json(
+    project: &quark_project::QuarkProject,
+    reference: Option<&Path>,
+    document: Option<&Path>,
+) -> String {
+    let (revision, stream_bytes) = crate::build_record::revision(project);
+    let findings = quark_project::preflight::check_project(project, reference, document);
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("revision", revision.as_str());
+        o.field("streamBytes", stream_bytes);
+        o.field_array("findings", |a| {
+            for f in &findings {
+                a.elem_object(|row| {
+                    row.field("severity", f.severity);
+                    row.field("object", f.object);
+                    row.field("id", f.id.as_str());
+                    row.field("field", f.field);
+                    row.field("button", f.button.map(u64::from));
+                    row.field("path", f.path.as_deref());
+                    row.field("message", f.message.as_str());
+                });
+            }
+        });
+    });
+    w.finish()
+}
+
 /// Builds a complete DVD-Video disc from a `.quark.json` v2 project payload.
 pub fn build_project_json(project_json: &str) -> Result<String, String> {
     let project = quark_project::QuarkProject::from_json_str(project_json)?;
-    let res = quark_project::build_project(&project, None, None)?;
+    build_parsed_project_json(&project, |_| true)
+}
+
+pub(crate) fn build_parsed_project_json(
+    project: &quark_project::QuarkProject,
+    progress: impl FnMut(quark_project::BuildStep<'_>) -> bool,
+) -> Result<String, String> {
+    let (revision, _) = crate::build_record::revision(project);
+    let res = quark_project::build_project_with_progress(project, None, None, progress)?;
+    let iso = res.iso_path.as_deref().map(Path::new);
+    let (folder_stamp, iso_stamp) =
+        crate::build_record::output_stamps(Path::new(&res.video_ts_dir), iso);
+    let iso_bytes = iso.and_then(|p| p.metadata().ok()).map(|m| m.len());
     let mut w = JsonWriter::new();
     w.object(|o| {
+        o.field("revision", revision.as_str());
+        o.field("folderStamp", folder_stamp.as_deref());
+        o.field("isoStamp", iso_stamp.as_deref());
+        o.field("isoBytes", iso_bytes);
         o.field("ok", res.verification.is_ok());
         o.field("volumeId", res.volume_id.as_str());
         o.field("videoTsDir", res.video_ts_dir.as_str());

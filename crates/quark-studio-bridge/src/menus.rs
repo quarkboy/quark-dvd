@@ -64,7 +64,7 @@ pub fn extract_menus_json(path: &Path) -> Result<String, String> {
             if let Ok(sec) = src.read_vob_sector(&vobs, cell.start_sector)
                 && let Ok(nav) = NavPack::parse(&sec)
                 && nav.pci.hli.gi.hli_ss == 1
-                && !nav.pci.hli.buttons.is_empty()
+                && !nav.pci.hli.button_group(0).is_empty()
             {
                 pages.push((
                     "VMGM",
@@ -88,7 +88,7 @@ pub fn extract_menus_json(path: &Path) -> Result<String, String> {
                 if let Ok(sec) = src.read_vob_sector(&vobs, cell.start_sector)
                     && let Ok(nav) = NavPack::parse(&sec)
                     && nav.pci.hli.gi.hli_ss == 1
-                    && !nav.pci.hli.buttons.is_empty()
+                    && !nav.pci.hli.button_group(0).is_empty()
                 {
                     pages.push((
                         "VTSM",
@@ -131,12 +131,12 @@ fn write_menu_page(
     let label = if vts_nr == 0 {
         format!(
             "VMGM Menu (VOB {vob_id} / Cell {cell_id} · {} btn)",
-            hli.buttons.len()
+            hli.button_group(0).len()
         )
     } else {
         format!(
             "VTS_{vts_nr:02} Menu (VOB {vob_id} / Cell {cell_id} · {} btn)",
-            hli.buttons.len()
+            hli.button_group(0).len()
         )
     };
     a.elem_object(|mo| {
@@ -148,7 +148,7 @@ fn write_menu_page(
         mo.field("cellId", cell_id);
         mo.field("standard", std_str);
         mo.field_array("buttons", |ba| {
-            for (idx, b) in hli.buttons.iter().enumerate() {
+            for (idx, b) in hli.button_group(0).iter().enumerate() {
                 let btn_id = idx + 1;
                 let btn_label = format!("Button {btn_id}");
                 let cmd_str = disasm_cmd(b.command);

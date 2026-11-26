@@ -15,6 +15,7 @@ use crate::{VmDomain, VmError, VmResult};
 #[derive(Debug)]
 enum PendingInst {
     Ready(Instruction),
+    Encoded(VmCommand),
     GotoLabel {
         label: String,
         cond: Option<Condition>,
@@ -44,6 +45,22 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
         }
         let stmt = stripped.trim_end_matches(';').trim();
         if stmt.is_empty() {
+            continue;
+        }
+
+        // One on-disc instruction, including compound operations without a script spelling.
+        if let Some(hex) = stmt
+            .strip_prefix("dvd_command(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let value = (hex.len() == 16 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                .then(|| u64::from_str_radix(hex, 16).ok())
+                .flatten()
+                .ok_or_else(|| VmError::CompileError {
+                    line: line_no,
+                    message: "dvd_command requires exactly 16 hexadecimal digits".into(),
+                })?;
+            pending.push(PendingInst::Encoded(VmCommand(value.to_be_bytes())));
             continue;
         }
 
@@ -119,6 +136,10 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
     for item in pending {
         let inst = match item {
             PendingInst::Ready(i) => i,
+            PendingInst::Encoded(command) => {
+                out.push(command);
+                continue;
+            }
             PendingInst::GotoLabel {
                 label,
                 cond,

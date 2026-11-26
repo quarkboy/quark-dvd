@@ -358,6 +358,9 @@ struct PlannedPic {
 
 /// Streaming source of 4:2:0 YUV frames supporting constant-memory 2-pass VBR encoding.
 pub trait FrameSource {
+    fn frame_rate(&self) -> Option<(u32, u32)> {
+        None
+    }
     fn width(&self) -> u32;
     fn height(&self) -> u32;
     fn rewind(&mut self) -> Mpeg2Result<()>;
@@ -365,6 +368,9 @@ pub trait FrameSource {
 }
 
 impl<R: BufRead + Seek> FrameSource for Y4mStreamReader<R> {
+    fn frame_rate(&self) -> Option<(u32, u32)> {
+        Some((self.fps_num(), self.fps_den()))
+    }
     fn width(&self) -> u32 {
         self.width()
     }
@@ -380,6 +386,9 @@ impl<R: BufRead + Seek> FrameSource for Y4mStreamReader<R> {
 }
 
 impl FrameSource for ProcessY4mSource {
+    fn frame_rate(&self) -> Option<(u32, u32)> {
+        Some(self.frame_rate())
+    }
     fn width(&self) -> u32 {
         self.width()
     }
@@ -395,6 +404,9 @@ impl FrameSource for ProcessY4mSource {
 }
 
 impl FrameSource for AutoFrameSource {
+    fn frame_rate(&self) -> Option<(u32, u32)> {
+        Some(self.frame_rate())
+    }
     fn width(&self) -> u32 {
         self.width()
     }
@@ -721,6 +733,18 @@ impl Mpeg2Encoder {
         out: &mut W,
         observer: &mut O,
     ) -> Mpeg2Result<EncodeStats> {
+        if let Some((num, den)) = source.frame_rate() {
+            let (target_num, target_den): (u64, u64) = match self.config.standard {
+                VideoStandard::Ntsc2997 => (30_000, 1001),
+                VideoStandard::Pal25 => (25, 1),
+                VideoStandard::NtscFilm23976Pulldown => (24_000, 1001),
+            };
+            if u64::from(num) * target_den != target_num * u64::from(den) {
+                return Err(Mpeg2Error::InvalidInput(format!(
+                    "source frame rate {num}/{den} differs from preset {target_num}/{target_den}; convert cadence before encoding"
+                )));
+            }
+        }
         let width = source.width() as usize;
         let height = source.height() as usize;
         if width == 0
@@ -973,7 +997,6 @@ impl Mpeg2Encoder {
         let mut vbv_level: i64 = (DVD_VBV_BUFFER_BITS * 3) / 4; // Start 75% full
         let mut min_vbv_bits = vbv_level;
         let mut max_vbv_bits = vbv_level;
-        let mut vbv_underflows = 0usize;
         let mut vbv_reencodes = 0usize;
 
         let mut fwd_ref: Option<Arc<Yuv420Frame>> = None;
@@ -1093,7 +1116,7 @@ impl Mpeg2Encoder {
                 max_vbv_bits = max_vbv_bits.max(vbv_level);
 
                 let vbv_max_pic_bits =
-                    (vbv_level - gop_hdr_bits - VBV_SAFETY_FLOOR_BITS).max(24_000) as usize;
+                    (vbv_level - gop_hdr_bits - VBV_SAFETY_FLOOR_BITS).max(0) as usize;
                 let fps_window = fps.round() as usize;
                 let recent_bits: usize = pic_bits_history
                     .iter()
@@ -1101,14 +1124,14 @@ impl Mpeg2Encoder {
                     .take(fps_window.saturating_sub(1))
                     .sum();
                 let window_cap_bits = (cfg.max_bitrate_bps as usize)
-                    .saturating_sub(recent_bits + gop_hdr_bits as usize)
-                    .max(24_000);
+                    .saturating_sub(recent_bits + gop_hdr_bits as usize);
                 let hard_max_bits = vbv_max_pic_bits.min(window_cap_bits);
 
                 let drift = ((cum_actual_bits - cum_target_bits) / (avg_bits_per_frame * 8.0))
                     .clamp(-0.45, 0.45);
                 let desired_bits = ((target_bits[step] * (1.0 - drift)).round() as usize)
-                    .clamp(8_000, hard_max_bits);
+                    .max(8_000)
+                    .min(hard_max_bits);
 
                 let pt_idx = (pic.pic_type - 1) as usize;
                 let frame_x = if cfg.two_pass {
@@ -1154,23 +1177,30 @@ impl Mpeg2Encoder {
                         vbv_reencode_wall_ms += t0.elapsed().as_secs_f64() * 1000.0;
                     }
                     let bits = bytes.len() * 8;
-                    if bits <= hard_max_bits || q_code >= 31 || attempt >= 5 {
+                    if bits <= hard_max_bits {
                         break (bytes, recon, q_code);
+                    }
+                    if q_code == 31 || hard_max_bits == 0 {
+                        return Err(Mpeg2Error::InvalidInput(format!(
+                            "picture {} needs {bits} bits at quantizer {q_code}, exceeding its {hard_max_bits}-bit budget; increase the bitrate or reduce picture detail",
+                            pic.display_idx
+                        )));
                     }
                     vbv_reencodes += 1;
                     attempt += 1;
                     let ratio = (bits as f64) / (hard_max_bits as f64);
                     let cur_qs = f64::from(NON_LINEAR_QSCALE[q_code]);
                     let next_qs = (cur_qs * ratio * 1.15).max(cur_qs + 2.0);
-                    q_code = q_scale_to_code(next_qs).max(q_code + 1).min(31);
+                    q_code = if attempt >= 5 {
+                        31
+                    } else {
+                        q_scale_to_code(next_qs).max(q_code + 1).min(31)
+                    };
                 };
 
                 let pic_bits = (pic_bytes.len() * 8) as i64;
                 vbv_level -= gop_hdr_bits + pic_bits;
-                if vbv_level < 0 {
-                    vbv_underflows += 1;
-                    vbv_level = 0;
-                }
+                debug_assert!(vbv_level >= 0);
                 min_vbv_bits = min_vbv_bits.min(vbv_level);
 
                 let used_qs = f64::from(NON_LINEAR_QSCALE[used_q_code]);
@@ -1248,7 +1278,7 @@ impl Mpeg2Encoder {
             peak_1s_bitrate_bps: peak_1s_bits as u32,
             min_vbv_bits,
             max_vbv_bits,
-            vbv_underflows,
+            vbv_underflows: 0,
             vbv_reencodes,
             avg_q_scale: (sum_q_scale / (total_frames as f64)) as f32,
             avg_psnr_y: sum_psnr_y / (total_frames as f64),

@@ -7,18 +7,7 @@ use quark_json::JsonWriter;
 
 use crate::util::ensure_parent_dir;
 
-/// Strips Windows verbatim UNC prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\...` -> `\\...`)
-/// produced by `fs::canonicalize` so paths work cleanly with `ffmpeg`, `vspipe`, and UI fields.
-pub fn clean_display_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        raw.into_owned()
-    }
-}
+pub use quark_project::clean_display_path;
 
 /// Returns a writable user directory (`Documents` if present, else home, else current working dir).
 /// Avoids writing into read-only install directories like `C:\Program Files\Quark DVD Studio\`.
@@ -270,52 +259,15 @@ pub fn list_templates_json(configured: Option<&Path>) -> String {
     w.finish()
 }
 
-fn resolve_rel_path(base_dir: &Path, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let p = Path::new(trimmed);
-    if p.is_absolute() {
-        return trimmed.to_string();
-    }
-    let joined = base_dir.join(p);
-    fs::canonicalize(&joined)
-        .map_or_else(|_| clean_display_path(&joined), |c| clean_display_path(&c))
-}
-
 /// Loads a `.quark.json` project file and resolves relative asset paths against its directory.
 /// When `redirect_outputs` is `true` (for read-only bundled templates), redirects `outputDir`
 /// and `isoPath` into the user's writable `<Documents>/QuarkDVD/<template_id>/` folder.
 pub fn load_project_resolved(path: &Path, redirect_outputs: bool) -> Result<String, String> {
     let raw = load_text_file(path)?;
-    let Ok(mut proj) = quark_project::QuarkProject::from_json_str(&raw) else {
-        // Legacy v1 or custom JSON: pass through verbatim for frontend normalizer
-        return Ok(raw);
-    };
+    let mut proj = quark_project::QuarkProject::from_json_str(&raw)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
-    for asset in &mut proj.assets {
-        asset.path = resolve_rel_path(base_dir, &asset.path);
-    }
-    for menu in &mut proj.menus {
-        menu.video_path = resolve_rel_path(base_dir, &menu.video_path);
-        menu.background_image_path = resolve_rel_path(base_dir, &menu.background_image_path);
-        menu.overlay_image_path = resolve_rel_path(base_dir, &menu.overlay_image_path);
-        for btn in &mut menu.buttons {
-            btn.image_path = resolve_rel_path(base_dir, &btn.image_path);
-        }
-    }
-    for title in &mut proj.titles {
-        title.video_path = resolve_rel_path(base_dir, &title.video_path);
-        for a in &mut title.audio_tracks {
-            a.path = resolve_rel_path(base_dir, &a.path);
-        }
-        for s in &mut title.subtitle_tracks {
-            s.path = resolve_rel_path(base_dir, &s.path);
-        }
-    }
-
+    proj.resolve_paths(base_dir);
     if redirect_outputs {
         let slug = base_dir.file_name().map_or_else(
             || "template".to_string(),
@@ -324,17 +276,89 @@ pub fn load_project_resolved(path: &Path, redirect_outputs: bool) -> Result<Stri
         let out_root = default_user_dir().join("QuarkDVD").join(&slug);
         proj.settings.output_dir = clean_display_path(&out_root.join("build"));
         proj.settings.iso_path = clean_display_path(&out_root.join(format!("{slug}.iso")));
-    } else {
-        proj.settings.output_dir = resolve_rel_path(base_dir, &proj.settings.output_dir);
-        proj.settings.iso_path = resolve_rel_path(base_dir, &proj.settings.iso_path);
     }
 
     Ok(proj.to_json_pretty())
 }
 
+/// Look for exact filenames under one user-selected folder. Directory symlinks are
+/// intentionally left out to avoid escaping that folder or traversing a cycle.
+pub(crate) fn find_relink_candidates(folder: &Path, paths: &[&str]) -> Result<String, String> {
+    let root = folder
+        .canonicalize()
+        .map_err(|e| format!("Open {}: {e}", folder.display()))?;
+    let filename = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    let mut matches: std::collections::BTreeMap<_, Vec<String>> =
+        paths.iter().map(|p| (filename(p), vec![])).collect();
+    let mut pending = vec![root.clone()];
+    let mut unreadable = 0usize;
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root => return Err(format!("Read {}: {e}", dir.display())),
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                unreadable += 1;
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                unreadable += 1;
+                continue;
+            };
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if let Some(candidates) =
+                matches.get_mut(&entry.file_name().to_string_lossy().to_lowercase())
+                && (kind.is_file() || (kind.is_symlink() && entry.path().is_file()))
+            {
+                candidates.push(clean_display_path(&entry.path()));
+            }
+        }
+    }
+    for options in matches.values_mut() {
+        options.sort();
+    }
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("unreadable", unreadable);
+        o.field_array("files", |a| {
+            for p in paths {
+                a.elem_object(|r| {
+                    r.field("path", *p);
+                    r.field("candidates", &matches[&filename(p)]);
+                });
+            }
+        });
+    });
+    Ok(w.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relocation_search_retains_duplicates_and_accepts_both_path_separators() {
+        let root = std::env::temp_dir().join(format!("quark-relink-{}", std::process::id()));
+        for dir in ["a", "b"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("Clip.M2V"), []).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("a/loop")).unwrap();
+        let report =
+            find_relink_candidates(&root, &[r"Z:\offline\CLIP.m2v", "/old/missing.sup"]).unwrap();
+        let parsed = quark_json::parse_json(&report).unwrap();
+        let files = parsed.get_array("files").unwrap();
+        assert_eq!(files[0].get_array("candidates").unwrap().len(), 2);
+        assert_eq!(files[1].get_array("candidates").unwrap().len(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn clean_display_path_strips_windows_verbatim_prefixes() {

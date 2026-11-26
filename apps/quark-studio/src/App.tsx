@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_PROJECT,
+  quark,
+  type ProjectTitle,
+  type PreflightFinding,
+  type QuarkProject,
   type ProjectTemplateInfo,
   getDefaultPaths,
   importDisc,
@@ -12,15 +16,21 @@ import {
 import { FileBrowserProvider, useFileBrowser } from "./state/FileBrowserContext";
 import { ProjectProvider, useProject } from "./state/ProjectContext";
 import { ErrorBanner, Modal } from "./ui/primitives";
+import { ProjectOutline } from "./components/ProjectOutline";
+import { SceneMenuDialog } from "./components/SceneMenuDialog";
+import { useDiscBuild } from "./state/useDiscBuild";
+import { BuildTestView } from "./views/BuildTestView";
+import { analysisPath, currentBuild, recallBuild, rememberBuild, type RevisionCheck, type BuiltDisc, type ButtonSelection, type AnalysisTarget } from "./domain/buildTest";
 import { AssetLibraryView } from "./views/AssetLibraryView";
 import { EncoderView } from "./views/EncoderView";
 import { FlowGraphView } from "./views/FlowGraphView";
 import { MenuDesignerView } from "./views/MenuDesignerView";
-import { TimelineView } from "./views/TimelineView";
+import { ProjectSettingsView } from "./views/ProjectSettingsView";
+import { TimelineView, type TitleSection } from "./views/TimelineView";
 import { VmDebuggerView } from "./views/VmDebuggerView";
 import { VerifierView } from "./views/VerifierView";
 
-type TabId = "flow" | "assets" | "encoder" | "menu" | "timeline" | "vm" | "verify";
+type TabId = "project" | "flow" | "assets" | "encoder" | "menu" | "timeline" | "build" | "vm" | "verify";
 
 interface NavDef {
   id: TabId;
@@ -30,6 +40,10 @@ interface NavDef {
 }
 
 const NAV_ITEMS: NavDef[] = [
+  {
+    id: "project", label: "Project settings", section: "Author",
+    icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h10m4 0h2"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>,
+  },
   {
     id: "flow",
     label: "Navigation Graph",
@@ -78,7 +92,7 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     id: "timeline",
-    label: "Titles & Build",
+    label: "Titles & Chapters",
     section: "Author",
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -86,6 +100,12 @@ const NAV_ITEMS: NavDef[] = [
         <path d="M2 10h20M7 5v14M17 5v14" />
       </svg>
     ),
+  },
+  {
+    id: "build",
+    label: "Build & Test",
+    section: "Author",
+    icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="8"/><circle cx="11" cy="11" r="2"/><path d="m15 18 2 2 5-6"/></svg>,
   },
   {
     id: "vm",
@@ -124,12 +144,12 @@ export function App() {
 function StudioShell() {
   const initialTab = (() => {
     const param = new URLSearchParams(window.location.search).get("tab");
-    if (param && ["flow", "assets", "encoder", "menu", "timeline", "vm", "verify"].includes(param)) {
+    if (param && ["project", "flow", "assets", "encoder", "menu", "timeline", "build", "vm", "verify"].includes(param)) {
       return param as TabId;
     }
     return "flow";
   })();
-  const { project, dirty, setProject, updateProject, replaceProject, markClean } = useProject();
+  const { project, dirty, setProject, updateProject, replaceProject: replaceState, markClean } = useProject();
   const { pick } = useFileBrowser();
   const [activeTab, setActiveTab] = useState<TabId>(initialTab);
   const [discPath, setDiscPath] = useState<string>("");
@@ -142,18 +162,85 @@ function StudioShell() {
   const [importOpen, setImportOpen] = useState(false);
   const [importSource, setImportSource] = useState("");
   const [importTargetDir, setImportTargetDir] = useState("");
+  const [importTargetCustom,setImportTargetCustom] = useState(false);
+  const [destination,setDestination] = useState<{path:string;occupied:boolean;projectPath:string|null} | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [documentsDir, setDocumentsDir] = useState("");
 
+  const [revisionCheck, setRevisionCheck] = useState<RevisionCheck | null>(null);
+  const [built, setBuilt] = useState<BuiltDisc | null>(null);
+  const [analysisTarget, setAnalysisTarget] = useState<AnalysisTarget>("reference");
+  const [testButton, setTestButton] = useState<ButtonSelection | null>(null);
+  const [editFinding, setEditFinding] = useState<PreflightFinding | null>(null);
+  const qcPath = analysisPath(analysisTarget, discPath, built);
+  const [projectEpoch, setProjectEpoch] = useState(0);
+  const discBuild = useDiscBuild(projectPath, projectEpoch, setBuilt, setStatusMsg);
+  const [titleSection,setTitleSection] = useState<TitleSection>("chapters");
+  const [titleId, setTitleId] = useState("");
+  const [menuEditRequest, setMenuEditRequest] = useState(0);
+  const [menuSource, setMenuSource] = useState(`proj:${project.menus[0]?.id ?? ""}`);
+  const [previewGop, setPreviewGop] = useState(0);
+  const [replacement, setReplacement] = useState<(() => void) | null>(null);
+  const guardReplacement = (action: () => void) => {
+    if (dirty) setReplacement(() => action);
+    else action();
+  };
+  const latestProject = useRef(project);
+  latestProject.current = project;
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [sceneTitle, setSceneTitle] = useState<ProjectTitle | null>(null);
+  const activeTitle = project.titles.find(t => t.id === titleId) ?? project.titles[0];
+  const selectTitle = (id: string) => { setTitleId(id); setPreviewGop(0); };
+  const replaceProject = (next: QuarkProject, document = "") => {
+    replaceState(next);
+    setProjectEpoch(n => n + 1);
+    setTitleSection("chapters");
+    selectTitle(next.titles[0]?.id ?? "");
+    setMenuSource(`proj:${next.menus[0]?.id ?? ""}`);
+    setDiscPath(next.meta.sourceDiscPath ?? "");
+    setDiscPathDraft(next.meta.sourceDiscPath ?? "");
+    setAnalysisTarget("reference");
+    const previous = recallBuild(document);
+    setBuilt(previous);
+    setRevisionCheck(null);
+    setTestButton(previous?.selection ?? null);
+    setEditFinding(null);
+    setSceneTitle(null);
+  };
+
+  useEffect(() => {
+    if (!importOpen || !importTargetDir.trim()) return;
+    let live = true;
+    const path=importTargetDir.trim();
+    const timer=window.setTimeout(() => {
+      quark.importDestination(path).then(info => { if (live) setDestination({path,...info}); })
+        .catch(() => { if(live) setDestination(null); });
+    },160);
+    return () => {live=false;window.clearTimeout(timer);};
+  },[importOpen,importTargetDir]);
+  const destinationHere = destination?.path === importTargetDir.trim() ? destination : null;
+  const changeImportSource = (path: string) => {
+    setImportSource(path);setImportError(null);
+    if (importTargetCustom || !documentsDir) return;
+    const pieces = path.trim().split(/[\\/]/).filter(Boolean);
+    if(pieces.at(-1)?.toUpperCase() === "VIDEO_TS") pieces.pop();
+    const slug = (pieces.at(-1) || "Imported disc").replace(/\.(iso|img)$/i,"").replace(/[<>:"|?*]/g,"_") || "Imported disc";
+    const sep = documentsDir.includes("\\") ? "\\" : "/";
+    setImportTargetDir([documentsDir,"QuarkDVD",slug].join(sep));
+  };
   const handleOpenImportModal = () => {
-    setImportError(null);
-    if (!importTargetDir && documentsDir) {
-      const sep = documentsDir.includes("\\") ? "\\" : "/";
-      setImportTargetDir(`${documentsDir}${sep}QuarkDVD${sep}imported_disc`);
-    }
+    setImportError(null); setDestination(null);
+    setImportTargetCustom(false);setImportTargetDir("");setImportSource("");
     setImportOpen(true);
   };
+  async function openExistingImport(path: string) {
+    try {
+      const existing = await loadProjectFile(path);
+      replaceProject(existing,path);setProjectPath(path);setImportOpen(false);
+      setActiveTab("flow");setStatusMsg(`Opened ${path}`);
+    } catch (err) { setImportError(String(err)); }
+  }
 
   const handleRunImport = async () => {
     if (!importSource.trim() || !importTargetDir.trim()) {
@@ -166,10 +253,11 @@ function StudioShell() {
     try {
       const res = await importDisc(importSource.trim(), importTargetDir.trim());
       setProjectPath(res.projectPath);
-      replaceProject(res.project);
+      replaceProject(res.project, res.projectPath);
       setDiscPath(importSource.trim());
       setDiscPathDraft(importSource.trim());
       setImportOpen(false);
+      setActiveTab("flow");
       setStatusMsg(
         `Imported ${res.menusImported} menu(s), ${res.titlesImported} title(s), ${res.assetsExtracted} asset(s) -> ${res.projectPath}`
       );
@@ -214,17 +302,16 @@ function StudioShell() {
             outputDir: prev.settings.outputDir === "./authored-disc" ? paths.outputDir : prev.settings.outputDir,
             isoPath: prev.settings.isoPath === "./authored-disc.iso" ? paths.isoPath : prev.settings.isoPath,
           },
-        }));
-        markClean();
+        }), true);
       })
       .catch(() => {});
-  }, [updateProject, markClean]);
+  }, [updateProject]);
 
   const commitDiscPath = (next: string) => {
     const trimmed = next.trim();
-    if (trimmed && trimmed !== discPath) {
+    if (trimmed !== discPath) {
       setDiscPath(trimmed);
-      setStatusMsg(`Loaded disc source: ${trimmed}`);
+      setStatusMsg(trimmed ? `Loaded reference disc: ${trimmed}` : "Reference cleared");
     }
   };
 
@@ -260,7 +347,8 @@ function StudioShell() {
     try {
       await saveProjectFile(target, project);
       setProjectPath(target);
-      markClean();
+      if (built) rememberBuild(target, built);
+      markClean(project);
       setStatusMsg(`Saved ${target}`);
     } catch (e) {
       setStatusMsg(`Save failed: ${String(e)}`);
@@ -274,7 +362,7 @@ function StudioShell() {
     }
     try {
       await saveProjectFile(projectPath, project);
-      markClean();
+      markClean(project);
       setStatusMsg(`Saved ${projectPath}`);
     } catch (e) {
       setStatusMsg(`Save failed: ${String(e)}`);
@@ -321,13 +409,25 @@ function StudioShell() {
     try {
       const loaded = await loadProjectFile(picked);
       setProjectPath(picked);
-      replaceProject(loaded);
+      replaceProject(loaded, picked);
       setStatusMsg(`Loaded ${picked}`);
     } catch (e) {
       setStatusMsg(`Load failed: ${String(e)}`);
     }
   };
 
+  const openFinding = (finding: PreflightFinding) => {
+    setEditFinding({...finding});
+    if (finding.object === "title") {
+      selectTitle(finding.id);
+      setTitleSection(["audio","subtitle"].includes(finding.field) ? "tracks" : "settings");
+      setActiveTab("timeline");
+    } else if (finding.object === "menu") {
+      setMenuSource(`proj:${finding.id}`);
+      setMenuEditRequest(n => n + 1);
+      setActiveTab("menu");
+    }
+  };
   return (
     <div className="studio-shell">
       <header className="topbar">
@@ -344,16 +444,16 @@ function StudioShell() {
         <div className="topbar-divider" />
 
         <div className="menu-actions">
-          <button className="menu-btn" onClick={handleNewProject}>
+          <button className="menu-btn" onClick={() => guardReplacement(handleNewProject)}>
             New
           </button>
-          <button className="menu-btn" onClick={handleOpenTemplates}>
+          <button className="menu-btn" onClick={() => guardReplacement(handleOpenTemplates)}>
             Templates…
           </button>
-          <button className="menu-btn" onClick={handleOpenImportModal}>
+          <button className="menu-btn" onClick={() => guardReplacement(handleOpenImportModal)}>
             Import Disc…
           </button>
-          <button className="menu-btn" onClick={handleLoadProject}>
+          <button className="menu-btn" onClick={() => guardReplacement(handleLoadProject)}>
             Open…
           </button>
           <button className="menu-btn" onClick={handleSaveProject} title={projectPath || "Choose save location"}>
@@ -362,14 +462,14 @@ function StudioShell() {
           <button className="menu-btn" onClick={handleSaveProjectAs}>
             Save As…
           </button>
-          <button className="menu-btn" onClick={() => setActiveTab("timeline")}>
-            Build Disc
+          <button className="menu-btn" onClick={() => setActiveTab("build")}>
+            Build…
           </button>
         </div>
 
         <div className="path-bar">
           <div className="path-pill">
-            <span className="path-pill-label">Active Disc / ISO</span>
+            <span className="path-pill-label">Reference disc</span>
             <input
               value={discPathDraft}
               onChange={(e) => setDiscPathDraft(e.target.value)}
@@ -403,6 +503,12 @@ function StudioShell() {
 
       <div className="studio-body">
         <aside className="sidebar">
+          <button className="nav-item outline-trigger" title="Project outline" onClick={() => setOutlineOpen(true)}>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+              <path d="M2 2h5v3H2zM4 5v8h4M4 8h4M8 7h6v2H8zM8 12h6v2H8z"/>
+            </svg>
+            <span>Project outline</span>
+          </button>
           <div className="sidebar-section">Authoring</div>
           {NAV_ITEMS.filter((n) => n.section === "Author").map((item) => (
             <button
@@ -446,18 +552,23 @@ function StudioShell() {
           </div>
         </aside>
 
-        <main className="workspace">
+        <main className="workspace" key={projectEpoch}>
+          {activeTab === "project" && <ProjectSettingsView project={project} discPath={discPath} onChangeProject={setProject} />}
           <div style={{ display: activeTab === "flow" ? "block" : "none" }}>
             <FlowGraphView
               discPath={discPath}
               project={project}
               onOpenIso={handleOpenIso}
               onOpenFolder={handleOpenVideoTsFolder}
-              onOpenTemplates={handleOpenTemplates}
+              onOpenTemplates={() => guardReplacement(handleOpenTemplates)}
             />
           </div>
           <div style={{ display: activeTab === "assets" ? "block" : "none" }}>
             <AssetLibraryView
+              titleId={activeTitle?.id}
+              menuId={menuSource.startsWith("proj:") ? menuSource.slice(5) : undefined}
+              onTitle={selectTitle}
+              onMenu={id => setMenuSource(`proj:${id}`)}
               project={project}
               onChangeProject={setProject}
               onBrowse={browseCallback}
@@ -473,6 +584,14 @@ function StudioShell() {
           </div>
           <div style={{ display: activeTab === "menu" ? "block" : "none" }}>
             <MenuDesignerView
+              editFinding={editFinding}
+              onTestButton={(menuId, buttonId) => { setTestButton({menuId, buttonId}); setActiveTab("build"); }}
+              visible={activeTab === "menu"}
+              editRequest={menuEditRequest}
+              sourceId={menuSource}
+              setSourceId={setMenuSource}
+              selectedTitleId={activeTitle?.id}
+              onOpenChapter={(id, gop) => { selectTitle(id); setTitleSection("chapters"); setPreviewGop(gop); setActiveTab("timeline"); }}
               discPath={discPath}
               project={project}
               onChangeProject={setProject}
@@ -480,34 +599,71 @@ function StudioShell() {
             />
           </div>
           <div style={{ display: activeTab === "timeline" ? "block" : "none" }}>
-            <TimelineView
-              discPath={discPath}
+            <TimelineView visible={activeTab === "timeline"} section={titleSection} setSection={setTitleSection}
+              editFinding={editFinding}
+              selectedTitleId={activeTitle?.id ?? ""}
+              setSelectedTitleId={selectTitle}
+              previewGop={previewGop}
+              setPreviewGop={setPreviewGop}
+              onSceneMenu={setSceneTitle}
               project={project}
               onChangeProject={setProject}
               onBrowse={browseCallback}
-              onOpenBuiltDisc={(path) => {
-                setDiscPathDraft(path);
-                setDiscPath(path);
-                setActiveTab("verify");
-                setStatusMsg(`Opened built disc: ${path}`);
-              }}
             />
           </div>
+          <div style={{ display: activeTab === "build" ? "block" : "none" }}>
+            <BuildTestView visible={["build","vm","verify"].includes(activeTab)} project={project} document={projectPath}
+              reference={discPath} built={built} revisionCheck={revisionCheck} onRevision={setRevisionCheck}
+              discBuild={discBuild} selection={testButton} onSelect={setTestButton}
+              onChange={setProject} onEdit={openFinding} onBrowse={browseCallback}
+              onAnalyze={(tool, target) => { setAnalysisTarget(target); setActiveTab(tool); }} />
+          </div>
+          {(activeTab === "vm" || activeTab === "verify") && <div className="analysis-source card">
+            <label>Inspect disc <select value={analysisTarget} onChange={e => setAnalysisTarget(e.target.value as AnalysisTarget)}>
+              <option value="reference">Reference disc</option>
+              {built?.report.isoPath && <option value="iso">Last built ISO</option>}
+              {built && <option value="folder">Last built VIDEO_TS</option>}
+            </select></label>
+            <code>{qcPath || "Choose a reference disc or build the project."}</code>
+            {analysisTarget !== "reference" && !currentBuild(project, built, revisionCheck) && <span className="build-stale">Earlier project revision</span>}
+          </div>}
           <div style={{ display: activeTab === "vm" ? "block" : "none" }}>
-            <VmDebuggerView discPath={discPath} />
+            <VmDebuggerView key={`${qcPath}-${analysisTarget === "reference" ? 0 : built?.completed}`} discPath={qcPath} />
           </div>
           <div style={{ display: activeTab === "verify" ? "block" : "none" }}>
-            <VerifierView discPath={discPath} />
+            <VerifierView key={`${qcPath}-${analysisTarget === "reference" ? 0 : built?.completed}`} discPath={qcPath} />
           </div>
         </main>
       </div>
 
+      {replacement && <Modal title="Unsaved project changes" onClose={() => setReplacement(null)}>
+        <p>Replacing “{project.meta.name}” will discard its unsaved edits.</p>
+        <div className="scene-actions">
+          <button autoFocus onClick={() => setReplacement(null)}>Keep editing</button>
+          <button onClick={() => { setReplacement(null); replacement(); }}>Continue without saving</button>
+        </div>
+      </Modal>}
+      {outlineOpen && <ProjectOutline project={project} onClose={() => setOutlineOpen(false)}
+        onTitle={id => { setEditFinding(null); selectTitle(id); setTitleSection("chapters"); setActiveTab("timeline"); setOutlineOpen(false); }}
+        onMenu={id => { setEditFinding(null); setMenuSource(`proj:${id}`); setMenuEditRequest(n => n + 1); setActiveTab("menu"); setOutlineOpen(false); }} />}
+      {sceneTitle && <SceneMenuDialog project={project} title={sceneTitle} onClose={() => setSceneTitle(null)}
+        onCreate={(updated, id) => {
+          if (latestProject.current !== project) throw new Error("The project changed during generation. Reopen this dialog and choose the destination again.");
+          setProject(updated);
+          setMenuSource(`proj:${id}`);
+          setEditFinding(null);
+          setSceneTitle(null);
+          setMenuEditRequest(n => n + 1);
+          setActiveTab("menu");
+          setStatusMsg("Scene pages created and linked to the parent menu.");
+        }} />}
       <footer className="statusbar">
         <div className="statusbar-group">
           <span>
             <span className="status-dot" />
-            {statusMsg}
+            {discBuild.active ? `${discBuild.active.projectName} · ${discBuild.active.progress.cancelled ? "Cancelling build…" : discBuild.active.progress.stage}` : statusMsg}
           </span>
+          {discBuild.active && activeTab !== "build" && <button onClick={() => setActiveTab("build")}>View build</button>}
         </div>
         <div className="statusbar-group">
           <span>VOL: {project.settings.volumeId}</span>
@@ -570,7 +726,7 @@ function StudioShell() {
                   className="mono"
                   style={{ flex: 1 }}
                   value={importSource}
-                  onChange={(e) => setImportSource(e.target.value)}
+                  onChange={(e) => changeImportSource(e.target.value)}
                   placeholder="Select a .iso file or VIDEO_TS folder…"
                   disabled={importing}
                 />
@@ -584,7 +740,7 @@ function StudioShell() {
                       mode: "file",
                       initialPath: importSource,
                       filters: [{ name: "DVD-Video Disc Image", extensions: ["iso", "img"] }],
-                    }).then((p) => p && setImportSource(p))
+                    }).then((p) => p && changeImportSource(p))
                   }
                 >
                   ISO…
@@ -598,7 +754,7 @@ function StudioShell() {
                       title: "Select Source VIDEO_TS Folder",
                       mode: "dir",
                       initialPath: importSource,
-                    }).then((p) => p && setImportSource(p))
+                    }).then((p) => p && changeImportSource(p))
                   }
                 >
                   Folder…
@@ -613,7 +769,7 @@ function StudioShell() {
                   className="mono"
                   style={{ flex: 1 }}
                   value={importTargetDir}
-                  onChange={(e) => setImportTargetDir(e.target.value)}
+                  onChange={(e) => {setImportTargetCustom(true);setImportTargetDir(e.target.value);setImportError(null);}}
                   placeholder="Destination folder for project.quark.json and assets/"
                   disabled={importing}
                 />
@@ -626,7 +782,7 @@ function StudioShell() {
                       title: "Select Destination Project Folder",
                       mode: "dir",
                       initialPath: importTargetDir || documentsDir,
-                    }).then((p) => p && setImportTargetDir(p))
+                    }).then((p) => {if(p){setImportTargetCustom(true);setImportTargetDir(p);setImportError(null);}})
                   }
                 >
                   Browse…
@@ -634,6 +790,10 @@ function StudioShell() {
               </div>
             </div>
 
+            {destinationHere?.occupied && <div className="inset-panel" role="status">
+              <p>This folder already contains a project or import assets. Choose a new folder for a fresh import.</p>
+              {destinationHere.projectPath && <button onClick={() => void openExistingImport(destinationHere.projectPath!)}>Open existing project</button>}
+            </div>}
             <ErrorBanner message={importError} />
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
@@ -648,7 +808,7 @@ function StudioShell() {
               <button
                 type="button"
                 className="primary"
-                disabled={importing || !importSource.trim() || !importTargetDir.trim()}
+                disabled={importing || destinationHere?.occupied || !importSource.trim() || !importTargetDir.trim()}
                 onClick={() => void handleRunImport()}
               >
                 {importing ? "Importing & Demuxing…" : "Import Disc"}
