@@ -1060,18 +1060,6 @@ impl Mpeg2Encoder {
             &cfg.zones,
         );
 
-        // Sequence-wide estimated Q gates low-Q downward matrix scaling so isolated static GOPs
-        // inside a tight-bitrate encode don't prematurely lower matrix weights.
-        let global_est_q: f64 = plan
-            .iter()
-            .enumerate()
-            .map(|(k, _)| {
-                (complexities[k].max(1_000.0) / target_bits[k].max(8_000.0)).clamp(1.0, 112.0)
-            })
-            .sum::<f64>()
-            / (plan.len().max(1) as f64);
-        let allow_downward_matrix = global_est_q < 6.0;
-
         // 3. Pass 2: Rewind stream and encode GOP-by-GOP directly to `out` with strict VBV enforcement
         let pass2_t0 = Instant::now();
         source.rewind()?;
@@ -1157,19 +1145,11 @@ impl Mpeg2Encoder {
                             sum_est_q += est_q;
                         }
                         let gop_avg_q = sum_est_q / (gop_len.max(1) as f64);
-                        let (mut ai, mut ani) = adapt_quant_matrices(
-                            &intra_qm,
-                            &non_intra_qm,
-                            gop_avg_q,
-                            allow_downward_matrix,
-                        );
+                        let (mut ai, mut ani) =
+                            adapt_quant_matrices(&intra_qm, &non_intra_qm, gop_avg_q);
                         if cfg.spectral_cqm && cfg.custom_intra_matrix.is_none() {
-                            (ai, ani) = synthesize_gop_quant_matrices(
-                                &gop_buf[0],
-                                &ai,
-                                &ani,
-                                gop_avg_q,
-                            );
+                            (ai, ani) =
+                                synthesize_gop_quant_matrices(&gop_buf[0], &ai, &ani, gop_avg_q);
                         }
                         active_intra_qm = ai;
                         active_non_intra_qm = ani;
@@ -1644,32 +1624,16 @@ fn frame_luma_variance(f: &Yuv420Frame) -> f64 {
 }
 
 /// Per-GOP adaptive quantization matrix scaling.
-/// - Under high compression pressure (`gop_avg_q > 18`), smoothly rolls off high-frequency
-///   matrix entries while preserving DC/low frequencies, lowering effective `q_scale` on
-///   faces/gradients and reducing mosquito noise.
-/// - Under surplus bitrate (`gop_avg_q < 6`), smoothly blends matrix entries downward toward
-///   the DVD-safe floor (`8`) so clean scenes spend their bitrate budget on transparent fine
-///   detail instead of saturating at `q_scale = 1`.
+/// Under high compression pressure (`gop_avg_q > 18`), smoothly rolls off high-frequency
+/// matrix entries while preserving DC/low frequencies, lowering effective `q_scale` on
+/// faces/gradients and reducing mosquito noise. At low Q (`<= 18`), the base matrix is
+/// preserved intact to avoid Escape-code explosions, level-2047 clipping, and Pass-1/Pass-2
+/// complexity model mismatch.
 fn adapt_quant_matrices(
     base_intra: &[u8; 64],
     base_non_intra: &[u8; 64],
     gop_avg_q: f64,
-    allow_downward: bool,
 ) -> ([u8; 64], [u8; 64]) {
-    if allow_downward && gop_avg_q < 6.0 {
-        let beta = ((6.0 - gop_avg_q) / 5.0).clamp(0.0, 0.85);
-        let mut intra = *base_intra;
-        let mut non_intra = *base_non_intra;
-        let bn0 = f64::from(base_non_intra[0]);
-        non_intra[0] = (bn0 + (8.0 - bn0) * beta).round().clamp(8.0, 255.0) as u8;
-        for idx in 1..64usize {
-            let bi = f64::from(base_intra[idx]);
-            let bn = f64::from(base_non_intra[idx]);
-            intra[idx] = (bi + (8.0 - bi) * beta).round().clamp(8.0, 255.0) as u8;
-            non_intra[idx] = (bn + (8.0 - bn) * beta).round().clamp(8.0, 255.0) as u8;
-        }
-        return (intra, non_intra);
-    }
     if gop_avg_q <= 18.0 {
         return (*base_intra, *base_non_intra);
     }
@@ -2800,22 +2764,8 @@ fn encode_slice_row(
             let mut bi_mv_b = mv_b;
             if cfg.joint_bi_me && !fast_me && satd_bi * 10 <= satd_f.min(satd_b) * 12 {
                 let (rf_mv, rb_mv, refined_cost, improved) = joint_refine_bi_mv(
-                    &src_y,
-                    rf,
-                    rb,
-                    mx,
-                    my,
-                    mv_f,
-                    mv_b,
-                    &pred_f_y,
-                    &pred_b_y,
-                    pmv_fwd[0],
-                    pmv_bwd[0],
-                    mv_min,
-                    mv_max,
-                    f_code,
-                    me_lambda,
-                    satd_bi,
+                    &src_y, rf, rb, mx, my, mv_f, mv_b, &pred_f_y, &pred_b_y, pmv_fwd[0],
+                    pmv_bwd[0], mv_min, mv_max, f_code, me_lambda, satd_bi,
                 );
                 if improved {
                     bi_mv_f = rf_mv;
