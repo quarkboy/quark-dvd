@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { QvmReference } from "../components/QvmReference";
+import { EditQvm, QvmEditor } from "../components/QvmEditor";
+import { projectScripts, scriptKey, scriptInfo, type ScriptOwner } from "../domain/qvm";
+import { useProject } from "../state/ProjectContext";
 import {
-  CompiledScriptResult,
+  quark, type HighlightDebug, CompiledScriptResult,
   VmSnapshot,
   compileDvdScript,
   vmActivate,
@@ -29,19 +33,55 @@ const SPRM_LABELS: Array<[number, string]> = [
 ];
 
 export function VmDebuggerView({ discPath }: { discPath: string }) {
+  const {project} = useProject();
+  const [key, setKey] = useState("");
+  const scripts = projectScripts(project);
+  const selected = scripts.find(s => JSON.stringify(s) === key) ?? scripts[0];
   const [snap, setSnap] = useState<VmSnapshot | null>(null);
   const [script, setScript] = useState(SAMPLE_SCRIPT);
   const [domain, setDomain] = useState("fp");
   const [compiled, setCompiled] = useState<CompiledScriptResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const run = async (fn: () => Promise<VmSnapshot>) => {
+  const [busy,setBusy] = useState(false);
+  const [handoff,setHandoff] = useState<(HighlightDebug & {owner:ScriptOwner})>();
+  const opened = useRef<string>();
+  useEffect(() => () => {
+    const id=opened.current;
+    opened.current=undefined;
+    if (id) void quark.closeQvmDebug(id).catch(()=>{});
+  },[]);
+  function closeHandoff() {
+    const id=opened.current;
+    opened.current=undefined;
+    setHandoff(undefined);
+    if (id) void quark.closeQvmDebug(id).catch(()=>{});
+  }
+  async function openHighlight() {
+    if (busy || opened.current || snap?.playerPosition===undefined) return;
+    const playerPosition=snap.playerPosition;
+    const session=crypto.randomUUID();
+    opened.current=session;
+    setBusy(true);setError(null);
     try {
-      setError(null);
+      const snapshot=await quark.debugQvm({session,action:"highlight",projectJson:JSON.stringify(project),playerPosition});
+      if (opened.current!==session) {void quark.closeQvmDebug(session).catch(()=>{});return;}
+      const listing=snapshot.listing;
+      const owner=scripts.find(s=>scriptKey(s)===listing?.key) ?? scripts.find(s=>scriptKey(s)===listing?.contextKey);
+      if (!listing || !owner) throw new Error("The highlighted button has no matching project script.");
+      setHandoff({owner,session,playerPosition,snapshot});
+    } catch(e) {
+      if (opened.current===session) {closeHandoff();setError(String(e));}
+    } finally {setBusy(false);}
+  }
+  const run = async (fn: () => Promise<VmSnapshot>) => {
+    if (busy || opened.current) return;
+    try {
+      setBusy(true);setError(null);
       setSnap(await fn());
     } catch (e) {
       setError(String(e));
-    }
+    } finally {setBusy(false);}
   };
 
   const onCompile = async () => {
@@ -59,11 +99,12 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 style={{ margin: 0 }}>Interactive DVD-VM Emulator</h3>
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="primary" onClick={() => run(() => vmBoot(discPath))}>
+            <button className="primary" disabled={busy} onClick={() => run(() => vmBoot(discPath))}>
               Boot / Reset Disc
             </button>
-            <button className="secondary" disabled={!snap} onClick={() => run(vmFinishTitle)}>
-              Finish Title (Post)
+            <button className="secondary" disabled={busy || !(snap?.status.kind==="title" || (snap?.status.kind==="menu" && snap.hasButtons===false))}
+              onClick={() => run(snap?.status.kind==="menu" ? quark.vmAdvanceMenu : vmFinishTitle)}>
+              {snap?.status.kind==="menu" ? "Advance menu playback" : "Finish Title (Post)"}
             </button>
           </div>
         </div>
@@ -82,21 +123,21 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
             }}
           >
             <div />
-            <button className="secondary" disabled={!snap} onClick={() => run(() => vmPressDir("up"))} title="Up">
+            <button className="secondary" disabled={busy || snap?.status.kind!=="menu" || snap.hasButtons===false} onClick={() => run(() => vmPressDir("up"))} title="Up">
               ▲
             </button>
             <div />
-            <button className="secondary" disabled={!snap} onClick={() => run(() => vmPressDir("left"))} title="Left">
+            <button className="secondary" disabled={busy || snap?.status.kind!=="menu" || snap.hasButtons===false} onClick={() => run(() => vmPressDir("left"))} title="Left">
               ◀
             </button>
-            <button className="primary" disabled={!snap} onClick={() => run(vmActivate)} title="Enter / Activate">
+            <button className="primary" disabled={busy || snap?.status.kind!=="menu" || snap.hasButtons===false} onClick={() => run(vmActivate)} title="Enter / Activate">
               OK
             </button>
-            <button className="secondary" disabled={!snap} onClick={() => run(() => vmPressDir("right"))} title="Right">
+            <button className="secondary" disabled={busy || snap?.status.kind!=="menu" || snap.hasButtons===false} onClick={() => run(() => vmPressDir("right"))} title="Right">
               ▶
             </button>
             <div />
-            <button className="secondary" disabled={!snap} onClick={() => run(() => vmPressDir("down"))} title="Down">
+            <button className="secondary" disabled={busy || snap?.status.kind!=="menu" || snap.hasButtons===false} onClick={() => run(() => vmPressDir("down"))} title="Down">
               ▼
             </button>
             <div />
@@ -113,7 +154,7 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
                   </div>
                   <div style={{ color: "var(--text-dim)", fontSize: 11 }}>
                     {snap.status.kind === "menu"
-                      ? `Menu Waiting — VTS ${snap.status.vts}, PGC ${snap.status.pgcn}, Btn ${snap.status.button}`
+                      ? `Menu Waiting — VTS ${snap.status.vts}, PGC ${snap.status.pgcn}${snap.status.cell ? ", Cell "+snap.status.cell : ""}, Btn ${snap.status.button}`
                       : snap.status.kind === "title"
                       ? `Playing Title — VTS ${snap.status.vts}, Title ${snap.status.title}, PGC ${snap.status.pgcn}, Cell ${snap.status.cell}`
                       : "Stopped"}
@@ -145,6 +186,9 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
           </div>
         </div>
 
+        {snap?.status.kind==="menu" && snap.hasButtons && snap.playerPosition!==undefined &&
+          <button disabled={busy} onClick={()=>void openHighlight()}>Step into button {snap.highlightedButton}</button>}
+        {handoff && <QvmEditor owner={handoff.owner} original={handoff.snapshot.listing!.source} handoff={handoff} onClose={closeHandoff}/>}
         {error && <div className="badge err">{error}</div>}
 
         {snap && (
@@ -180,6 +224,11 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
       </div>
 
       <div className="card" style={{ display: "grid", gap: 10 }}>
+        <section className="qvm-picker"><h3>Project scripts</h3>
+          <label>Script<select value={JSON.stringify(selected)} onChange={e => setKey(e.target.value)}>
+            {scripts.map(s => <option key={JSON.stringify(s)} value={JSON.stringify(s)}>{scriptInfo(project,s)?.label}</option>)}
+          </select></label><EditQvm owner={selected}/><QvmReference/></section>
+        <details><summary>Compiler scratchpad</summary>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <h3 style={{ margin: 0 }}>DVD-Script (.qvm) Compiler</h3>
           <div style={{ display: "flex", gap: 6 }}>
@@ -225,6 +274,7 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
             ))}
           </div>
         )}
+        </details>
       </div>
     </div>
   );

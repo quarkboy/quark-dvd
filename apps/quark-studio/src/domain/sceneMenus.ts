@@ -25,8 +25,11 @@ export function authoredFocus(menu: ProjectMenu) {
 }
 
 export function chapterJump(command: string) {
-  const match = /^jump_vts_ptt\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*;?$/i.exec(command.trim())
-    ?? /^jumpvts_ptt\s+tt=(\d+),\s*ptt=(\d+)$/i.exec(command.trim());
+  const code = command.replace(/(?:\/\/|#)[^\n]*/g,"").trim();
+  const raw = /^dvd_command\(3005(0[0-3][\da-f]{2})00([0-7][\da-f])0000\)\s*;?$/i.exec(code);
+  if (raw) return {title:parseInt(raw[2],16),part:parseInt(raw[1],16)};
+  const match = /^jump_vts_ptt\s*\(\s*(0x[\da-f]+|\d+)\s*,\s*(0x[\da-f]+|\d+)\s*\)\s*;?$/i.exec(code)
+    ?? /^jumpvts_ptt\s+tt=(\d+),\s*ptt=(\d+)$/i.exec(code);
   return match ? { title: Number(match[1]), part: Number(match[2]) } : null;
 }
 

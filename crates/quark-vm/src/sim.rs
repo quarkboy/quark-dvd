@@ -10,13 +10,19 @@ use quark_spec::pgc::Pgc;
 use quark_spec::vm::VmCommand;
 use quark_spec::vob::{Hli, NavPack};
 
-use crate::isa::{
-    Instruction, JumpCallOp, LinkOp, LinkSubOp, Operand, Reg, SetOp, SetSystemOp, decode,
-};
+use crate::isa::{JumpCallOp, LinkOp, LinkSubOp, decode};
+use crate::registers::{InstructionFlow, Registers};
 use crate::{VmDomain, VmError, VmResult};
 
 /// Maximum consecutive VM commands executed in a single transition before flagging an infinite loop.
-const MAX_VM_STEPS: usize = 512;
+pub const MAX_VM_STEPS: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandFlow {
+    FallThrough,
+    Linked,
+    Jumped,
+}
 
 /// Remote control direction keys for interactive menu navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +36,8 @@ pub enum RemoteDir {
 /// Saved playback point for `CallSS` / `RSM` resume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResumeState {
+    /// Title and highlight registers saved by CallSS (SPRM 4 through 8).
+    pub sprm: [u16; 5],
     pub vts_nr: u8,
     pub pgcn: u16,
     pub cell: u8,
@@ -115,8 +123,7 @@ fn load_first_hli(vob_path: &Path) -> Option<Hli> {
 #[derive(Debug, Clone)]
 pub struct VmSimulator {
     pub disc: DiscImage,
-    pub gprm: [u16; 16],
-    pub sprm: [u16; 24],
+    pub registers: Registers,
     pub domain: VmDomain,
     pub current_vts: u8,
     pub current_pgcn: u16,
@@ -126,32 +133,26 @@ pub struct VmSimulator {
     pub trace: Vec<String>,
     // (0 for VMGM or VTS number, PGC, cell). None supports legacy domain-only images.
     menu_highlights: Option<BTreeMap<(u8, u16, u8), Hli>>,
-    counter_mode: [bool; 16],
-    rng_state: u32,
+}
+
+// Preserve field access to the player's GPRMs and SPRMs.
+impl std::ops::Deref for VmSimulator {
+    type Target = Registers;
+    fn deref(&self) -> &Registers {
+        &self.registers
+    }
+}
+impl std::ops::DerefMut for VmSimulator {
+    fn deref_mut(&mut self) -> &mut Registers {
+        &mut self.registers
+    }
 }
 
 impl VmSimulator {
     pub fn new(disc: DiscImage) -> Self {
-        let mut sprm = [0u16; 24];
-        // Exact default values per docs/System Parameter Registers (SPRM).html
-        sprm[0] = u16::from_be_bytes(*b"en"); // preferred menu language
-        sprm[1] = 15; // ASTN: none
-        sprm[2] = 62; // SPSTN: none
-        sprm[3] = 1; // AGLN: angle 1
-        sprm[4] = 1; // TTN
-        sprm[5] = 1; // VTS_TTN
-        sprm[6] = 1; // TT_PGCN
-        sprm[7] = 1; // PTTN
-        sprm[8] = 1 << 10; // HL_BTNN: button 1 (1024)
-        sprm[13] = 15; // PLT: none
-        sprm[16] = 0xFFFF;
-        sprm[18] = 0xFFFF;
-        sprm[20] = 0x00FF; // Region-free player
-
         Self {
             disc,
-            gprm: [0; 16],
-            sprm,
+            registers: Registers::default(),
             domain: VmDomain::FirstPlay,
             current_vts: 0,
             current_pgcn: 0,
@@ -160,8 +161,6 @@ impl VmSimulator {
             status: PlayerStatus::Stopped,
             trace: Vec::new(),
             menu_highlights: None,
-            counter_mode: [false; 16],
-            rng_state: 0x1234_5678,
         }
     }
 
@@ -199,15 +198,6 @@ impl VmSimulator {
         self.activate_button()
     }
 
-    /// Advances the simulated clock for GPRMs operating as one-second counters.
-    pub fn advance_time(&mut self, seconds: u16) {
-        for (value, mode) in self.gprm.iter_mut().zip(self.counter_mode) {
-            if mode {
-                *value = value.wrapping_add(seconds);
-            }
-        }
-    }
-
     pub fn highlighted_button(&self) -> u8 {
         ((self.sprm[8] >> 10) & 0x3F).max(1) as u8
     }
@@ -224,7 +214,7 @@ impl VmSimulator {
         self.current_vts = 0;
         self.current_pgcn = 0;
         let fp_cmds = self.disc.vmg.first_play_pgc.commands.pre_commands.clone();
-        self.run_command_list(&fp_cmds, depth)
+        self.run_command_list(&fp_cmds, depth).map(|_| ())
     }
 
     /// Moves menu highlight using the active `HLI` directional routing table.
@@ -270,21 +260,116 @@ impl VmSimulator {
         Ok(self.highlighted_button())
     }
 
+    /// The exact command that pressing OK would execute in the current cell.
+    pub fn highlighted_command(&self) -> VmResult<VmCommand> {
+        let cur = self.highlighted_button();
+        self.active_hli()
+            .ok_or_else(|| VmError::RuntimeError("no active menu HLI".into()))?
+            .button_group(0)
+            .get(usize::from(cur) - 1)
+            .map(|b| b.command)
+            .ok_or_else(|| VmError::RuntimeError(format!("invalid button {cur}")))
+    }
+
     /// Activates the currently highlighted menu button and executes its VM command.
     pub fn activate_button(&mut self) -> VmResult<PlayerStatus> {
         let cur = self.highlighted_button();
-        let cmd = {
-            let Some(hli) = self.active_hli() else {
-                return Err(VmError::RuntimeError("no active menu HLI".to_string()));
-            };
-            let Some(btn) = hli.button_group(0).get(usize::from(cur.saturating_sub(1))) else {
-                return Err(VmError::RuntimeError(format!("invalid button {cur}")));
-            };
-            btn.command
-        };
+        let cmd = self.highlighted_command()?;
         let disasm = decode(cmd).map_or_else(|_| cmd.to_string(), |i| i.to_string());
         self.trace.push(format!("ACTIVATE Btn {cur}: {disasm}"));
         self.run_command_list(&[cmd], 0)?;
+        Ok(self.status)
+    }
+
+    /// Enter a built title with fresh player registers and seek to its last cell.
+    /// The chapter table identifies the physical PGC; title numbers are VTS-local.
+    pub fn test_title_ending(&mut self, vts: u8, title: u8) -> VmResult<PlayerStatus> {
+        let parts = vts
+            .checked_sub(1)
+            .and_then(|i| self.disc.vts_list.get(usize::from(i)))
+            .and_then(|v| {
+                title
+                    .checked_sub(1)
+                    .and_then(|i| v.ptt_srpt.titles.get(usize::from(i)))
+            })
+            .filter(|parts| !parts.is_empty())
+            .ok_or_else(|| VmError::RuntimeError(format!("VTS {vts} title {title} not found")))?;
+        let pgcn = parts[0].pgcn;
+        if parts.iter().any(|p| p.pgcn != pgcn) {
+            return Err(VmError::RuntimeError(
+                "This title spans multiple PGCs; follow its ending in a DVD player.".into(),
+            ));
+        }
+        self.enter_vts_title(vts, title, 1, 0)?;
+        if !matches!(self.status, PlayerStatus::PlayingTitle { vts_nr, title_nr, pgcn: pg, .. }
+            if vts_nr == vts && title_nr == title && pg == pgcn)
+        {
+            return Err(VmError::RuntimeError(
+                "The title entry script redirected playback before the ending could be tested."
+                    .into(),
+            ));
+        }
+        let pgc = self.pgc(pgcn)?;
+        let last = pgc
+            .cell_playback
+            .last()
+            .ok_or_else(|| VmError::RuntimeError("Title contains no cells".into()))?;
+        if pgc.pg_playback_mode != 0 || last.block_type != 0 {
+            return Err(VmError::RuntimeError("The final cell depends on playback mode or angle. Test this ending in a DVD player.".into()));
+        }
+        let cell = u8::try_from(pgc.cell_playback.len())
+            .map_err(|_| VmError::RuntimeError("Invalid cell count".into()))?;
+        self.trace.push(format!("SEEK to final cell {cell}"));
+        self.finish_title_playback()
+    }
+
+    /// Advance from the current cell to the next navigation transfer. Unlike a
+    /// seek to the last cell, recording a route must preserve intervening commands.
+    pub fn advance_playback(&mut self) -> VmResult<PlayerStatus> {
+        if self.status == PlayerStatus::Stopped {
+            return Err(VmError::RuntimeError("Playback has stopped.".into()));
+        }
+        let pgc = self.pgc(self.current_pgcn)?.clone();
+        if pgc.pg_playback_mode != 0 || pgc.cell_playback.iter().any(|c| c.block_type != 0) {
+            return Err(VmError::RuntimeError(
+                "This route needs angle or non-sequential playback.".into(),
+            ));
+        }
+        for (i, cell) in pgc
+            .cell_playback
+            .iter()
+            .enumerate()
+            .skip(usize::from(self.current_cell.saturating_sub(1)))
+        {
+            self.link_cell((i + 1) as u8)?;
+            if cell.cell_still_time == 255 {
+                return Err(VmError::RuntimeError(
+                    "This cell waits for remote input.".into(),
+                ));
+            }
+            if let Some(index) = cell.cell_cmd_nr.checked_sub(1) {
+                let cmd = pgc
+                    .commands
+                    .cell_commands
+                    .get(usize::from(index))
+                    .ok_or_else(|| VmError::RuntimeError("Missing cell command".into()))?;
+                if self.run_command_list(&[*cmd], 0)? != CommandFlow::FallThrough {
+                    return Ok(self.status);
+                }
+            }
+        }
+        if pgc.still_time == 255 {
+            return Err(VmError::RuntimeError(
+                "This menu or title waits for remote input.".into(),
+            ));
+        }
+        if self.run_command_list(&pgc.commands.post_commands, 0)? == CommandFlow::FallThrough {
+            if pgc.next_pgc_nr == 0 {
+                self.status = PlayerStatus::Stopped;
+            } else {
+                self.enter_pgc_in_current_domain(pgc.next_pgc_nr, 1, 0)?;
+            }
+        }
         Ok(self.status)
     }
 
@@ -295,19 +380,62 @@ impl VmSimulator {
                 "not currently playing a title".to_string(),
             ));
         };
-        let post_cmds = vts_nr
+        let pgc = self.pgc(pgcn)?;
+        let final_cell = pgc
+            .cell_playback
+            .last()
+            .ok_or_else(|| VmError::RuntimeError("Title contains no cells".into()))?;
+        if final_cell.cell_still_time == 255 {
+            return Err(VmError::RuntimeError(
+                "The final cell waits indefinitely for player input.".into(),
+            ));
+        }
+        let cell = pgc.cell_playback.len() as u8;
+        let cell_nr = final_cell.cell_cmd_nr;
+        let command = cell_nr
             .checked_sub(1)
-            .and_then(|vi| self.disc.vts_list.get(usize::from(vi)))
-            .and_then(|v| {
-                pgcn.checked_sub(1)
-                    .and_then(|pi| v.pgcit.entries.get(usize::from(pi)))
+            .map(|i| {
+                pgc.commands
+                    .cell_commands
+                    .get(usize::from(i))
+                    .copied()
+                    .ok_or_else(|| {
+                        VmError::RuntimeError(format!("Missing final cell command {cell_nr}"))
+                    })
             })
-            .map_or_default(|e| e.pgc.commands.post_commands.clone());
+            .transpose()?;
+        let still = pgc.still_time;
+        let post = pgc.commands.post_commands.clone();
+        let next = pgc.next_pgc_nr;
+        self.link_cell(cell)?;
+        if let Some(cmd) = command {
+            self.trace
+                .push(format!("FINAL CELL {cell} -> cell command {cell_nr}"));
+            if self.run_command_list(&[cmd], 0)? != CommandFlow::FallThrough {
+                return Ok(self.status);
+            }
+        }
+        if still == 255 {
+            return Err(VmError::RuntimeError(
+                "The title waits indefinitely before its end action.".into(),
+            ));
+        }
         self.trace.push(format!(
             "TITLE END (VTS {vts_nr}, PGC {pgcn}) -> Post commands"
         ));
-        self.run_command_list(&post_cmds, 0)?;
+        if self.run_command_list(&post, 0)? == CommandFlow::FallThrough {
+            if next == 0 {
+                self.status = PlayerStatus::Stopped;
+            } else {
+                self.enter_pgc_in_current_domain(next, 1, 0)?;
+            }
+        }
         Ok(self.status)
+    }
+
+    pub fn has_menu_buttons(&self) -> bool {
+        self.active_hli()
+            .is_some_and(|hli| !hli.button_group(0).is_empty())
     }
 
     fn active_hli(&self) -> Option<&Hli> {
@@ -330,28 +458,8 @@ impl VmSimulator {
         }
     }
 
-    fn read_reg(&self, reg: Reg) -> u16 {
-        match reg {
-            Reg::Gprm(n) => self.gprm[usize::from(n & 0x0F)],
-            Reg::Sprm(n) => self.sprm[usize::from(n.min(23))],
-        }
-    }
-
-    fn eval_operand(&self, op: Operand) -> u16 {
-        match op {
-            Operand::Reg(r) => self.read_reg(r),
-            Operand::Imm(v) => v,
-        }
-    }
-
-    fn eval_cond(&self, cond: Option<crate::isa::Condition>) -> bool {
-        let Some(c) = cond else {
-            return true;
-        };
-        c.op.eval(self.read_reg(c.lhs), self.eval_operand(c.rhs))
-    }
-
-    fn run_command_list(&mut self, cmds: &[VmCommand], depth: usize) -> VmResult<()> {
+    // A transfer can return to the same address. Track it independently of the registers.
+    fn run_command_list(&mut self, cmds: &[VmCommand], depth: usize) -> VmResult<CommandFlow> {
         if depth > 64 {
             return Err(VmError::RuntimeError(
                 "VM exceeded maximum transition depth (possible infinite loop)".to_string(),
@@ -370,158 +478,31 @@ impl VmSimulator {
             let inst = decode(raw)?;
             self.trace.push(format!("  [{:02}] {inst}", pc + 1));
 
-            match inst {
-                Instruction::Nop => pc += 1,
-                Instruction::Goto { line, cond } => {
-                    if self.eval_cond(cond) {
-                        pc = usize::from(line.saturating_sub(1));
-                    } else {
-                        pc += 1;
-                    }
+            match self.registers.execute(inst).0 {
+                InstructionFlow::Next => pc += 1,
+                InstructionFlow::Goto(line) => pc = usize::from(line.saturating_sub(1)),
+                InstructionFlow::Break => break,
+                InstructionFlow::Link(link) => {
+                    self.exec_link(link, depth + 1)?;
+                    return Ok(CommandFlow::Linked);
                 }
-                Instruction::Break { cond } => {
-                    if self.eval_cond(cond) {
-                        break;
-                    }
-                    pc += 1;
-                }
-                Instruction::SetTmpPml { level, line, cond } => {
-                    if self.eval_cond(cond) {
-                        self.sprm[13] = u16::from(level);
-                        pc = usize::from(line.saturating_sub(1));
-                    } else {
-                        pc += 1;
-                    }
-                }
-                Instruction::Set {
-                    dst_gprm,
-                    op,
-                    src,
-                    cond,
-                    link,
-                } => {
-                    if self.eval_cond(cond) {
-                        self.exec_set(dst_gprm, op, src);
-                        if let Some(l) = link {
-                            return self.exec_link(l, depth + 1);
-                        }
-                    }
-                    pc += 1;
-                }
-                Instruction::SetSystem { op, cond, link } => {
-                    if self.eval_cond(cond) {
-                        self.exec_set_system(op);
-                        if let Some(l) = link {
-                            return self.exec_link(l, depth + 1);
-                        }
-                    }
-                    pc += 1;
-                }
-                Instruction::Link { link, cond } => {
-                    if self.eval_cond(cond) {
-                        return self.exec_link(link, depth + 1);
-                    }
-                    pc += 1;
-                }
-                Instruction::JumpCall { op, cond } => {
-                    if self.eval_cond(cond) {
-                        return self.exec_jump_call(op, depth + 1);
-                    }
-                    pc += 1;
+                InstructionFlow::Jump(op) => {
+                    self.exec_jump_call(op, depth + 1)?;
+                    return Ok(CommandFlow::Jumped);
                 }
             }
         }
-        Ok(())
-    }
-
-    fn exec_set(&mut self, dst: u8, op: SetOp, src: Operand) {
-        let idx = usize::from(dst & 0x0F);
-        let rhs = self.eval_operand(src);
-        let lhs = self.gprm[idx];
-        let res = match op {
-            SetOp::Mov => rhs,
-            SetOp::Swp => {
-                if let Operand::Reg(Reg::Gprm(src_idx)) = src {
-                    self.gprm[usize::from(src_idx & 0x0F)] = lhs;
-                }
-                rhs
-            }
-            SetOp::Add => lhs.saturating_add(rhs),
-            SetOp::Sub => lhs.saturating_sub(rhs),
-            SetOp::Mul => lhs.saturating_mul(rhs),
-            SetOp::Div => lhs.checked_div(rhs).unwrap_or(u16::MAX),
-            SetOp::Mod => lhs.checked_rem(rhs).unwrap_or(u16::MAX),
-            SetOp::Rnd => {
-                self.rng_state = self
-                    .rng_state
-                    .wrapping_mul(1_664_525)
-                    .wrapping_add(1_013_904_223);
-                if rhs == 0 {
-                    0
-                } else {
-                    ((self.rng_state >> 16) as u16 % rhs) + 1
-                }
-            }
-            SetOp::And => lhs & rhs,
-            SetOp::Or => lhs | rhs,
-            SetOp::Xor => lhs ^ rhs,
-        };
-        self.gprm[idx] = res;
-    }
-
-    fn exec_set_system(&mut self, op: SetSystemOp) {
-        match op {
-            SetSystemOp::SetStn { audio, subp, angle } => {
-                if let Some(a) = audio {
-                    self.sprm[1] = self.eval_operand(a) & 0x0F;
-                }
-                if let Some(s) = subp {
-                    self.sprm[2] = self.eval_operand(s) & 0x7F;
-                }
-                if let Some(n) = angle {
-                    self.sprm[3] = self.eval_operand(n).clamp(1, 9);
-                }
-            }
-            SetSystemOp::SetNvtTimer { seconds, pgcn } => {
-                self.sprm[9] = self.eval_operand(seconds);
-                self.sprm[10] = pgcn;
-            }
-            SetSystemOp::SetGprmMode {
-                dst_gprm,
-                src,
-                counter_mode,
-            } => {
-                self.counter_mode[usize::from(dst_gprm & 0x0f)] = counter_mode;
-                self.gprm[usize::from(dst_gprm & 0x0F)] = self.eval_operand(src);
-            }
-            SetSystemOp::SetAmxmd(val) => {
-                self.sprm[11] = self.eval_operand(val);
-            }
-            SetSystemOp::SetHlBtn(val) => {
-                self.sprm[8] = self.eval_operand(val) & 0xFC00;
-            }
-        }
+        Ok(CommandFlow::FallThrough)
     }
 
     fn exec_link(&mut self, link: LinkOp, depth: usize) -> VmResult<()> {
         match link {
             LinkOp::Pgcn(pgcn) => self.enter_pgc_in_current_domain(pgcn, 1, depth),
-            LinkOp::Cn { cn, button } => {
-                if button > 0 {
-                    self.sprm[8] = u16::from(button) << 10;
-                }
-                self.link_cell(cn)
-            }
-            LinkOp::Pgn { pgn, button } => {
-                if button > 0 {
-                    self.sprm[8] = u16::from(button) << 10;
-                }
+            LinkOp::Cn { cn, .. } => self.link_cell(cn),
+            LinkOp::Pgn { pgn, .. } => {
                 self.link_cell(self.program_cell(self.current_pgcn, u16::from(pgn))?)
             }
-            LinkOp::Pttn { pttn, button } => {
-                if button > 0 {
-                    self.sprm[8] = u16::from(button) << 10;
-                }
+            LinkOp::Pttn { pttn, .. } => {
                 if self.domain != VmDomain::VtsTitle {
                     return Err(VmError::RuntimeError(
                         "LinkPTTN outside title domain".into(),
@@ -542,17 +523,14 @@ impl VmSimulator {
                 Ok(())
             }
             LinkOp::Sub {
-                op: LinkSubOp::Rsm,
-                button,
+                op: LinkSubOp::Rsm, ..
             } => {
-                if button > 0 {
-                    self.sprm[8] = u16::from(button) << 10;
-                }
                 let Some(rsm) = self.resume_state else {
                     return Err(VmError::RuntimeError(
                         "RSM executed with no resume state".to_string(),
                     ));
                 };
+                self.sprm[4..9].copy_from_slice(&rsm.sprm);
                 self.domain = VmDomain::VtsTitle;
                 self.current_vts = rsm.vts_nr;
                 self.current_pgcn = rsm.pgcn;
@@ -565,10 +543,7 @@ impl VmSimulator {
                 };
                 Ok(())
             }
-            LinkOp::Sub { button, op } => {
-                if button > 0 {
-                    self.sprm[8] = u16::from(button) << 10;
-                }
+            LinkOp::Sub { op, .. } => {
                 if op == LinkSubOp::Nop {
                     return Ok(());
                 }
@@ -600,9 +575,9 @@ impl VmSimulator {
                     LinkSubOp::LinkGoUpPgc => {
                         self.enter_pgc_in_current_domain(pgc.goup_pgc_nr, 1, depth)
                     }
-                    LinkSubOp::LinkTailPgc => {
-                        self.run_command_list(&pgc.commands.post_commands.clone(), depth + 1)
-                    }
+                    LinkSubOp::LinkTailPgc => self
+                        .run_command_list(&pgc.commands.post_commands.clone(), depth + 1)
+                        .map(|_| ()),
                     LinkSubOp::Rsm | LinkSubOp::Nop => unreachable!(),
                 }
             }
@@ -665,6 +640,7 @@ impl VmSimulator {
 
     fn save_resume(&mut self, rsm_cell: u8) {
         self.resume_state = Some(ResumeState {
+            sprm: self.sprm[4..9].try_into().unwrap(),
             vts_nr: self.current_vts,
             pgcn: self.current_pgcn,
             cell: if rsm_cell > 0 {
@@ -836,9 +812,10 @@ impl VmSimulator {
         let before_domain = self.domain;
         let before_pgcn = self.current_pgcn;
         let before_vts = self.current_vts;
-        self.run_command_list(&pgc.commands.pre_commands, depth + 1)?;
+        let flow = self.run_command_list(&pgc.commands.pre_commands, depth + 1)?;
         // If a Pre command already jumped/linked somewhere else, stop here.
-        if self.domain != before_domain
+        if flow == CommandFlow::Jumped
+            || self.domain != before_domain
             || self.current_pgcn != before_pgcn
             || self.current_vts != before_vts
         {

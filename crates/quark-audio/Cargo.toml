@@ -1,0 +1,20 @@
+[package]
+name = "quark-audio"
+description = "Streaming PCM WAVE to DVD-Video AC-3 and MPEG-1 Layer II"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+oxideav-core = "0.1.43"
+oxideav-ac3 = "=0.0.12"
+oxideav-mp2 = "=0.0.11"
+tempfile = "3"
+
+[dev-dependencies]
+quark-es = { path = "../quark-es" }
+quark-mux = { path = "../quark-mux" }
+quark-spec = { path = "../quark-spec" }
+
+[lints]
+workspace = true

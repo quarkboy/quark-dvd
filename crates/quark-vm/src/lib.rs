@@ -6,6 +6,7 @@
 
 pub mod decompile;
 pub mod isa;
+pub mod registers;
 pub mod script;
 pub mod sim;
 

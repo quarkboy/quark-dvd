@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QVM syntax reference</title>
+<style>
+:root{color-scheme:light dark;font:15px/1.55 system-ui,sans-serif}body{max-width:56rem;margin:auto;padding:1.2rem 1.4rem 2rem}h1,h2,h3{line-height:1.2}h1{margin-top:0}h2{margin-top:1.8rem}code,pre{font:0.94em/1.5 ui-monospace,monospace}pre{padding:.8rem 1rem;overflow:auto;background:rgba(125,135,150,.14);border-radius:.4rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.42rem .55rem;border-bottom:1px solid #8886}td:first-child{width:37%}nav{display:flex;gap:.65rem;flex-wrap:wrap}a{color:LinkText}@media(prefers-color-scheme:dark){body{color:#e2e6ec;background:#141820}a{color:#a7c8ff}}
+</style></head><body>
+<h1>QVM syntax reference</h1>
+<nav aria-label="Sections"><a href="#source">Source lines</a><a href="#registers">Registers</a><a href="#flow">Branches</a><a href="#jumps">Jumps and calls</a><a href="#links">Links</a><a href="#player">Player settings</a><a href="#raw">Raw DVD commands</a></nav>
+<h2 id="source">Source lines</h2>
+<p>Write one statement per line. A trailing semicolon is optional. Keywords and register names use lowercase. Start a comment with <code>//</code> or <code>#</code>. Labels and aliases occupy their own lines and emit no instructions. A menu button holds one DVD instruction. The compiler accepts up to 128 instructions in a script.</p>
+<pre>let choice = g15;
+choice = 0;
+if (s2 &amp; 0x40) choice += 1;
+if (choice == 1) goto captions;
+link_pgn(1);
+captions:
+link_pgn(2);</pre>
+<p>This menu entry script selects program 2 when the subtitle display bit is set. Both programs must exist in the current program chain (PGC).</p>
+<h2 id="registers">Registers and operands</h2>
+<p><code>g0</code> through <code>g15</code> are writable general-purpose registers. <code>s0</code> through <code>s23</code> are system registers. Use <code>let name = register;</code> to give either kind an alias. A register value is an unsigned 16-bit word. Write constants in decimal or hexadecimal with <code>0x</code>, for example <code>64</code> or <code>0x0040</code>.</p>
+<p>Use <code>g0 = operand;</code> to copy a constant or register. Compound assignments are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>%=</code>, <code>&amp;=</code>, <code>|=</code>, and <code>^=</code>. Each statement takes one right-hand operand. For example, <code>g0 = s1;</code> followed by <code>g0 += 2;</code> takes two lines.</p>
+<h2 id="flow">Branches and local control</h2>
+<p><code>if (register operator operand) action;</code> guards one instruction. Comparisons are <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&gt;=</code>. The <code>&amp;</code> test succeeds when the operands have a set bit in common. Conditional jumps, calls, and player-setting commands require a register on each side of the comparison. Load a constant into a spare GPRM first. The compiler reports combinations that do not fit one DVD instruction.</p>
+<table><thead><tr><th>Form</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>name:</code> and <code>goto name;</code></td><td>Branch to a label in this script. Forward and backward references are supported.</td></tr>
+<tr><td><code>nop;</code></td><td>Advance by one instruction.</td></tr>
+<tr><td><code>break;</code></td><td>Leave the current command list.</td></tr>
+<tr><td><code>exit;</code></td><td>Stop playback.</td></tr></tbody></table>
+<h2 id="jumps">Jumps, calls, and resume</h2>
+<p>FP means First Play, VMGM is the video manager menu domain, VTSM is a title-set menu domain, and VTST is the title domain. Function arguments are integer literals. Square brackets below mark an optional argument.</p>
+<table><thead><tr><th>Form</th><th>Destination</th><th>Source domain</th></tr></thead><tbody>
+<tr><td><code>jump_tt(title)</code></td><td>Global title number</td><td>FP, VMGM</td></tr>
+<tr><td><code>jump_vts_tt(title)</code></td><td>Local title in this title set</td><td>VTSM, VTST</td></tr>
+<tr><td><code>jump_vts_ptt(title, part)</code></td><td>Chapter in a local title</td><td>VTSM, VTST</td></tr>
+<tr><td><code>jump_ss_fp;</code></td><td>First Play</td><td>FP, VMGM, VTSM</td></tr>
+<tr><td><code>jump_ss_vmgm(menu)</code></td><td>VMGM menu entry ID</td><td>FP, VMGM, VTSM</td></tr>
+<tr><td><code>jump_ss_vtsm(vts, title, menu)</code></td><td>Menu entry ID in the specified title set and title context</td><td>FP, VMGM</td></tr>
+<tr><td><code>call_ss_vmgm(menu[, cell])</code></td><td>Save a resume point and call a VMGM menu</td><td>VTST</td></tr>
+<tr><td><code>call_ss_vtsm(menu[, cell])</code></td><td>Save a resume point and call a menu in this title set</td><td>VTST</td></tr>
+<tr><td><code>rsm;</code></td><td>Return to saved title playback</td><td>Menu with a saved resume point</td></tr></tbody></table>
+<p>Titles and parts start at 1. Common menu IDs are 2 (title), 3 (root), 4 (subpicture), 5 (audio), 6 (angle), and 7 (chapter). For calls, an omitted or zero resume cell selects the current cell.</p>
+<h2 id="links">Links within the current domain</h2>
+<table><thead><tr><th>Form</th><th>Destination</th></tr></thead><tbody>
+<tr><td><code>link_pgcn(pgc)</code></td><td>Enter a numbered program chain.</td></tr>
+<tr><td><code>link_pgn(program[, button])</code></td><td>Enter a numbered program in this PGC.</td></tr>
+<tr><td><code>link_cn(cell[, button])</code></td><td>Enter a numbered cell in this PGC.</td></tr>
+<tr><td><code>link_ptt(part[, button])</code></td><td>Enter a part (chapter) of the current title.</td></tr></tbody></table>
+<p>Destination numbers start at 1. An optional nonzero button operand sets the highlight as part of the link.</p>
+<h2 id="player">Player settings</h2>
+<table><thead><tr><th>Form</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>set_hl_btn(button)</code></td><td>Select a button by its one-based number. The encoded highlight is stored in <code>s8</code>.</td></tr>
+<tr><td><code>set_audio(stream)</code></td><td>Select a zero-based logical audio stream (<code>s1</code>).</td></tr>
+<tr><td><code>set_subp(stream[, on])</code></td><td>Select a zero-based subpicture stream (<code>s2</code>). Use <code>on</code> or <code>1</code> to display it, <code>off</code> or <code>0</code> to hide it. Omitting the flag also hides it.</td></tr>
+<tr><td><code>set_angle(angle)</code></td><td>Select a one-based angle (<code>s3</code>).</td></tr></tbody></table>
+<h2 id="raw">Raw DVD commands</h2>
+<p><code>dvd_command(XXXXXXXXXXXXXXXX);</code> emits one exact eight-byte DVD command. Supply 16 hexadecimal digits in disc byte order, without spaces or a prefix. This form preserves instructions and combined operations that have no QVM mnemonic. Any condition is encoded in the word itself.</p>
+<pre>dvd_command(5106008180000003); // Love Hina setup button</pre>
+<p>This single button command selects audio stream 1, selects subpicture stream 0 with display off, and links to program 3.</p>
+<h2>Legacy Studio button fields</h2>
+<p>A single menu button field also accepts the older case-insensitive spellings <code>JumpVTS_TT n</code>, <code>JumpTT n</code>, <code>LinkPGCN n</code>, <code>LinkCN n</code>, <code>LinkPGN n</code>, <code>SetHL_BTN n</code>, <code>RSM</code>, and <code>NOP</code>. Enter these forms on one line without a trailing semicolon. Studio translates them into the QVM forms above.</p>
+</body></html>

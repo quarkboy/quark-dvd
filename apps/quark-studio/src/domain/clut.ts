@@ -1,26 +1,26 @@
 /** DVD-Video PGC 16-entry YCbCr CLUT palette & HLI button color scheme helpers. */
 
 export const DEFAULT_PGC_CLUT: number[] = [
-  0x00108080, 0x00eb8080, 0x00d21092, 0x00aaa610,
-  0x00515af0, 0x00913622, 0x0029f06e, 0x006bcade,
-  0x00408080, 0x00808080, 0x00c08080, 0x00b8289c,
-  0x0074b85c, 0x009c4838, 0x006664d4, 0x00988884,
+  0x00108080, 0x00eb8080, 0x00d29210, 0x00aa10a6,
+  0x0051f05a, 0x00912236, 0x00296ef0, 0x006bdeca,
+  0x00408080, 0x00808080, 0x00c08080, 0x00b89c28,
+  0x00745cb8, 0x009c3848, 0x0066d464, 0x00988488,
 ];
 
 export const DEFAULT_COLOR_SCHEMES: Array<[number, number]> = [
-  [0x2130ff00, 0x5120ff00],
-  [0x3120ff00, 0x1320ff00],
-  [0xe120ff00, 0x21e0ff00],
+  [0x2130fff0, 0x5120fff0],
+  [0x3120fff0, 0x1320fff0],
+  [0xe120fff0, 0x21e0fff0],
 ];
 
 export function ycbcrToCssHex(entry: number): string {
-  const y = (entry >> 16) & 0xff;
+  const y = ((entry >> 16) & 0xff) - 16;
   const cr = ((entry >> 8) & 0xff) - 128;
   const cb = (entry & 0xff) - 128;
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  const r = clamp(y + 1.402 * cr);
-  const g = clamp(y - 0.344136 * cb - 0.714136 * cr);
-  const b = clamp(y + 1.772 * cb);
+  const r = clamp((298*y + 409*cr) / 256);
+  const g = clamp((298*y - 100*cb - 208*cr) / 256);
+  const b = clamp((298*y + 516*cb) / 256);
   return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
 }
 
@@ -31,9 +31,9 @@ export function cssHexToYcbcr(hex: string): number {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  const y = clamp(0.299 * r + 0.587 * g + 0.114 * b);
-  const cb = clamp(128 - 0.168736 * r - 0.331264 * g + 0.5 * b);
-  const cr = clamp(128 + 0.5 * r - 0.418688 * g - 0.081312 * b);
+  const y = clamp(16 + (65.481*r + 128.553*g + 24.966*b) / 255);
+  const cb = clamp(128 + (-37.797*r - 74.203*g + 112*b) / 255);
+  const cr = clamp(128 + (112*r - 93.786*g - 18.214*b) / 255);
   return ((y << 16) | (cr << 8) | cb) >>> 0;
 }
 

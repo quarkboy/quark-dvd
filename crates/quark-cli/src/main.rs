@@ -85,6 +85,7 @@ fn main() -> ExitCode {
         "inject-bov" => cmd_inject_bov(&args[1..]),
         "mux-angles" => cmd_mux_angles(&args[1..]),
         "export-ddp" => cmd_export_ddp(&args[1..]),
+        "encode-audio" => cmd_encode_audio(&args[1..]),
         "encode-video" => cmd_encode_video(&args[1..]),
         "decode-video" => cmd_decode_video(&args[1..]),
         "inject-cc" => cmd_inject_cc(&args[1..]),
@@ -160,7 +161,8 @@ fn print_usage() {
          \tquark inject-bov <IN.VOB> -o <OUT.VOB> --start <PTM> --end <PTM> [--select-end <PTM>] [--rect x1,y1,x2,y2] [--cmd <QVM>]\n\
          \tquark mux-angles -o <OUT.VOB> <ANGLE1.m2v> <ANGLE2.m2v> [...]\n\
          \tquark export-ddp <DISC.ISO> -o <DDP_DIR> --layer0 <SECTORS> [--otp|--ptp] [--volume <ID>] [--mds <OUT.mds>]\n\
-         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
+         \tquark encode-audio <INPUT.wav> -o <OUTPUT.ac3|OUTPUT.mp2> [--bitrate <KBPS>]\n\
+         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--strict-buffer <RESERVED_KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
          \tquark decode-video <IN.m2v|.VOB> -o <OUT.y4m> [--frames N]\n\
          \tquark gen-fixture <OUT_DIR> [--standard ntsc|pal]",
         env!("CARGO_PKG_VERSION")
@@ -1747,6 +1749,36 @@ fn cmd_export_ddp(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_encode_audio(args: &[String]) -> ExitCode {
+    fn run(args: &[String]) -> Result<(), String> {
+        let mut cursor = args::ArgCursor::new(args);
+        let input = cursor.next().ok_or("missing input WAV")?;
+        let mut output = None;
+        let mut bitrate = None;
+        while let Some(flag) = cursor.next() {
+            match flag {
+                "-o" | "--out" => output = Some(cursor.require_value(flag)?),
+                "--bitrate" => bitrate = Some(cursor.require_parsed(flag)?),
+                _ => return Err(format!("unknown encode-audio option {flag}")),
+            }
+        }
+        let output = output.ok_or("missing -o <output.ac3|output.mp2>")?;
+        let report = quark_audio::encode(Path::new(input), Path::new(output), bitrate)?;
+        println!(
+            "Encoded {output} (48 kHz, {} channels, {} kb/s, {} bytes)",
+            report.channels, report.bitrate_kbps, report.bytes
+        );
+        Ok(())
+    }
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_encode_video(args: &[String]) -> ExitCode {
     let Some(in_path) = args.first() else {
         eprintln!("error: `encode-video` requires <IN.y4m|.mp4|.mkv|.mov|.vpy|.avs>");
@@ -1800,6 +1832,20 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
                 if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u32>().ok()) {
                     cfg.target_bitrate_bps = v.saturating_mul(1000);
                 }
+                i += 2;
+            }
+            "--strict-buffer" => {
+                let Some(rate) = args
+                    .get(i + 1)
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&n| n < quark_mpeg2::encoder::DVD_TRANSPORT_KBPS)
+                else {
+                    eprintln!(
+                        "error: --strict-buffer requires reserved audio/subtitle bandwidth in kb/s (0 to 10079)"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                cfg.strict_mux_reserve_kbps = Some(rate);
                 i += 2;
             }
             "--maxrate" => {

@@ -1,4 +1,5 @@
 use quark_fs::DiscSource;
+use quark_project::bank_chapters::{BankChapter, BankChapterEdit};
 use quark_project::{QuarkProject, build_project};
 use quark_studio_bridge::import_disc_to_project_json;
 use std::{fs, path::Path};
@@ -410,6 +411,69 @@ fn studio_roundtrip_preserves_compound_buttons_per_program_and_resume_cells() {
             );
         }
     }
+    // Independent display groups and later button banks can point to a
+    // different chapter at the same button number.
+    let menu = project
+        .menus
+        .iter_mut()
+        .find(|m| m.domain == "VTSM")
+        .unwrap();
+    let path = std::path::Path::new(&menu.navigation_path);
+    let mut nav = PgcLayout::parse(&fs::read(path).unwrap()).unwrap();
+    let chapter = |n| VmCommand([0x30, 5, 0, n, 0, 1, 0, 0]);
+    for record in &mut nav.highlights {
+        record.hli.buttons[18].command = chapter(1);
+        if record.gop >= 2 {
+            record.hli.buttons[0].command = chapter(2);
+        }
+    }
+    fs::write(path, nav.serialize().unwrap()).unwrap();
+    let extra = quark_project::bank_chapters::read(path).unwrap();
+    let alternate = BankChapter {
+        group: 2,
+        button: 1,
+        title: 1,
+        part: 1,
+    };
+    assert!(extra.contains(&alternate));
+    assert!(extra.contains(&BankChapter {
+        group: 1,
+        button: 1,
+        title: 1,
+        part: 2
+    }));
+    menu.buttons[0].command = "jump_vts_ptt(1, 1);".into();
+    menu.bank_chapter_edits.push(BankChapterEdit {
+        source: alternate,
+        target: 2,
+    });
+    project.titles[0].chapters = [0, 1]
+        .map(|g| quark_project::NamedChapter {
+            name: format!("Scene {g}"),
+            gop_index: g,
+        })
+        .to_vec();
+    let restored = QuarkProject::from_json_str(&project.to_json_pretty()).unwrap();
+    let iso = dir.join("bank-chapter.iso");
+    build_project(&restored, Some(&dir.join("bank-build")), Some(&iso)).unwrap();
+    let mut disc = DiscSource::open(&iso).unwrap();
+    let sectors = disc.read_vts_ifo(1).unwrap().vtsm_pgci_ut.unwrap().units[0]
+        .pgcit
+        .entries[0]
+        .pgc
+        .cell_playback
+        .clone();
+    for (i, cell) in sectors.iter().enumerate() {
+        let sector = disc
+            .read_vob_sector(&["VTS_01_0.VOB".into()], cell.first_sector)
+            .unwrap();
+        let hli = NavPack::parse(&sector).unwrap().pci.hli;
+        assert_eq!(hli.button_group(1)[0].command, chapter(2));
+        assert_eq!(
+            hli.button_group(0)[0].command,
+            chapter(if i < 2 { 1 } else { 2 })
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -494,4 +558,131 @@ fn selected_button_test_executes_the_selected_physical_pgc_on_iso_and_folder() {
         assert!(StudioVmSession::test_button(path, 1, 2, 36).is_err());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn title_endings_on_built_iso_and_folder_follow_the_two_episode_chain() {
+    use quark_studio_bridge::StudioVmSession;
+    let dir = std::env::temp_dir().join(format!("quark-title-endings-{}", std::process::id()));
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/03_tv_series_boxset_ntsc");
+    let mut project = QuarkProject::load(&template.join("project.quark.json")).unwrap();
+    project.resolve_paths(&template);
+    project.titles.truncate(2);
+    project.titles[0].post_script = "jump_vts_tt(2);".into();
+    project.titles[1].post_script = "call_ss_vtsm(3, 1);".into();
+    let iso = dir.join("episodes.iso");
+    build_project(&project, Some(&dir), Some(&iso)).unwrap();
+    for path in [&dir, &iso] {
+        let first =
+            quark_json::parse_json(&StudioVmSession::test_title_end(path, 1, 1).unwrap()).unwrap();
+        let status = first.get("status").unwrap();
+        assert_eq!(status.get_str("kind"), Some("title"));
+        assert_eq!(status.get_u64("title"), Some(2));
+        assert_eq!(first.get_array("sprm").unwrap()[7].as_u64(), Some(1));
+        let second =
+            quark_json::parse_json(&StudioVmSession::test_title_end(path, 1, 2).unwrap()).unwrap();
+        let status = second.get("status").unwrap();
+        assert_eq!(status.get_str("kind"), Some("menu"));
+        assert_eq!(status.get_u64("vts"), Some(1));
+        assert_eq!(status.get_u64("pgcn"), Some(1));
+        assert!(StudioVmSession::test_title_end(path, 1, 3).is_err());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recorded_routes_boot_independently_and_keep_play_all_registers_across_title_end() {
+    use quark_json::{JsonValue, JsonWriter, parse_json};
+    use quark_studio_bridge::{StudioState, dispatch};
+    let dir = std::env::temp_dir().join(format!("quark-recorded-routes-{}", std::process::id()));
+    let base =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/03_tv_series_boxset_ntsc");
+    let mut p = QuarkProject::load(&base.join("project.quark.json")).unwrap();
+    p.resolve_paths(&base);
+    let iso = dir.join("routes.iso");
+    build_project(&p, Some(&dir), Some(&iso)).unwrap();
+    let state = StudioState::new();
+    let step = |id: &str, action: &str| {
+        let mut w = JsonWriter::new();
+        w.object(|o| {
+            o.field("session", id);
+            o.field("action", action);
+            o.field("path", iso.to_str().unwrap());
+        });
+        dispatch("route_step", &w.finish(), &state).map(|s| parse_json(&s).unwrap())
+    };
+    for (id, individual) in [("play-all", false), ("individual", true)] {
+        let start = step(id, "boot").unwrap();
+        assert_eq!(start.get_u64("highlightedButton"), Some(1));
+        if individual {
+            assert!(step("play-all", "activate").is_err());
+            assert_eq!(
+                step(id, "down").unwrap().get_u64("highlightedButton"),
+                Some(2)
+            );
+        }
+        let first = step(id, "activate").unwrap();
+        assert_eq!(
+            first.get("status").and_then(|s| s.get_u64("title")),
+            Some(1)
+        );
+        let end = step(id, "finish").unwrap();
+        let status = end.get("status").unwrap();
+        if individual {
+            assert_eq!(status.get_str("kind"), Some("menu"));
+            assert_eq!(status.get_u64("pgcn"), Some(1));
+        } else {
+            assert_eq!(status.get_u64("title"), Some(2));
+            assert_eq!(end.get_array("sprm").unwrap()[7].as_u64(), Some(1));
+        }
+    }
+    let mut raw = parse_json(&p.to_json_pretty()).unwrap();
+    let JsonValue::Object(ref mut fields) = raw else {
+        unreachable!()
+    };
+    let routes =
+        parse_json(r#"[{"id":"all","name":"Play All","steps":[{"action":"boot","expect":{"focus":{"key":"1","label":"Button 1"}}}]}]"#)
+            .unwrap();
+    fields.insert("playbackRoutes".into(), routes.clone());
+    let with_routes = QuarkProject::from_json_str(&quark_json::to_json_string(&raw)).unwrap();
+    assert_eq!(with_routes.disc_inputs_json(), p.disc_inputs_json());
+    assert_eq!(
+        parse_json(&with_routes.to_json_pretty())
+            .unwrap()
+            .get("playbackRoutes"),
+        Some(&routes)
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn scrambled_cell_does_not_publish_a_partial_editable_project() {
+    let template =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/01_feature_film_ntsc");
+    let mut source = QuarkProject::load(&template.join("project.quark.json")).unwrap();
+    source.resolve_paths(&template);
+    let tmp = std::env::temp_dir().join(format!("quark_scrambled_cell_{}", std::process::id()));
+    let folder = tmp.join("source");
+    let iso = tmp.join("source.iso");
+    build_project(&source, Some(&folder), Some(&iso)).unwrap();
+    let mut disc = DiscSource::open(&iso).unwrap();
+    let vts = disc.read_vts_ifo(1).unwrap();
+    let second_cell = vts.pgcit.entries[0].pgc.cell_playback[1].first_sector as usize;
+    let vob = folder.join("VIDEO_TS/VTS_01_1.VOB");
+    let mut data = fs::read(&vob).unwrap();
+    let sector = data
+        .chunks_exact_mut(2048)
+        .skip(second_cell)
+        .find(|s| s[17] == 0xe0)
+        .unwrap();
+    sector[20] |= 0x10;
+    fs::write(&vob, data).unwrap();
+    let dest = tmp.join("import");
+    let error = import_disc_to_project_json(&folder, &dest).unwrap_err();
+    assert!(error.contains("scrambled DVD media"), "{error}");
+    assert!(!dest.join("assets").exists());
+    assert!(!dest.join("project.quark.json").exists());
+    assert!(!dest.join(".quark-import-staging").exists());
+    fs::remove_dir_all(tmp).unwrap();
 }

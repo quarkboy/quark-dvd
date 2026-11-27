@@ -22,9 +22,16 @@ pub(crate) fn write_pages(req: &JsonValue) -> Result<String, String> {
     if pages.is_empty() {
         return Err("No scene pages to render".into());
     }
-    let folder = Path::new(req.get_str("folder").ok_or("Choose an artwork folder")?)
+    let folder = Path::new(
+        req.get_str("folder")
+            .filter(|p| !p.trim().is_empty())
+            .ok_or("Choose an artwork folder")?,
+    );
+    fs::create_dir_all(folder)
+        .map_err(|e| format!("Create artwork folder {}: {e}", folder.display()))?;
+    let folder = folder
         .canonicalize()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Open artwork folder {}: {e}", folder.display()))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -65,8 +72,9 @@ pub(crate) fn write_pages(req: &JsonValue) -> Result<String, String> {
                 Yuv420Frame::from_rgb24(720, height as u32, &rgb).map_err(|e| e.to_string())?;
             let output = encoder.encode_frames(&[frame]).map_err(|e| e.to_string())?;
             let path = dest.join(format!("page-{}.m2v", index + 1));
+            let size = output.m2v.len();
             fs::write(&path, output.m2v).map_err(|e| e.to_string())?;
-            Ok(path)
+            Ok((path, size))
         })
         .collect();
     let paths = result.inspect_err(|_| {
@@ -74,8 +82,13 @@ pub(crate) fn write_pages(req: &JsonValue) -> Result<String, String> {
     })?;
     let mut w = JsonWriter::new();
     w.object(|o| {
+        o.field_array("sizes", |a| {
+            for (_, size) in &paths {
+                a.elem(*size);
+            }
+        });
         o.field_array("paths", |a| {
-            for p in paths {
+            for (p, _) in &paths {
                 a.elem(p.to_string_lossy().as_ref());
             }
         });

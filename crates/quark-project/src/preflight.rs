@@ -268,12 +268,12 @@ pub fn check_project(
                 findings.push(row);
             }
         }
-        if menu.video_path.trim().is_empty() && !menu.background_image_path.trim().is_empty() {
+        if menu.video_path.trim().is_empty() && (!menu.background_image_path.trim().is_empty() || menu.buttons.iter().any(|b| !b.image_path.is_empty() && Path::new(&b.image_path).is_file())) {
             findings.push(Finding::new(
                 "menu",
                 &menu.id,
                 "video",
-                "Encode a menu video for this background image.".into(),
+                "Prepare a still menu to include the assigned artwork, or assign a prepared menu video.".into(),
             ));
         }
         let domain = if menu.domain == "VMGM" {

@@ -15,6 +15,7 @@ pub(crate) struct ChapterIndex {
     in_gop: bool,
     frames: u64,
     rate_code: Option<u8>,
+    repeat_fields: u64,
     starts: Vec<(u64, bool)>,
     gops: Vec<(Range<u64>, Range<u64>)>,
 }
@@ -47,6 +48,13 @@ impl ChapterIndex {
                 code == 0 || payload.get(3).is_some_and(|b| b & 0x40 != 0),
             ));
             self.in_gop = true;
+        }
+        if code == 0xb5
+            && self.in_gop
+            && payload.first().is_some_and(|p| p >> 4 == 8)
+            && payload.get(3).is_some_and(|p| p & 2 != 0)
+        {
+            self.repeat_fields += 1;
         }
         if code == 0 && self.in_gop && payload.len() >= 2 {
             self.frames += 1;
@@ -96,6 +104,14 @@ impl ChapterIndex {
             };
         }
         Ok((file, meta.len()))
+    }
+
+    pub(crate) fn duration(&mut self, path: &Path) -> Result<u64, String> {
+        let (mut file, len) = self.open(path)?;
+        self.scan(&mut file, len, usize::MAX)?;
+        let field = quark_es::mpeg2::field_duration_eighths(self.rate_code.unwrap_or(0))
+            .ok_or("Unknown picture cadence")?;
+        Ok((self.frames * 2 + self.repeat_fields) * u64::from(field) / 8)
     }
 
     pub(crate) fn timeline(&mut self, path: &Path) -> Result<String, String> {

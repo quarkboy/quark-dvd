@@ -39,8 +39,68 @@ use crate::{Mpeg2Error, Mpeg2Result, Yuv420Frame};
 pub const DVD_VBV_BUFFER_BITS: i64 = 1_835_008;
 /// Maximum DVD-Video elementary video bitrate (9.80 Mbps).
 pub const DVD_MAX_VIDEO_BITRATE_BPS: u32 = 9_800_000;
-/// VBV safety floor (16 KiB) to guarantee zero hardware P-STD underflow after mux overhead.
+/// Elementary-stream VBV safety margin (16 KiB).
 const VBV_SAFETY_FLOOR_BITS: i64 = 131_072;
+
+/// DVD program stream transport rate in decimal kb/s.
+pub const DVD_TRANSPORT_KBPS: u32 = 10_080;
+
+// Credit is measured in bits times 60,000 so NTSC field times are exact.
+// Limit saved credit to 100 ms of transport, even after long held shots.
+struct DiscDeliveryBudget {
+    rate_bps: u64,
+    credit: u64,
+    field_ticks: u64,
+    previous_anchor_fields: Option<u64>,
+}
+
+impl DiscDeliveryBudget {
+    const SECTOR_COST: u64 = 2048 * 8 * 60_000;
+    // Allow for pack, PES, PTS/DTS and P-STD headers plus up to three bytes
+    // of slack to keep an MPEG start code together.
+    const PAYLOAD_BYTES: usize = 2009;
+
+    fn new(reserve_kbps: u32, standard: VideoStandard) -> Mpeg2Result<Self> {
+        if reserve_kbps >= DVD_TRANSPORT_KBPS {
+            return Err(Mpeg2Error::InvalidInput(format!(
+                "reserved disc bandwidth must be below {DVD_TRANSPORT_KBPS} kb/s"
+            )));
+        }
+        let rate_bps = u64::from(DVD_TRANSPORT_KBPS - reserve_kbps) * 1000;
+        Ok(Self {
+            rate_bps,
+            credit: rate_bps * 6000,
+            field_ticks: if standard == VideoStandard::Pal25 {
+                1200
+            } else {
+                1001
+            },
+            previous_anchor_fields: None,
+        })
+    }
+
+    fn picture_limit(&self, nav: bool, overhead_bytes: usize) -> usize {
+        let slots = (self.credit / Self::SECTOR_COST) as usize;
+        (slots.saturating_sub(usize::from(nav)) * Self::PAYLOAD_BYTES)
+            .saturating_sub(overhead_bytes)
+            * 8
+    }
+
+    fn commit(&mut self, bytes: usize, nav: bool, picture_type: u8, repeat: bool) {
+        let sectors = bytes.div_ceil(Self::PAYLOAD_BYTES) + usize::from(nav);
+        self.credit -= sectors as u64 * Self::SECTOR_COST;
+        let fields = 2 + u64::from(repeat);
+        let elapsed_fields = if picture_type == 3 {
+            fields
+        } else {
+            self.previous_anchor_fields
+                .replace(fields)
+                .unwrap_or(fields)
+        };
+        self.credit = (self.credit + elapsed_fields * self.field_ticks * self.rate_bps)
+            .min(self.rate_bps * 6000);
+    }
+}
 
 /// Target DVD-Video television standard & frame cadence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +234,8 @@ pub struct EncodeConfig {
     pub target_bitrate_bps: u32,
     /// Maximum instantaneous bitrate in bits/sec (clamped to <= 9,800,000 bps for DVD-Video).
     pub max_bitrate_bps: u32,
+    /// Enable short-window disc delivery budgeting and reserve this packed rate for other tracks.
+    pub strict_mux_reserve_kbps: Option<u32>,
     /// Maximum GOP length in coded frames (clamped to DVD-Video spec per standard).
     pub gop_size: usize,
     /// Consecutive B-frames between I/P anchor frames (`0`, `1`, or `2`).
@@ -238,6 +300,7 @@ impl Default for EncodeConfig {
             aspect: AspectRatio::Dar16x9,
             target_bitrate_bps: 5_000_000,
             max_bitrate_bps: 8_500_000,
+            strict_mux_reserve_kbps: None,
             gop_size: 12,
             b_frames: 2,
             closed_gop: true,
@@ -768,6 +831,10 @@ impl Mpeg2Encoder {
         }
 
         let cfg = self.sanitized_config();
+        let mut delivery = cfg
+            .strict_mux_reserve_kbps
+            .map(|reserve| DiscDeliveryBudget::new(reserve, cfg.standard))
+            .transpose()?;
         let (preset_intra_qm, preset_non_intra_qm) = cfg.matrix.matrices();
         let intra_qm = cfg.custom_intra_matrix.map_or(preset_intra_qm, |mut m| {
             m[0] = 8;
@@ -1125,7 +1192,14 @@ impl Mpeg2Encoder {
                     .sum();
                 let window_cap_bits = (cfg.max_bitrate_bps as usize)
                     .saturating_sub(recent_bits + gop_hdr_bits as usize);
-                let hard_max_bits = vbv_max_pic_bits.min(window_cap_bits);
+                let stream_limit = vbv_max_pic_bits.min(window_cap_bits);
+                let nav = local_step == 0;
+                let overhead_bytes =
+                    gop_hdr_bits as usize / 8 + if step + 1 == plan.len() { 4 } else { 0 };
+                let delivery_limit = delivery
+                    .as_ref()
+                    .map_or(usize::MAX, |b| b.picture_limit(nav, overhead_bytes));
+                let hard_max_bits = stream_limit.min(delivery_limit);
 
                 let drift = ((cum_actual_bits - cum_target_bits) / (avg_bits_per_frame * 8.0))
                     .clamp(-0.45, 0.45);
@@ -1181,6 +1255,13 @@ impl Mpeg2Encoder {
                         break (bytes, recon, q_code);
                     }
                     if q_code == 31 || hard_max_bits == 0 {
+                        if delivery_limit < stream_limit {
+                            return Err(Mpeg2Error::InvalidInput(format!(
+                                "picture {} needs {bits} bits at quantizer {q_code}, exceeding its strict disc delivery budget of {delivery_limit} bits with {} kb/s reserved",
+                                pic.display_idx,
+                                cfg.strict_mux_reserve_kbps.unwrap_or_default()
+                            )));
+                        }
                         return Err(Mpeg2Error::InvalidInput(format!(
                             "picture {} needs {bits} bits at quantizer {q_code}, exceeding its {hard_max_bits}-bit budget; increase the bitrate or reduce picture detail",
                             pic.display_idx
@@ -1199,6 +1280,14 @@ impl Mpeg2Encoder {
                 };
 
                 let pic_bits = (pic_bytes.len() * 8) as i64;
+                if let Some(budget) = &mut delivery {
+                    budget.commit(
+                        pic_bytes.len() + overhead_bytes,
+                        nav,
+                        pic.pic_type,
+                        pic.repeat_first_field,
+                    );
+                }
                 vbv_level -= gop_hdr_bits + pic_bits;
                 debug_assert!(vbv_level >= 0);
                 min_vbv_bits = min_vbv_bits.min(vbv_level);
@@ -4577,5 +4666,40 @@ mod open_gop_tests {
         };
         let out = Mpeg2Encoder::new(cfg).encode_frames(&frames).unwrap();
         assert_eq!(parse_gop_closed_flags(&out.m2v), vec![true, true]);
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::{DiscDeliveryBudget, VideoStandard};
+
+    #[test]
+    fn strict_delivery_refills_on_decode_deadlines_and_caps_idle_credit() {
+        for (standard, field_ticks) in [
+            (VideoStandard::Pal25, 1200_u64),
+            (VideoStandard::NtscFilm23976Pulldown, 1001),
+        ] {
+            let mut budget = DiscDeliveryBudget::new(1500, standard).unwrap();
+            let cap = budget.credit;
+            // Spend every whole sector, leaving only fractional credit before refill.
+            let run = |b: &mut DiscDeliveryBudget, kind, repeat, expected_fields: u64| {
+                let size = b.picture_limit(false, 0) / 8;
+                let remainder = b.credit % DiscDeliveryBudget::SECTOR_COST;
+                b.commit(size, false, kind, repeat);
+                assert_eq!(
+                    b.credit,
+                    remainder + expected_fields * field_ticks * b.rate_bps
+                );
+            };
+            let film = standard == VideoStandard::NtscFilm23976Pulldown;
+            run(&mut budget, 1, film, if film { 3 } else { 2 });
+            run(&mut budget, 2, false, if film { 3 } else { 2 });
+            run(&mut budget, 3, film, if film { 3 } else { 2 });
+            run(&mut budget, 2, film, 2);
+            for _ in 0..10 {
+                budget.commit(8, false, 3, false);
+            }
+            assert_eq!(budget.credit, cap);
+        }
     }
 }

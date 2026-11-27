@@ -1,5 +1,8 @@
 import { newTrack, trackKey } from "../domain/titleTracks";
-import { useEffect, useState } from "react";
+import { PreparedTitleDialog } from "../components/PreparedTitleDialog";
+import { isImagePath, basename } from "../domain/paths";
+import { assetUsage } from "../domain/assetUsage";
+import { useMemo, useEffect, useState } from "react";
 import {
   AssetCategory,
   AssetProbe,
@@ -11,9 +14,11 @@ import {
 } from "../api/quark";
 
 interface Props {
+  visible: boolean;
   titleId?: string;
   menuId?: string;
   onTitle: (id: string) => void;
+  onCreated: (id: string) => void;
   onMenu: (id: string) => void;
   project: QuarkProject;
   onChangeProject: (project: QuarkProject) => void;
@@ -52,50 +57,68 @@ function guessCategoryFromPath(path: string): AssetCategory {
   return "menu_bg";
 }
 
-function isImagePath(path: string): boolean {
-  return /\.(png|jpe?g|webp|bmp|svg|gif)$/i.test(path);
-}
-
-function basename(path: string): string {
-  const parts = path.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
+function codecName(codec: string) {
+  return ({Ac3: "AC-3", Dts: "DTS", Lpcm: "LPCM", Mpeg1: "MPEG audio"} as Record<string, string>)[codec] ?? codec;
 }
 
 function formatProbe(p?: AssetProbe): string {
   if (!p) return "Not probed";
   if (p.kind === "video") {
-    return `${p.codec} ${p.standard} ${p.width}×${p.height} · ${p.bitrateKbps ?? 0} kbps · ${p.gops ?? 0} GOP(s)`;
+    return `${codecName(p.codec)} ${p.standard} ${p.width}×${p.height} · ${p.bitrateKbps ?? 0} kbps · ${p.gops ?? 0} GOP(s)`;
   }
   if (p.kind === "audio") {
-    return `${p.codec} ${p.sampleRateHz ?? 0} Hz · ${p.channels ?? 0} ch · ${p.bitrateKbps ?? 0} kbps`;
+    return `${codecName(p.codec)} ${p.sampleRateHz ?? 0} Hz · ${p.channels ?? 0} ch · ${p.bitrateKbps ?? 0} kbps`;
   }
   if (p.kind === "subp") {
-    return `${p.codec} · ${p.events ?? 0} subtitle event(s)`;
+    return `${codecName(p.codec)} · ${p.events ?? 0} subtitle event(s)`;
   }
   const dims = p.width && p.height ? `${p.width}×${p.height}` : "dimensions N/A";
-  return `${p.codec} Image · ${dims}${p.dvdResolutionMatch ? " (DVD frame match)" : ""}`;
+  return `${codecName(p.codec)} Image · ${dims}${p.dvdResolutionMatch ? " (DVD frame match)" : ""}`;
 }
 
-export function AssetLibraryView({ project, onChangeProject, onBrowse, titleId, menuId, onTitle, onMenu }: Props) {
+export function AssetLibraryView({ visible: open, project, onChangeProject, onBrowse, titleId, menuId, onTitle, onMenu, onCreated }: Props) {
+  const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<"all" | AssetCategory>("all");
-  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [query, setQuery] = useState("");
+  const [selectedId, select] = useState("");
+  const [thumb, setThumb] = useState("");
+  const [probes, setProbes] = useState<Record<string, AssetProbe | null>>({});
+  const usage = useMemo(() => assetUsage(project), [project.titles, project.menus]);
   const [status, setStatus] = useState<string | null>(null);
 
   const ti = project.titles.findIndex(t => t.id === titleId);
   const mi = project.menus.findIndex(m => m.id === menuId);
   const assets = project.assets ?? [];
 
+  const probeFor = (a: ProjectAsset) => a.probe ?? probes[a.path];
+  const format = (a: ProjectAsset) => {
+    const p = probeFor(a);
+    return p ? [codecName(p.codec), p.channels ? p.channels + " ch" : "", p.standard?.toUpperCase()].filter(Boolean).join(" · ") : a.path.split(".").pop()?.toUpperCase() ?? "";
+  };
+  const visible = assets.filter(a => (filter === "all" || a.category === filter) &&
+    [a.name, a.path, format(a), ...(usage.get(a.path) ?? [])].some(v => v.toLowerCase().includes(query.toLowerCase().trim())));
+  const selected = visible.find(a => a.id === selectedId) ?? visible[0];
+  const path = selected?.path;
   useEffect(() => {
-    for (const a of assets) {
-      if (isImagePath(a.path) && !thumbs[a.path]) {
-        readImageDataUrl(a.path)
-          .then((url) => {
-            if (url) setThumbs((prev) => ({ ...prev, [a.path]: url }));
-          })
-          .catch(() => {});
+    let live = true;
+    setThumb("");
+    if (open && path && isImagePath(path)) readImageDataUrl(path).then(url => { if (live) setThumb(url); }).catch(() => {});
+    return () => { live = false; };
+  }, [open, path]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    async function read() {
+      for (const a of assets) {
+        if (a.probe || a.path in probes) continue;
+        const p = await probeAsset(a.path).catch(() => null);
+        if (!live) return;
+        setProbes(old => ({...old, [a.path]: p}));
       }
     }
-  }, [assets, thumbs]);
+    void read();
+    return () => { live = false; };
+  }, [open, assets]);
 
   const addAssets = async (paths: Array<{ path: string; name?: string; size?: number }>) => {
     const existingPaths = new Set(assets.map((a) => a.path));
@@ -180,183 +203,63 @@ export function AssetLibraryView({ project, onChangeProject, onBrowse, titleId, 
     setStatus(`Assigned "${asset.name}" to "${destination.name}".`);
   };
 
-  const visible = filter === "all" ? assets : assets.filter((a) => a.category === filter);
-
-  return (
-    <div style={{ display: "grid", gap: 14 }}>
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <div>
-          <h3 style={{ margin: 0 }}>Project Asset Library ({assets.length} asset(s))</h3>
-          <div className="mono" style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-            Import pre-encoded MPEG-2/AC-3/MP2/WAV/.sup streams and PNG/JPG/WebP/BMP menu &amp; button graphics.
-          </div>
+  const kind = selected && (probeFor(selected)?.kind ?? selected.category);
+  const titleRole = kind === "video" || kind === "audio" || kind === "subp" ? kind : undefined;
+  const title = project.titles[ti], menu = project.menus[mi];
+  function state(a: ProjectAsset) {
+    const p = probeFor(a);
+    if (p === null) return "⚠ Check file";
+    if (!p) return "Unchecked";
+    if (!p.compliant) return "⚠ Check format";
+    if (p.kind === "video" && p.standard?.toUpperCase() !== project.settings.standard) return "⚠ Standard mismatch";
+    return p.kind === "image" ? "Image" : "Checked";
+  }
+  return <section className="library">
+    <header className="flow-header"><div className="workspace-heading"><h1>Asset Library</h1><span>{assets.length} assets</span></div>
+      <div className="build-actions"><button className="primary" onClick={() => setCreating(true)}>Create title from assets…</button>
+        <button onClick={handleImportFile}>Import file…</button><button onClick={handleImportFolder}>Import folder…</button></div></header>
+    {creating && <PreparedTitleDialog project={project} onCancel={() => setCreating(false)}
+      onCreate={(next, id) => { onChangeProject(next); setCreating(false); onCreated(id); }}/>}
+    <div className="library-columns">
+      <section className="card library-list"><div className="library-tools">
+        <input type="search" aria-label="Search assets" placeholder="Search assets or destinations" value={query} onChange={e => setQuery(e.target.value)}/>
+        <select aria-label="Asset type" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
+          <option value="all">All types</option>{Object.entries(CATEGORY_LABELS).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</select></div>
+        <div className="asset-scroll"><table><thead><tr><th>Name</th><th>Format</th><th>Used by</th><th>Status</th></tr></thead>
+          <tbody>{visible.map(a => {
+            const owners = usage.get(a.path) ?? [];
+            return <tr key={a.id} data-current={a.id === selected?.id} onClick={() => select(a.id)}>
+              <td><button aria-pressed={a.id === selected?.id} onClick={() => select(a.id)}>{a.name}</button></td>
+              <td>{format(a)}</td><td title={owners.join(", ")}>{owners[0] ?? "Unused"}{owners.length > 1 && " +" + (owners.length - 1)}</td><td>{state(a)}</td></tr>;
+          })}</tbody></table>
+          {!visible.length && <p>{assets.length ? "No matching assets." : "Import prepared media to populate the library."}</p>}
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button className="primary" onClick={handleImportFile}>
-            + Import File…
-          </button>
-          <button className="secondary" onClick={handleImportFolder}>
-            + Import Folder…
-          </button>
-        </div>
-      </div>
-
-      {status && <div className="badge ok">{status}</div>}
-
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <button className={filter === "all" ? "primary" : "secondary"} onClick={() => setFilter("all")}>
-          All ({assets.length})
-        </button>
-        {(Object.keys(CATEGORY_LABELS) as AssetCategory[]).map((cat) => {
-          const count = assets.filter((a) => a.category === cat).length;
-          return (
-            <button
-              key={cat}
-              className={filter === cat ? "primary" : "secondary"}
-              onClick={() => setFilter(cat)}
-            >
-              {CATEGORY_LABELS[cat]} ({count})
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="card">
-        <div className="mono" style={{ display: "grid", gap: 6, marginBottom: 12, fontSize: 12 }}>
-          <div style={{ color: "var(--muted)" }}>Assignment destinations</div>
-          <div className="scene-actions">
-            <label>Title <select value={titleId ?? ""} onChange={e => onTitle(e.target.value)}>{project.titles.map(t => <option key={t.id} value={t.id}>{t.name} (VTS {t.vts})</option>)}</select></label>
-            <label>Menu <select value={menuId ?? ""} onChange={e => onMenu(e.target.value)}><option value="" disabled>Choose project menu</option>{project.menus.map(m => <option key={m.id} value={m.id}>{m.name} (VTS {m.vts})</option>)}</select></label>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 6 }}>
-            <div>Title Video: <strong>{project.titles[ti]?.videoPath ? basename(project.titles[ti].videoPath) : "(synthetic)"}</strong></div>
-            <div>Title Audio: <strong>{project.titles[ti]?.audioTracks.length ? `${project.titles[ti].audioTracks.length} track(s)` : "(synthetic)"}</strong></div>
-            <div>Title Subp: <strong>{project.titles[ti]?.subtitleTracks.length ? `${project.titles[ti].subtitleTracks.length} track(s)` : "(none)"}</strong></div>
-            <div>Menu Video: <strong>{project.menus[mi]?.videoPath ? basename(project.menus[mi].videoPath) : "(synthetic)"}</strong></div>
-            <div>Menu BG Image: <strong>{project.menus[mi]?.backgroundImagePath ? basename(project.menus[mi].backgroundImagePath) : "(none)"}</strong></div>
-            <div>Menu Overlay: <strong>{project.menus[mi]?.overlayImagePath ? basename(project.menus[mi].overlayImagePath) : "(auto-boxes)"}</strong></div>
-          </div>
-        </div>
-
-        {visible.length === 0 ? (
-          <p className="mono" style={{ color: "var(--muted)" }}>
-            No assets in this category yet. Click &ldquo;+ Import File…&rdquo; or &ldquo;+ Import Folder…&rdquo; to add prepared media.
-          </p>
-        ) : (
-          <div style={{ display: "grid", gap: 10 }}>
-            {visible.map((a) => {
-              const img = isImagePath(a.path);
-              return (
-                <div
-                  key={a.id}
-                  className="mono"
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: img ? "96px 1fr auto" : "1fr auto",
-                    gap: 12,
-                    alignItems: "center",
-                    padding: 10,
-                    background: "var(--panel-alt)",
-                    borderRadius: 6,
-                    border: "1px solid var(--border)",
-                  }}
-                >
-                  {img && (
-                    <div
-                      style={{
-                        width: 96,
-                        height: 64,
-                        background: "#0b0d12",
-                        borderRadius: 4,
-                        border: "1px solid var(--border)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        overflow: "hidden",
-                      }}
-                    >
-                      {thumbs[a.path] ? (
-                        <img
-                          src={thumbs[a.path]}
-                          alt={a.name}
-                          style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
-                        />
-                      ) : (
-                        <span style={{ fontSize: 10, color: "var(--muted)" }}>IMG</span>
-                      )}
-                    </div>
-                  )}
-
-                  <div style={{ display: "grid", gap: 4 }}>
-                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                      <strong>{a.name}</strong>
-                      {a.probe && (
-                        <span className={`badge ${a.probe.compliant ? "ok" : "warn"}`}>
-                          {a.probe.compliant ? "Compliant" : "Check Spec"}
-                        </span>
-                      )}
-                      {(a.probe?.line21CcField1 || a.probe?.line21CcField2) && (
-                        <span className="badge ok" title="DVD-Video Line-21 EIA-608 Closed Captions detected">
-                          Line-21 CC
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11, color: "var(--muted)" }}>{a.path}</div>
-                    <div style={{ fontSize: 12 }}>{formatProbe(a.probe)}</div>
-                  </div>
-
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center" }}>
-                    <select
-                      value={a.category}
-                      onChange={(e) => updateCategory(a.id, e.target.value as AssetCategory)}
-                    >
-                      {(Object.keys(CATEGORY_LABELS) as AssetCategory[]).map((cat) => (
-                        <option key={cat} value={cat}>
-                          {CATEGORY_LABELS[cat]}
-                        </option>
-                      ))}
-                    </select>
-
-                    {(a.probe?.kind ?? a.category) === "video" && (
-                      <>
-                        <button className="secondary" onClick={() => assignRole(a, "video")}>
-                          Title Video
-                        </button>
-                        <button className="secondary" onClick={() => assignRole(a, "menu_vid")}>
-                          Menu Video
-                        </button>
-                      </>
-                    )}
-                    {(a.probe?.kind ?? a.category) === "audio" && (
-                      <button className="secondary" onClick={() => assignRole(a, "audio")}>
-                        Title Audio
-                      </button>
-                    )}
-                    {(a.probe?.kind ?? a.category) === "subp" && (
-                      <button className="secondary" onClick={() => assignRole(a, "subp")}>
-                        Title Subp
-                      </button>
-                    )}
-                    {img && (
-                      <>
-                        <button className="secondary" onClick={() => assignRole(a, "menu_bg")}>
-                          Menu BG
-                        </button>
-                        <button className="secondary" onClick={() => assignRole(a, "overlay")}>
-                          SPU Overlay
-                        </button>
-                      </>
-                    )}
-                    <button className="secondary" onClick={() => removeAsset(a.id)}>
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      </section>
+      {selected && <aside className="card asset-detail" aria-label="Asset details">
+        <h2>{selected.name}</h2><p>{formatProbe(probeFor(selected) ?? undefined)}</p>
+        {(probeFor(selected)?.line21CcField1 || probeFor(selected)?.line21CcField2) && <span>Line-21 closed captions</span>}
+        {thumb && <img alt={selected.name} src={thumb}/>}
+        <code>{selected.path}</code>
+        <p><strong>Used by</strong><br/>{usage.get(selected.path)?.join(" · ") ?? "Unused"}</p>
+        <label>Category<select value={selected.category} onChange={e => updateCategory(selected.id, e.target.value as AssetCategory)}>
+          {Object.entries(CATEGORY_LABELS).map(([id,label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+        {titleRole && <div className="assignment">
+          <label>Title destination<select value={titleId ?? ""} onChange={e => onTitle(e.target.value)}>
+            {!title && <option value="">Choose a title</option>}
+            {project.titles.map(t => <option key={t.id} value={t.id}>{t.name} (VTS {t.vts})</option>)}</select></label>
+          {title && <button className="primary" onClick={() => assignRole(selected, titleRole)}>
+            {kind === "video" ? "Set video for " : "Add " + selected.name + " to "}{title.name}</button>}
+        </div>}
+        {(kind === "video" || isImagePath(selected.path)) && <div className="assignment">
+          <label>Menu destination<select value={menuId ?? ""} onChange={e => onMenu(e.target.value)}><option value="" disabled>Choose a menu</option>
+            {project.menus.map(m => <option key={m.id} value={m.id}>{m.name} ({m.domain} {m.vts})</option>)}</select></label>
+          {menu && (kind === "video" ? <button onClick={() => assignRole(selected, "menu_vid")}>Set video for {menu.name}</button>
+            : <><button onClick={() => assignRole(selected, "menu_bg")}>Set background for {menu.name}</button>
+              <button onClick={() => assignRole(selected, "overlay")}>Set overlay for {menu.name}</button></>)}
+        </div>}
+        <button onClick={() => removeAsset(selected.id)}>Remove from library</button>
+      </aside>}
     </div>
-  );
+    {status && <p role="status">{status}</p>}
+  </section>;
 }

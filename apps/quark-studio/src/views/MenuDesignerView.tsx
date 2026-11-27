@@ -1,5 +1,11 @@
+import { getSchemeColorIndex, getSchemeContrast, setSchemeColorIndex, setSchemeContrast } from "../domain/clut";
+import { RemoveObjectDialog } from "../components/RemoveObjectDialog";
+import { freeButtonPosition, stillMenuPixels } from "../domain/stillMenu";
+import { MenuOverlayProof } from "../components/MenuOverlayProof";
+import { EditQvm } from "../components/QvmEditor";
 import { useEffect, useRef, useState } from "react";
 import {
+  quark,
   DEFAULT_COLOR_SCHEMES,
   DEFAULT_PGC_CLUT,
   ExtractedMenuPage,
@@ -79,7 +85,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   const [landing, setLanding] = useState<{ source: string; titleId: string; part: number } | null>(null);
   const [selectedId, setSelectedId] = useState<number>(project.menus[0]?.buttons[0]?.id ?? 1);
   const [mode, setMode] = useState<"16x9" | "4x3lb" | "4x3ps">("16x9");
-  const [canvasMode, setCanvasMode] = useState<"design" | "preview">(() =>
+  const [canvasMode, setCanvasMode] = useState<"design" | "preview" | "proof">(() =>
     new URLSearchParams(window.location.search).get("mode") === "preview" ? "preview" : "design"
   );
   useEffect(() => {
@@ -88,7 +94,18 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("button");
   const [statePreview, setStatePreview] = useState<"normal" | "selected" | "activated">("selected");
   const [showSafeArea, setShowSafeArea] = useState<boolean>(true);
-  const [showRouting, setShowRouting] = useState<boolean>(true);
+  const [showRouting, setShowRouting] = useState(false);
+  const [showName, setShowName] = useState(false);
+  const [pickIds, setPickIds] = useState<number[]>([]);
+  const overlapClick = useRef<number[]>([]);
+  useEffect(() => { setPickIds([]); overlapClick.current = []; }, [sourceId, mode, canvasMode]);
+  const [copyTarget,setCopyTarget]=useState("");
+  const [compactPanel,setCompactPanel]=useState<"canvas"|"inspector">("canvas");
+  const [preparing,setPreparing]=useState(false);
+  const [artError,setArtError]=useState("");
+  const latest=useRef<QuarkProject|null>(project);latest.current=project;
+  useEffect(()=>{latest.current=project;return ()=>{latest.current=null;};},[project]);
+  useEffect(()=>{if(sourceId.startsWith("proj:"))setCopyTarget(sourceId.slice(5));},[sourceId]);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [dataUrls, setDataUrls] = useState<Record<string, string>>({});
@@ -122,7 +139,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     : null;
   const activeProjMenu = sourceId.startsWith("proj:")
     ? project.menus.find((m) => `proj:${m.id}` === sourceId) ?? project.menus[0]
-    : project.menus[0];
+    : project.menus.find(m=>m.id===copyTarget) ?? project.menus[0];
 
   const activeButtons = activeDiscMenu ? activeDiscMenu.buttons : activeProjMenu?.buttons ?? [];
   const activeStandard = activeDiscMenu ? activeDiscMenu.standard : project.settings.standard;
@@ -146,6 +163,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   useEffect(() => { setSelectedId(entryFocus); setLanding(null); }, [sourceId, entryFocus]);
   useEffect(() => {
     if (editFinding?.object === "menu" && sourceId === `proj:${editFinding.id}`) {
+      setCompactPanel("inspector");
       setInspectorTab(editFinding.button ? "button" : "menu");
       if (editFinding.button) setSelectedId(editFinding.button);
     }
@@ -187,7 +205,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
           if (current && url) setMpeg2BgUrl(url);
         })
         .catch(() => {});
-    } else if (activeProjMenu?.videoPath && !activeProjMenu.backgroundImagePath) {
+    } else if (activeProjMenu?.videoPath) {
       decodeMpeg2Preview(activeProjMenu.videoPath, 0)
         .then((url) => {
           if (current && url) setMpeg2BgUrl(url);
@@ -301,12 +319,12 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   }
 
   const clientToSvg = (clientX: number, clientY: number) => {
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
-    return {
-      x: ((clientX - rect.left) / rect.width) * 720,
-      y: ((clientY - rect.top) / rect.height) * frameH,
-    };
+    const svg = svgRef.current;
+    const matrix = svg?.getScreenCTM();
+    if (!svg || !matrix) return {x: 0, y: 0};
+    const point = svg.createSVGPoint();
+    point.x = clientX; point.y = clientY;
+    return point.matrixTransform(matrix.inverse());
   };
 
   const updateButton = (id: number, patch: Partial<MenuBtn>) => {
@@ -315,12 +333,14 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
 
   const startDrag = (e: React.PointerEvent, b: MenuBtn, kind: "move" | "resize") => {
     e.stopPropagation();
-    setSelectedId(b.id);
-    if (canvasMode === "preview") {
-      return;
-    }
-    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    if (canvasMode === "preview") { setSelectedId(b.id); return; }
     const pt = clientToSvg(e.clientX, e.clientY);
+    const hits = activeButtons.filter(item => pt.x >= item.x1 && pt.x <= item.x2 &&
+      pt.y >= projectY(item.y1) && pt.y <= projectY(item.y2));
+    overlapClick.current = kind === "move" && hits.length > 1 ? hits.map(item => item.id) : [];
+    setPickIds([]);
+    setSelectedId(b.id);
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
     setDrag({
       id: b.id,
       kind,
@@ -337,7 +357,9 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     if (!drag || canvasMode === "preview") return;
     const pt = clientToSvg(e.clientX, e.clientY);
     const dx = pt.x - drag.startX;
-    const dy = pt.y - drag.startY;
+    const dy = (pt.y - drag.startY) / (mode === "4x3lb" ? .75 : 1);
+    if (overlapClick.current.length && Math.abs(dx) + Math.abs(dy) < 4) return;
+    overlapClick.current = [];
     if (drag.kind === "move") {
       const w = drag.origX2 - drag.origX1;
       const h = drag.origY2 - drag.origY1;
@@ -353,15 +375,12 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
 
   const addButton = () => {
     const nextId = activeButtons.length + 1;
-    const y1 = snapEven(80 + ((nextId - 1) % 6) * 64, 40, frameH - 70);
+    const position = freeButtonPosition(activeButtons,frameH);
     const newBtn: MenuBtn = {
       id: nextId,
       name: `btn_${nextId}`,
       label: `Button ${nextId}`,
-      x1: 120,
-      y1,
-      x2: 360,
-      y2: y1 + 52,
+      ...position,
       scheme: 1,
       up: Math.max(1, nextId - 1),
       down: 1,
@@ -482,13 +501,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     setSelectedId(1);
   };
 
-  const deleteProjectMenu = () => {
-    if (!activeProjMenu || project.menus.length <= 1) return;
-    const next = project.menus.filter((m) => m.id !== activeProjMenu.id);
-    onChangeProject({ ...project, menus: next });
-    setSourceId(`proj:${next[0].id}`);
-    setSelectedId(next[0].buttons[0]?.id ?? 1);
-  };
+  const [removeId,setRemoveId]=useState("");
 
   const copyToAuthoringProject = () => {
     if (!activeProjMenu) return;
@@ -502,7 +515,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   );
   const videoAssets = (project.assets ?? []).filter((a) => /\.(m2v|m1v|mpv)$/i.test(a.path));
   const bgUrl =
-    (!activeDiscMenu && activeProjMenu?.backgroundImagePath
+    (canvasMode==="design" && !activeDiscMenu && activeProjMenu?.backgroundImagePath
       ? dataUrls[activeProjMenu.backgroundImagePath]
       : "") || mpeg2BgUrl;
   const overlayUrl =
@@ -524,16 +537,12 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     schemeIdx: number,
     kind: "select" | "action",
     part: "color" | "alpha",
-    val: number
+    pixel: 0|1|2|3, val: number
   ) => {
     const next = schemes.map(([s, a]) => [s, a] as [number, number]);
     const slot = kind === "select" ? 0 : 1;
     const oldWord = next[schemeIdx][slot];
-    if (part === "color") {
-      next[schemeIdx][slot] = ((oldWord & 0xff0fffff) | ((val & 0x0f) << 20)) >>> 0;
-    } else {
-      next[schemeIdx][slot] = ((oldWord & 0xfffff0ff) | ((val & 0x0f) << 8)) >>> 0;
-    }
+    next[schemeIdx][slot] = (part === "color" ? setSchemeColorIndex : setSchemeContrast)(oldWord,pixel,val);
     patchProjMenu({ colorSchemes: next });
   };
 
@@ -552,13 +561,13 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   }
 
   return (
-    <div style={{ display: "grid", gap: 12 }}>
+    <div className="menu-workspace" style={{ display: "grid", gap: 12 }}>
+      {removeId && <RemoveObjectDialog project={project} removal={{kind:"menu",id:removeId}} onCancel={()=>setRemoveId("")} onApply={p=>{setRemoveId("");onChangeProject(p);setSourceId("proj:"+p.menus[0].id);setSelectedId(p.menus[0].buttons[0]?.id??1);}}/>}
       {/* Compact Top Menu Bar */}
       <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className="section-label" style={{ margin: 0 }}>Menu</span>
           <select
-            className="mono"
             value={sourceId}
             onChange={(e) => {
               const nextId = e.target.value;
@@ -585,8 +594,9 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
           </select>
           <button className="primary" onClick={addProjectMenu}>+ New Menu</button>
           {!activeDiscMenu && project.menus.length > 1 && (
-            <button className="secondary" onClick={deleteProjectMenu}>Delete</button>
+            <button className="secondary" onClick={()=>setRemoveId(activeProjMenu.id)}>Delete</button>
           )}
+          {activeDiscMenu && <label>Copy destination<select value={activeProjMenu?.id} onChange={e=>setCopyTarget(e.target.value)}>{project.menus.map(m=><option key={m.id} value={m.id}>{m.name} · {m.buttons.length} buttons to replace</option>)}</select></label>}
           {activeDiscMenu && (
             <button className="primary" onClick={copyToAuthoringProject}>
               Copy into &ldquo;{activeProjMenu?.name}&rdquo;
@@ -607,12 +617,20 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
           >
             Live Remote Preview
           </button>
+          {!activeDiscMenu && activeProjMenu && <button className={canvasMode==="proof"?"primary":"secondary"} onClick={()=>setCanvasMode("proof")}>Overlay proof</button>}
         </div>
       </div>
 
+      {canvasMode==="design" && <div className="menu-panel-switch" aria-label="Menu workspace"><button aria-pressed={compactPanel==="canvas"} onClick={()=>setCompactPanel("canvas")}>Canvas</button><button aria-pressed={compactPanel==="inspector"} onClick={()=>setCompactPanel("inspector")}>Inspector</button></div>}
+      {artError && <p role="alert">{artError}</p>}
       {importMsg && <div className="badge ok">{importMsg}</div>}
 
-      <div className="grid-2">
+      {canvasMode==="proof" && activeProjMenu && !activeDiscMenu ? <MenuOverlayProof key={activeProjMenu.id} project={project} menu={activeProjMenu}
+        button={active?.id??1} background={mpeg2BgUrl} disc={discPath} onPrepared={(path,size,stream)=>onChangeProject({...project,
+          menus:project.menus.map(m=>m.id!==activeProjMenu.id?m:stream===0?{...m,overlayImagePath:path}:
+            {...m,alternateOverlays:[...(m.alternateOverlays??[]).filter(a=>a.index!==stream),{index:stream,path}]}),
+          assets:[...project.assets.filter(a=>a.path!==path),{id:crypto.randomUUID(),name:path.split(/[\\/]/).pop()||path,path,size,category:"spu_overlay"}]})}/>
+      : <div className={"grid-2 "+(canvasMode==="design"?"menu-compact-"+compactPanel:"")}>
         {/* Left: WYSIWYG Canvas + Toolbar */}
         <div className="card" style={{ display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -637,7 +655,8 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             ref={svgRef}
             viewBox={`0 0 720 ${frameH}`}
             onPointerMove={onPointerMove}
-            onPointerUp={() => setDrag(null)}
+            onPointerUp={() => { setDrag(null); setPickIds(overlapClick.current); overlapClick.current = []; }}
+            onPointerCancel={() => { setDrag(null); overlapClick.current = []; }}
             onPointerLeave={() => setDrag(null)}
             style={{
               width: "100%",
@@ -709,14 +728,13 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             )}
 
             {/* Buttons */}
-            {activeButtons.map((b) => {
+            {(canvasMode === "design" && active ? [...activeButtons.filter(b => b.id !== active.id), active] : activeButtons).map((b) => {
               const y1 = projectY(b.y1);
               const y2 = projectY(b.y2);
               const w = Math.max(4, b.x2 - b.x1);
               const h = Math.max(4, y2 - y1);
               const isSel = b.id === active?.id;
-              const isOverlap = overlappingIds.has(b.id);
-              const btnImgUrl = b.imagePath ? dataUrls[b.imagePath] : "";
+              const btnImgUrl = canvasMode==="design" && b.imagePath ? dataUrls[b.imagePath] : "";
               const schemeStroke =
                 isSel && effectivePreviewState === "activated"
                   ? getSchemeColor(b.scheme, "action")
@@ -725,14 +743,8 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                   : canvasMode === "preview"
                   ? "rgba(255,255,255,0.22)"
                   : "#4f86ff";
-              const stroke = isOverlap ? "#f87171" : schemeStroke;
-              const fill = isOverlap
-                ? "rgba(248, 113, 113, 0.30)"
-                : isSel
-                ? `${stroke}38`
-                : canvasMode === "preview"
-                ? "rgba(255,255,255,0.04)"
-                : "rgba(79, 134, 255, 0.14)";
+              const stroke = canvasMode === "preview" ? schemeStroke : isSel ? "#fff" : "rgba(220,233,255,.66)";
+              const fill = isSel && effectivePreviewState !== "normal" ? schemeStroke + "38" : "transparent";
               return (
                 <g
                   key={b.id}
@@ -743,17 +755,15 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                   {btnImgUrl && (
                     <image href={btnImgUrl} x={b.x1} y={y1} width={w} height={h} preserveAspectRatio="xMidYMid meet" />
                   )}
-                  <rect x={b.x1} y={y1} width={w} height={h} fill={fill} stroke={stroke} strokeWidth={isSel ? 2.5 : 1.2} rx="4" />
+                  {canvasMode === "design" && isSel && <rect x={b.x1} y={y1} width={w} height={h} fill="none" stroke="#18202d" strokeWidth="6" rx="4"/>}
+                  <rect x={b.x1} y={y1} width={w} height={h} fill={fill} stroke={stroke} strokeWidth={isSel ? 3 : 1} rx="4" />
                   <title>{b.id} · {b.label}</title>
-                  {canvasMode === "design" && bgUrl && (
-                    <g pointerEvents="none">
-                      <rect x={b.x1 + 3} y={y1 + 3} width={22} height={18} rx={3} fill="#142532" />
-                      <text x={b.x1 + 14} y={y1 + 16} textAnchor="middle" fill="white" fontSize={12}>{b.id}</text>
-                    </g>
+                  {canvasMode === "design" && isSel && showName && (
+                    <text pointerEvents="none" x={Math.min(b.x1 + 3, 540)} y={Math.max(18, y1 - 5)} fill="white" stroke="#121724" strokeWidth="4" paintOrder="stroke" fontSize="14">{b.id} · {b.label}</text>
                   )}
-                  {!btnImgUrl && !bgUrl && (
+                  {!btnImgUrl && !bgUrl && canvasMode === "preview" && (
                     <text x={b.x1 + 10} y={(y1 + y2) / 2 + 5} fill="#eef1f8" fontSize="14" fontWeight="600">
-                      {canvasMode === "preview" ? b.label : `[${b.id}] ${b.label}`}
+                      {b.label}
                     </text>
                   )}
                   {canvasMode === "design" && isSel && (
@@ -782,6 +792,15 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             )}
           </svg>
 
+          {canvasMode === "design" && <div className="canvas-selection">
+            <label>Selected button <select value={active?.id ?? ""} onChange={e => {setSelectedId(Number(e.target.value)); setPickIds([]); setInspectorTab("button");}}>
+              {activeButtons.map(b => <option key={b.id} value={b.id}>{b.id} · {b.label}</option>)}</select></label>
+            {pickIds.length > 1 && <div role="group" aria-label="Buttons at this point" className="overlap-picker">
+              <strong>Buttons at this point</strong>{pickIds.map(id => <button key={id} aria-pressed={id === active?.id}
+                onClick={() => { setSelectedId(id); setInspectorTab("button"); setPickIds([]); }}>{id} · {activeButtons.find(b => b.id === id)?.label}</button>)}</div>}
+            {showRouting && active && <div className="route-steps">{(["up","down","left","right"] as const).map(dir =>
+              <button key={dir} disabled={!activeButtons.some(b => b.id === active[dir])} onClick={() => {setSelectedId(active[dir]); setPickIds([]);}}>{dir} → {active[dir]}</button>)}</div>}
+          </div>}
           {canvasMode === "design" ? (
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
               <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -794,7 +813,8 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                 <button className={showSafeArea ? "primary" : "secondary"} style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setShowSafeArea(!showSafeArea)}>
                   Safe Area
                 </button>
-                <button className={showRouting ? "primary" : "secondary"} style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setShowRouting(!showRouting)}>
+                <button aria-pressed={showName} onClick={() => setShowName(!showName)}>Name</button>
+                <button aria-pressed={showRouting} className={showRouting ? "primary" : "secondary"} style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setShowRouting(!showRouting)}>
                   Routing
                 </button>
                 {(["normal", "selected", "activated"] as const).map((s) => (
@@ -815,9 +835,9 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             </div>
           )}
 
-          {overlappingIds.size > 0 && (
-            <div className="badge err">
-              DVD-HLI-005 Warning: Overlapping buttons ({Array.from(overlappingIds).join(", ")}).
+          {canvasMode === "design" && overlappingIds.size > 0 && (
+            <div className="badge warn" title="DVD-HLI-005">
+              ⚠ Overlapping buttons ({Array.from(overlappingIds).join(", ")}).
             </div>
           )}
         </div>
@@ -947,7 +967,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             </div>
 
             {inspectorTab === "button" && active && (
-              <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12 }}>
+              <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
                   <label>
                     Button name
@@ -1071,10 +1091,12 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                   </div>
 
                   {!activeDiscMenu && activeProjMenu && <button className="secondary" onClick={() => onTestButton(activeProjMenu.id, active.id)}>Test on built disc…</button>}
+                  {!activeDiscMenu && activeProjMenu && <EditQvm owner={{kind:"button",id:activeProjMenu.id,button:active.id}}/>}
                   <details ref={commandDetails} open={activeLinkKind === "custom" || undefined}>
                     <summary>DVD VM command</summary>
                     <input
                       style={{ width: "100%", marginTop: 3 }}
+                      readOnly={!activeDiscMenu}
                       aria-label="DVD VM command"
                       value={active.command}
                       onChange={(e) => updateButton(active.id, { command: e.target.value })}
@@ -1085,7 +1107,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                 <details className="button-properties">
                   <summary>Graphics, geometry and remote directions</summary>
                 <div>
-                  <div className="section-label">Button Graphic</div>
+                  <div className="section-label">Button graphic · design artwork</div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <select
                       style={{ flex: 1 }}
@@ -1093,6 +1115,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                       onChange={(e) => updateButton(active.id, { imagePath: e.target.value || undefined })}
                     >
                       <option value="">(text label only)</option>
+                      {active.imagePath && !imageAssets.some(a=>a.path===active.imagePath) && <option value={active.imagePath}>{active.imagePath}</option>}
                       {imageAssets.map((a) => (
                         <option key={a.id} value={a.path}>{a.name}</option>
                       ))}
@@ -1149,7 +1172,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
             )}
 
             {inspectorTab === "menu" && activeProjMenu && (
-              <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12 }}>
+              <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 8 }}>
                   <label>
                     Menu Name
@@ -1214,7 +1237,21 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                 </div>
 
                 <div>
-                  <div className="section-label">Motion Menu Video (.m2v)</div>
+                  <div className="section-label">Menu video (.m2v)</div>
+                  <p>{activeProjMenu.videoPath ? "DVD playback uses the assigned video." : "This menu has no prepared video."} Prepare a still to include the background and button graphics on disc. Motion video supplies its first frame.</p>
+                  <button disabled={preparing} onClick={()=>onBrowse("Choose a folder for the still menu","dir",project.settings.outputDir || ".",async folder=>{
+                    const menu=activeProjMenu;
+                    const sourceVideo=menu.stillArtwork?.preparedVideo===menu.videoPath ? menu.stillArtwork.sourceVideo : menu.videoPath;
+                    setPreparing(true);setArtError("");
+                    try{
+                      const rgb=await stillMenuPixels(menu,frameH,sourceVideo);
+                      const {paths:[path],sizes:[size]}=await quark.writeScenePages(folder,project.settings.standard,project.settings.aspect,[rgb]);
+                      if(latest.current!==project)throw Error("The project changed during preparation. The still was saved to "+path);
+                      onChangeProject({...project,menus:project.menus.map(m=>m.id===menu.id?{...m,videoPath:path,stillArtwork:{sourceVideo,preparedVideo:path}}:m),
+                        assets:[...project.assets,{id:crypto.randomUUID(),name:menu.name+" still",path,size,category:"video"}]});
+                      setCanvasMode("proof");setImportMsg("Prepared still assigned. Overlay proof shows the encoded frame.");
+                    }catch(e){setArtError(String(e));}finally{setPreparing(false);}
+                  })}>{preparing?"Preparing still…":"Prepare still menu…"}</button>
                   <div style={{ display: "flex", gap: 6 }}>
                     <select
                       style={{ flex: 1 }}
@@ -1243,7 +1280,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                 </div>
 
                 <div>
-                  <div className="section-label">Background Preview Image</div>
+                  <div className="section-label">Still background artwork</div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <select
                       style={{ flex: 1 }}
@@ -1251,6 +1288,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                       onChange={(e) => patchProjMenu({ backgroundImagePath: e.target.value })}
                     >
                       <option value="">(none / MPEG-2 frame preview)</option>
+                      {activeProjMenu.backgroundImagePath && !imageAssets.some(a=>a.path===activeProjMenu.backgroundImagePath) && <option value={activeProjMenu.backgroundImagePath}>{activeProjMenu.backgroundImagePath}</option>}
                       {imageAssets.map((a) => (
                         <option key={a.id} value={a.path}>{a.name}</option>
                       ))}
@@ -1295,30 +1333,14 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
                 </div>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <label>
-                    Menu Pre-Script (.qvm)
-                    <textarea
-                      rows={3}
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.preScript}
-                      onChange={(e) => patchProjMenu({ preScript: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    Menu Post-Script (.qvm)
-                    <textarea
-                      rows={3}
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.postScript}
-                      onChange={(e) => patchProjMenu({ postScript: e.target.value })}
-                    />
-                  </label>
+                  {!activeDiscMenu && <><EditQvm owner={{kind:"menu",id:activeProjMenu.id,slot:"preScript"}} label="Edit menu entry QVM…"/>
+                    <EditQvm owner={{kind:"menu",id:activeProjMenu.id,slot:"postScript"}} label="Edit menu end QVM…"/></>}
                 </div>
               </div>
             )}
 
             {inspectorTab === "clut" && activeProjMenu && (
-              <div className="mono" style={{ display: "grid", gap: 12, fontSize: 12 }}>
+              <div style={{ display: "grid", gap: 12, fontSize: 12 }}>
                 <div>
                   <div className="section-label">PGC 16-Color YCbCr Palette (Click any swatch to edit)</div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5 }}>
@@ -1346,65 +1368,23 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
 
                 <div style={{ display: "grid", gap: 8 }}>
                   <div className="section-label">3 Highlight Schemes (Color Index + 4-Bit Alpha Contrast 0..15)</div>
-                  {[0, 1, 2].map((si) => {
-                    const selIdx = (schemes[si][0] >> 20) & 0x0f;
-                    const selAlpha = (schemes[si][0] >> 8) & 0x0f;
-                    const actIdx = (schemes[si][1] >> 20) & 0x0f;
-                    const actAlpha = (schemes[si][1] >> 8) & 0x0f;
-                    return (
-                      <div
-                        key={si}
-                        style={{
-                          padding: 8,
-                          background: "var(--bg-2)",
-                          border: "1px solid var(--border)",
-                          borderRadius: 6,
-                          display: "grid",
-                          gap: 6,
-                        }}
-                      >
-                        <strong>Scheme {si + 1}</strong>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                          <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                            <span style={{ color: "var(--muted)" }}>Sel:</span>
-                            <select value={selIdx} onChange={(e) => setSchemeField(si, "select", "color", Number(e.target.value))}>
-                              {clut.map((_, ci) => <option key={ci} value={ci}>CLUT[{ci}]</option>)}
-                            </select>
-                            <input
-                              type="number"
-                              min={0}
-                              max={15}
-                              value={selAlpha}
-                              title="Select Alpha (0..15)"
-                              style={{ width: 48 }}
-                              onChange={(e) => setSchemeField(si, "select", "alpha", Number(e.target.value) || 0)}
-                            />
-                          </div>
-                          <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                            <span style={{ color: "var(--muted)" }}>Act:</span>
-                            <select value={actIdx} onChange={(e) => setSchemeField(si, "action", "color", Number(e.target.value))}>
-                              {clut.map((_, ci) => <option key={ci} value={ci}>CLUT[{ci}]</option>)}
-                            </select>
-                            <input
-                              type="number"
-                              min={0}
-                              max={15}
-                              value={actAlpha}
-                              title="Action Alpha (0..15)"
-                              style={{ width: 48 }}
-                              onChange={(e) => setSchemeField(si, "action", "alpha", Number(e.target.value) || 0)}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {[0,1,2].map(si=><details key={si} open={si===0}>
+                    <summary>Scheme {si+1}</summary>
+                    <table><thead><tr><th>Mask code</th><th>Selected</th><th>Activated</th></tr></thead>
+                    <tbody>{([0,1,2,3] as const).map(pixel=><tr key={pixel}><th>{["Background","Pattern","Emphasis 1","Emphasis 2"][pixel]}</th>
+                      {(["select","action"] as const).map((kind,k)=><td key={kind}>
+                        <select aria-label={kind+" palette for code "+pixel} value={getSchemeColorIndex(schemes[si][k],pixel)}
+                          onChange={e=>setSchemeField(si,kind,"color",pixel,+e.target.value)}>
+                          {clut.map((_,i)=><option key={i} value={i}>CLUT {i}</option>)}</select>
+                        <input aria-label={kind+" opacity for code "+pixel} type="number" min={0} max={15} style={{width:50}}
+                          value={getSchemeContrast(schemes[si][k],pixel)} onChange={e=>setSchemeField(si,kind,"alpha",pixel,Math.max(0,Math.min(15,+e.target.value)))}/>
+                      </td>)}</tr>)}</tbody></table></details>)}
                 </div>
               </div>
             )}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

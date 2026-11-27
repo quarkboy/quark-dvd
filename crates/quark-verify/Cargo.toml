@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+quark-es = { path = "../quark-es" }
 quark-spec = { path = "../quark-spec" }
 quark-vm = { path = "../quark-vm" }
 quark-fs = { path = "../quark-fs" }

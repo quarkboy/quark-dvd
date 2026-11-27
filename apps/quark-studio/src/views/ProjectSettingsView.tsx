@@ -1,3 +1,4 @@
+import { EditQvm } from "../components/QvmEditor";
 import { useEffect, useState } from "react";
 import { inspectDisc, planLayerBreak, type DiscInspect, type LayerBreakReport, type QuarkProject } from "../api/quark";
 
@@ -89,14 +90,7 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
                 <option value="DVD-9">DVD-9 (8.5 GB DL)</option>
               </select>
             </label>
-            <label>
-              First-Play (FP_PGC) Script (.qvm)
-              <input
-                style={{ width: "100%", marginTop: 3 }}
-                value={project.settings.firstPlayScript}
-                onChange={(e) => patchSettings({ firstPlayScript: e.target.value })}
-              />
-            </label>
+            <EditQvm owner={{kind:"firstPlay"}} label="Edit First Play QVM…"/>
           </div>
         </div>
       </div>
@@ -151,7 +145,7 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
           </h3>
           {lbReport.plans.length === 0 ? (
             <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-              No dual-layer break needed (or no cells in valid L0 ≥ L1 range).
+              {lbReport.isDvd9 ? "DVD-9 requires a layer break. No suitable cell boundary was found." : "This disc fits on one layer."}
             </div>
           ) : (
             <div className="mono" style={{ display: "grid", gap: 6, maxHeight: 160, overflow: "auto", fontSize: 12 }}>

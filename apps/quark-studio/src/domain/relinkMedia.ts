@@ -44,6 +44,7 @@ export function relinkProjectMedia(project: QuarkProject, links: ReadonlyMap<str
       ...m, videoPath: replace(m.videoPath), audioPath: optional(m.audioPath),
       navigationPath: optional(m.navigationPath), backgroundImagePath: replace(m.backgroundImagePath),
       overlayImagePath: replace(m.overlayImagePath),
+      stillArtwork: m.stillArtwork && {sourceVideo: replace(m.stillArtwork.sourceVideo), preparedVideo: replace(m.stillArtwork.preparedVideo)},
       alternateOverlays: m.alternateOverlays?.map(o => ({...o, path: replace(o.path)})),
       buttons: m.buttons.map(b => ({...b, imagePath: optional(b.imagePath)})),
     })),

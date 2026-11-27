@@ -6,6 +6,7 @@
 //! separated from the compiled DVD-Video binary structures so the schema can evolve
 //! without breaking disc builds.
 
+pub mod bank_chapters;
 pub mod json;
 pub mod preflight;
 
@@ -127,33 +128,42 @@ pub struct ProjectButton {
 pub const DEFAULT_PGC_CLUT: [u32; 16] = [
     0x0010_8080, // 0: Black
     0x00EB_8080, // 1: White
-    0x00D2_1092, // 2: Gold / Yellow
-    0x00AA_A610, // 3: Cyan
-    0x0051_5AF0, // 4: Red
-    0x0091_3622, // 5: Green
-    0x0029_F06E, // 6: Blue
-    0x006B_CADE, // 7: Magenta
+    0x00D2_9210, // 2: Gold / Yellow
+    0x00AA_10A6, // 3: Cyan
+    0x0051_F05A, // 4: Red
+    0x0091_2236, // 5: Green
+    0x0029_6EF0, // 6: Blue
+    0x006B_DECA, // 7: Magenta
     0x0040_8080, // 8: Dark Gray
     0x0080_8080, // 9: Mid Gray
     0x00C0_8080, // 10: Light Gray
-    0x00B8_289C, // 11: Warm Amber
-    0x0074_B85C, // 12: Cornflower Blue
-    0x009C_4838, // 13: Mint Green
-    0x0066_64D4, // 14: Coral
-    0x0098_8884, // 15: Slate
+    0x00B8_9C28, // 11: Warm Amber
+    0x0074_5CB8, // 12: Cornflower Blue
+    0x009C_3848, // 13: Mint Green
+    0x0066_D464, // 14: Coral
+    0x0098_8488, // 15: Slate
 ];
 
 /// Default 3 button highlight color schemes (`[select_color_contrast, action_color_contrast]`).
 pub const DEFAULT_COLOR_SCHEMES: [[u32; 2]; 3] = [
-    [0x2130_FF00, 0x5120_FF00],
-    [0x3120_FF00, 0x1320_FF00],
-    [0xE120_FF00, 0x21E0_FF00],
+    [0x2130_FFF0, 0x5120_FFF0],
+    [0x3120_FFF0, 0x1320_FFF0],
+    [0xE120_FFF0, 0x21E0_FFF0],
 ];
+
+/// Original background and most recently rendered video for repeatable still artwork preparation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillArtwork {
+    pub source_video: String,
+    pub prepared_video: String,
+}
 
 /// Named menu page (`VMGM` or `VTSM`) with studio metadata and DVD authoring parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectMenu {
+    pub still_artwork: Option<StillArtwork>,
     pub language_unit: Option<u16>,
+    pub bank_chapter_edits: Vec<bank_chapters::BankChapterEdit>,
     pub alternate_overlays: Vec<(u8, String)>,
     pub id: String,
     pub name: String,
@@ -217,6 +227,10 @@ pub struct ProjectLinkAnnotation {
     pub notes: String,
 }
 
+/// Studio owns the checkpoint schema. Preserve the validated JSON array across native loads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackRoutes(String);
+
 /// Complete, expandable Quark DVD Studio project document (`.quark.json`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarkProject {
@@ -228,12 +242,14 @@ pub struct QuarkProject {
     pub menus: Vec<ProjectMenu>,
     pub titles: Vec<ProjectTitle>,
     pub links: Vec<ProjectLinkAnnotation>,
+    pub playback_routes: Option<PlaybackRoutes>,
 }
 
 impl Default for QuarkProject {
     fn default() -> Self {
         Self {
             schema_version: PROJECT_SCHEMA_VERSION,
+            playback_routes: None,
             meta: ProjectMeta::default(),
             settings: ProjectSettings::default(),
             assets: Vec::new(),
@@ -246,6 +262,8 @@ impl Default for QuarkProject {
             }],
             menus: vec![ProjectMenu {
                 language_unit: None,
+                still_artwork: None,
+                bank_chapter_edits: Vec::new(),
                 alternate_overlays: Vec::new(),
                 id: "menu_root".to_string(),
                 name: "Main Root Menu".to_string(),
@@ -369,6 +387,9 @@ impl QuarkProject {
                 m.background_image_path.as_str(),
                 m.overlay_image_path.as_str(),
             ]);
+            if let Some(art) = &m.still_artwork {
+                paths.extend([art.source_video.as_str(), art.prepared_video.as_str()]);
+            }
             paths.extend(m.alternate_overlays.iter().map(|(_, path)| path.as_str()));
             paths.extend(m.buttons.iter().map(|b| b.image_path.as_str()));
         }
@@ -419,6 +440,10 @@ impl QuarkProject {
                 resolve(path);
             }
             resolve(&mut menu.background_image_path);
+            if let Some(art) = &mut menu.still_artwork {
+                resolve(&mut art.source_video);
+                resolve(&mut art.prepared_video);
+            }
             resolve(&mut menu.overlay_image_path);
             for button in &mut menu.buttons {
                 resolve(&mut button.image_path);
@@ -464,6 +489,12 @@ impl QuarkProject {
             }
         }
         validate_project_numbers(&root)?;
+        if root
+            .get("playbackRoutes")
+            .is_some_and(|v| v.as_array().is_none())
+        {
+            return Err("playbackRoutes must be an array".into());
+        }
         if root.get("settings").is_some() || root.get_u64("schemaVersion") == Some(2) {
             Ok(parse_v2_project(&root))
         } else {
@@ -473,6 +504,15 @@ impl QuarkProject {
 
     /// Serializes this project to clean, git-friendly formatted JSON (`schemaVersion: 2`).
     pub fn to_json_pretty(&self) -> String {
+        self.serialize_project(true)
+    }
+
+    /// Inputs used for the build fingerprint omit playback tests, which do not alter the DVD.
+    pub fn disc_inputs_json(&self) -> String {
+        self.serialize_project(false)
+    }
+
+    fn serialize_project(&self, include_routes: bool) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "{{");
         let _ = writeln!(out, "  \"schemaVersion\": {},", self.schema_version);
@@ -587,13 +627,29 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},\"alternateOverlays\":[{}],\"stillTime\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},{}{}\"alternateOverlays\":[{}],\"stillTime\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
                 json_escape(&m.id),
                 json_escape(&m.name),
                 json_escape(&m.domain),
                 m.vts,
                 m.menu_id,
                 m.language_unit.map_or("null".into(), |v| v.to_string()),
+                m.still_artwork
+                    .as_ref()
+                    .map_or_else(String::new, |art| format!(
+                        "\"stillArtwork\":{{\"sourceVideo\":\"{}\",\"preparedVideo\":\"{}\"}},",
+                        json_escape(&art.source_video),
+                        json_escape(&art.prepared_video)
+                    )),
+                if m.bank_chapter_edits.is_empty() {
+                    String::new()
+                } else {
+                    let rows = m.bank_chapter_edits.iter().map(|edit| {
+                        let bank_chapters::BankChapter {group,button,title,part} = edit.source;
+                        format!(r#"{{"group":{group},"button":{button},"title":{title},"part":{part},"target":{}}}"#,edit.target)
+                    }).collect::<Vec<_>>().join(",");
+                    format!(r#""bankChapterEdits":[{rows}],"#)
+                },
                 m.alternate_overlays
                     .iter()
                     .map(|(idx, path)| format!(
@@ -731,8 +787,11 @@ impl QuarkProject {
                 json_escape(&l.notes)
             );
         }
-        let _ = writeln!(out, "\n  ]");
-        out.push_str("}\n");
+        out.push_str("\n  ]");
+        if include_routes && let Some(routes) = &self.playback_routes {
+            let _ = write!(out, ",\n  \"playbackRoutes\": {}", routes.0);
+        }
+        out.push_str("\n}\n");
         out
     }
 }
@@ -890,6 +949,10 @@ fn validate_project_numbers(root: &JsonValue) -> Result<(), String> {
 
 fn parse_v2_project(root: &JsonValue) -> QuarkProject {
     let mut proj = QuarkProject {
+        playback_routes: root
+            .get("playbackRoutes")
+            .filter(|v| v.as_array().is_some())
+            .map(|v| PlaybackRoutes(quark_json::to_json_string(v))),
         schema_version: root
             .get_u64("schemaVersion")
             .unwrap_or(u64::from(PROJECT_SCHEMA_VERSION)) as u32,
@@ -976,6 +1039,29 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
             .enumerate()
             .map(|(i, m)| ProjectMenu {
                 language_unit: m.get_u64("languageUnit").and_then(|n| n.try_into().ok()),
+                still_artwork: m.get("stillArtwork").and_then(|art| {
+                    Some(StillArtwork {
+                        source_video: art.get_str("sourceVideo")?.into(),
+                        prepared_video: art.get_str("preparedVideo")?.into(),
+                    })
+                }),
+                bank_chapter_edits: m
+                    .get_array("bankChapterEdits")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|row| {
+                        let source = bank_chapters::BankChapter {
+                            group: row.get_u64("group")?.try_into().ok()?,
+                            button: row.get_u64("button")?.try_into().ok()?,
+                            title: row.get_u64("title")?.try_into().ok()?,
+                            part: row.get_u64("part")?.try_into().ok()?,
+                        };
+                        let target = row.get_u64("target")?.try_into().ok()?;
+                        (1..=1023)
+                            .contains(&target)
+                            .then_some(bank_chapters::BankChapterEdit { source, target })
+                    })
+                    .collect(),
                 alternate_overlays: m
                     .get("alternateOverlays")
                     .and_then(JsonValue::as_array)
@@ -1183,6 +1269,26 @@ fn menu_language(project: &QuarkProject, domain: &str, vts: u8) -> Result<[u8; 2
     Ok(unit.to_be_bytes())
 }
 
+impl TrackRef {
+    pub fn language_code(&self) -> [u8; 2] {
+        track_language(&self.language)
+    }
+}
+impl ProjectTitle {
+    pub fn audio_slots(&self) -> Result<Vec<Vec<usize>>, String> {
+        let layout = load_layout(&self.navigation_path)?;
+        Ok(self
+            .audio_tracks
+            .iter()
+            .filter(|t| !t.path.trim().is_empty())
+            .enumerate()
+            .map(|(i, t)| {
+                quark_ifo::logical_audio_slots(layout.as_ref(), t.physical_index.unwrap_or(i as u8))
+            })
+            .collect())
+    }
+}
+
 fn track_language(s: &str) -> [u8; 2] {
     if s.is_empty() { [0; 2] } else { lang_code_2(s) }
 }
@@ -1196,16 +1302,17 @@ fn lang_code_2(s: &str) -> [u8; 2] {
     }
 }
 
-fn compile_button_cmd(raw: &str, domain: VmDomain) -> Result<VmCommand, String> {
+/// Accept the legacy one-line button mnemonics used by existing Studio projects.
+pub fn button_qvm_source(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(VmCommand::NOP);
+        return raw.to_string();
     }
-    let normalized = if trimmed.contains('(') || trimmed.ends_with(';') {
-        trimmed.to_string()
+    if trimmed.contains('(') || trimmed.ends_with(';') || trimmed.contains('\n') {
+        raw.to_string()
     } else {
         let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        match parts.as_slice() {
+        let instruction = match parts.as_slice() {
             [op, arg] if op.eq_ignore_ascii_case("JumpVTS_TT") => format!("jump_vts_tt({arg});"),
             [op, arg] if op.eq_ignore_ascii_case("JumpTT") => format!("jump_tt({arg});"),
             [op, arg] if op.eq_ignore_ascii_case("LinkPGCN") => format!("link_pgcn({arg});"),
@@ -1216,8 +1323,15 @@ fn compile_button_cmd(raw: &str, domain: VmDomain) -> Result<VmCommand, String> 
             [op] if op.eq_ignore_ascii_case("Exit") => "exit;".to_string(),
             [op] if op.eq_ignore_ascii_case("NOP") => "nop;".to_string(),
             _ => format!("{trimmed};"),
-        }
-    };
+        };
+        let leading = &raw[..raw.len() - raw.trim_start().len()];
+        format!("{leading}{instruction}")
+    }
+}
+
+fn compile_button_cmd(raw: &str, domain: VmDomain) -> Result<VmCommand, String> {
+    let trimmed = raw.trim();
+    let normalized = button_qvm_source(raw);
     let cmds = compile_script(&normalized, domain)
         .map_err(|e| format!("button command `{trimmed}`: {e}"))?;
     if cmds.len() > 1 {
@@ -1227,6 +1341,25 @@ fn compile_button_cmd(raw: &str, domain: VmDomain) -> Result<VmCommand, String> 
         ));
     }
     Ok(cmds.into_iter().next().unwrap_or(VmCommand::NOP))
+}
+
+/// The physical menu streams used by both the Studio proof and disc authoring.
+pub fn menu_spu_events(
+    m: &ProjectMenu,
+    standard: VideoStandard,
+) -> Result<Vec<MuxSpuEvent>, String> {
+    let mut spu_events = build_menu_spu_events(m, standard)?;
+    for (idx, path) in &m.alternate_overlays {
+        let data = fs::read(path).map_err(|e| format!("read menu overlay {path}: {e}"))?;
+        for ev in parse_sup_stream(&data).map_err(|e| format!("parse menu overlay {path}: {e}"))? {
+            spu_events.push(MuxSpuEvent {
+                stream_idx: *idx,
+                pts_offset_ticks: ev.pts_90khz,
+                packet: ev.packet,
+            });
+        }
+    }
+    Ok(spu_events)
 }
 
 fn build_menu_spu_events(
@@ -1616,6 +1749,35 @@ fn compile_menu_spec(
         Some(black[..info.gops[0].end_offset].to_vec())
     };
 
+    let (layout, hli) = menu_navigation(m, domain)?;
+    let spu_events = menu_spu_events(m, standard)?;
+    Ok(MenuSpec {
+        layout,
+        menu_id: m.menu_id,
+        still_time: m.still_time,
+        pre_script: m.pre_script.clone(),
+        post_script: m.post_script.clone(),
+        video_es: menu_video,
+        audio_es: if m.audio_path.is_empty() {
+            None
+        } else {
+            Some(
+                fs::read(&m.audio_path)
+                    .map_err(|e| format!("read menu audio {}: {e}", m.audio_path))?,
+            )
+        },
+        hli,
+        spu_events,
+        clut: Some(m.clut),
+        uop_ctl: PuoMask(0),
+    })
+}
+
+/// Compile the menu's authored button banks and physical cell layout without reading media.
+pub fn menu_navigation(
+    m: &ProjectMenu,
+    domain: VmDomain,
+) -> Result<(Option<quark_ifo::pgc_layout::PgcLayout>, Option<Hli>), String> {
     let mut layout = load_layout(&m.navigation_path)?;
     let imported = layout.is_some();
     let mut buttons = Vec::with_capacity(m.buttons.len());
@@ -1701,7 +1863,27 @@ fn compile_menu_spec(
                 if src.gi.hli_ss == 0 {
                     continue;
                 }
-                if src.button_group(0) == first.button_group(0) {
+                let repeats_primary = src.button_group(0) == first.button_group(0);
+                // Capture which alternate slots originally inherited the primary command
+                // before independently retargeting any of them.
+                let groups = usize::from(src.gi.btn_md_groups.clamp(1, 3));
+                let stride = 36 / groups;
+                let inherits: Vec<_> = if repeats_primary && groups > 1 {
+                    src.buttons
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| {
+                            first
+                                .button_group(0)
+                                .get(i % stride)
+                                .is_some_and(|orig| orig.command == b.command)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                bank_chapters::apply(&first, src, &m.bank_chapter_edits);
+                if repeats_primary {
                     if let Some(edited) = &hli {
                         let mut buttons = edited.buttons.clone();
                         for (btn, original) in buttons.iter_mut().zip(&src.buttons) {
@@ -1733,7 +1915,9 @@ fn compile_menu_spec(
                                 for (i, edited) in buttons.iter().enumerate() {
                                     let slot = &mut src.buttons[group * stride + i];
                                     if let Some(original) = first.button_group(0).get(i) {
-                                        if edited.command != original.command {
+                                        if edited.command != original.command
+                                            && inherits[group * stride + i]
+                                        {
                                             slot.command = edited.command;
                                         }
                                         if edited.up != original.up {
@@ -1769,37 +1953,7 @@ fn compile_menu_spec(
             layout.highlights.clear();
         }
     }
-    let mut spu_events = build_menu_spu_events(m, standard)?;
-    for (idx, path) in &m.alternate_overlays {
-        let data = fs::read(path).map_err(|e| format!("read menu overlay {path}: {e}"))?;
-        for ev in parse_sup_stream(&data).map_err(|e| format!("parse menu overlay {path}: {e}"))? {
-            spu_events.push(MuxSpuEvent {
-                stream_idx: *idx,
-                pts_offset_ticks: ev.pts_90khz,
-                packet: ev.packet,
-            });
-        }
-    }
-    Ok(MenuSpec {
-        layout,
-        menu_id: m.menu_id,
-        still_time: m.still_time,
-        pre_script: m.pre_script.clone(),
-        post_script: m.post_script.clone(),
-        video_es: menu_video,
-        audio_es: if m.audio_path.is_empty() {
-            None
-        } else {
-            Some(
-                fs::read(&m.audio_path)
-                    .map_err(|e| format!("read menu audio {}: {e}", m.audio_path))?,
-            )
-        },
-        hli,
-        spu_events,
-        clut: Some(m.clut),
-        uop_ctl: PuoMask(0),
-    })
+    Ok((layout, hli))
 }
 
 #[cfg(test)]

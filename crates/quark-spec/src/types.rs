@@ -333,6 +333,13 @@ pub struct AudioAttributes {
 }
 
 impl AudioAttributes {
+    /// VTS-wide attributes that must agree for a shared logical audio slot.
+    pub fn compatible_slot(&self, other: &Self) -> bool {
+        self.coding_mode == other.coding_mode
+            && self.language_code == other.language_code
+            && self.quantization == other.quantization
+            && self.sample_rate_khz == other.sample_rate_khz
+    }
     pub fn ac3_stereo(lang: [u8; 2]) -> Self {
         Self {
             coding_mode: AudioCodingMode::Ac3,

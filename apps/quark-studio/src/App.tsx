@@ -3,6 +3,7 @@ import {
   DEFAULT_PROJECT,
   quark,
   type ProjectTitle,
+  type NavGraphNode,
   type PreflightFinding,
   type QuarkProject,
   type ProjectTemplateInfo,
@@ -22,6 +23,8 @@ import { useDiscBuild } from "./state/useDiscBuild";
 import { BuildTestView } from "./views/BuildTestView";
 import { analysisPath, currentBuild, recallBuild, rememberBuild, type RevisionCheck, type BuiltDisc, type ButtonSelection, type AnalysisTarget } from "./domain/buildTest";
 import { AssetLibraryView } from "./views/AssetLibraryView";
+import { SubpictureView } from "./views/SubpictureView";
+import { AudioEncoderView } from "./views/AudioEncoderView";
 import { EncoderView } from "./views/EncoderView";
 import { FlowGraphView } from "./views/FlowGraphView";
 import { MenuDesignerView } from "./views/MenuDesignerView";
@@ -30,7 +33,7 @@ import { TimelineView, type TitleSection } from "./views/TimelineView";
 import { VmDebuggerView } from "./views/VmDebuggerView";
 import { VerifierView } from "./views/VerifierView";
 
-type TabId = "project" | "flow" | "assets" | "encoder" | "menu" | "timeline" | "build" | "vm" | "verify";
+type TabId = "project" | "flow" | "assets" | "encoder" | "audio-encoder" | "subpictures" | "menu" | "timeline" | "build" | "vm" | "verify";
 
 interface NavDef {
   id: TabId;
@@ -46,7 +49,7 @@ const NAV_ITEMS: NavDef[] = [
   },
   {
     id: "flow",
-    label: "Navigation Graph",
+    label: "Disc Flow",
     section: "Author",
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -77,6 +80,13 @@ const NAV_ITEMS: NavDef[] = [
         <path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5" />
       </svg>
     ),
+  },
+  {id:"subpictures",label:"Subtitle preparation",section:"Author",icon:<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 13h6m2 0h6M7 16h10"/></svg>},
+  {
+    id: "audio-encoder",
+    label: "Audio Encoder",
+    section: "Author",
+    icon: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/></svg>,
   },
   {
     id: "menu",
@@ -144,12 +154,12 @@ export function App() {
 function StudioShell() {
   const initialTab = (() => {
     const param = new URLSearchParams(window.location.search).get("tab");
-    if (param && ["project", "flow", "assets", "encoder", "menu", "timeline", "build", "vm", "verify"].includes(param)) {
+    if (param && ["project", "flow", "assets", "encoder", "audio-encoder", "subpictures", "menu", "timeline", "build", "vm", "verify"].includes(param)) {
       return param as TabId;
     }
     return "flow";
   })();
-  const { project, dirty, setProject, updateProject, replaceProject: replaceState, markClean } = useProject();
+  const { project, dirty, undoLabel, undo, setProject, updateProject, replaceProject: replaceState, markClean } = useProject();
   const { pick } = useFileBrowser();
   const [activeTab, setActiveTab] = useState<TabId>(initialTab);
   const [discPath, setDiscPath] = useState<string>("");
@@ -171,6 +181,8 @@ function StudioShell() {
   const [revisionCheck, setRevisionCheck] = useState<RevisionCheck | null>(null);
   const [built, setBuilt] = useState<BuiltDisc | null>(null);
   const [analysisTarget, setAnalysisTarget] = useState<AnalysisTarget>("reference");
+  const [routeRequest, setRouteRequest] = useState(0);
+  const [endTest, setEndTest] = useState<{id: string} | null>(null);
   const [testButton, setTestButton] = useState<ButtonSelection | null>(null);
   const [editFinding, setEditFinding] = useState<PreflightFinding | null>(null);
   const qcPath = analysisPath(analysisTarget, discPath, built);
@@ -182,13 +194,29 @@ function StudioShell() {
   const [menuSource, setMenuSource] = useState(`proj:${project.menus[0]?.id ?? ""}`);
   const [previewGop, setPreviewGop] = useState(0);
   const [replacement, setReplacement] = useState<(() => void) | null>(null);
+  const subtitleGuard=useRef<((action:()=>void)=>void)|null>(null);
   const guardReplacement = (action: () => void) => {
-    if (dirty) setReplacement(() => action);
-    else action();
+    const proceed=()=>{if(subtitleGuard.current) subtitleGuard.current(action); else action();};
+    if (dirty) setReplacement(() => proceed);
+    else proceed();
   };
   const latestProject = useRef(project);
   latestProject.current = project;
+  const [flowLocation, setFlowLocation] = useState<NavGraphNode>();
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlinePinned, setOutlinePinned] = useState(() => localStorage.getItem("studio.outline.pinned") === "true");
+  const [wide, setWide] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 1280px)");
+    const update = () => setWide(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const pinOutline = (value: boolean) => {
+    setOutlinePinned(value);
+    localStorage.setItem("studio.outline.pinned", String(value));
+  };
+  const activeMenu = project.menus.find(m => menuSource === "proj:" + m.id);
   const [sceneTitle, setSceneTitle] = useState<ProjectTitle | null>(null);
   const activeTitle = project.titles.find(t => t.id === titleId) ?? project.titles[0];
   const selectTitle = (id: string) => { setTitleId(id); setPreviewGop(0); };
@@ -204,6 +232,8 @@ function StudioShell() {
     const previous = recallBuild(document);
     setBuilt(previous);
     setRevisionCheck(null);
+    setRouteRequest(0);
+    setEndTest(null);
     setTestButton(previous?.selection ?? null);
     setEditFinding(null);
     setSceneTitle(null);
@@ -459,6 +489,7 @@ function StudioShell() {
           <button className="menu-btn" onClick={handleSaveProject} title={projectPath || "Choose save location"}>
             Save{dirty ? " •" : ""}
           </button>
+          <button className="menu-btn" disabled={!undoLabel} onClick={undo}>{undoLabel ? `Undo ${undoLabel}` : "Undo"}</button>
           <button className="menu-btn" onClick={handleSaveProjectAs}>
             Save As…
           </button>
@@ -501,9 +532,9 @@ function StudioShell() {
         </div>
       </header>
 
-      <div className="studio-body">
+      <div className={"studio-body" + (wide && outlinePinned ? " has-outline" : "")}>
         <aside className="sidebar">
-          <button className="nav-item outline-trigger" title="Project outline" onClick={() => setOutlineOpen(true)}>
+          <button className="nav-item outline-trigger" title="Project outline" onClick={() => { if (wide && outlinePinned) document.querySelector<HTMLInputElement>(".outline-dock input")?.focus(); else setOutlineOpen(true); }}>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">
               <path d="M2 2h5v3H2zM4 5v8h4M4 8h4M8 7h6v2H8zM8 12h6v2H8z"/>
             </svg>
@@ -552,10 +583,21 @@ function StudioShell() {
           </div>
         </aside>
 
+        <ProjectOutline key={projectEpoch + "-outline"} project={project} wide={wide} pinned={outlinePinned} open={outlineOpen} onPin={pinOutline}
+          current={activeTab === "flow" && flowLocation?.projectId ? (flowLocation.domain === "VTST" ? "Title:" : "Menu:") + flowLocation.projectId : activeTab === "timeline" && activeTitle ? "Title:" + activeTitle.id : activeTab === "menu" && activeMenu ? "Menu:" + activeMenu.id : undefined}
+          onClose={() => setOutlineOpen(false)}
+          onTitle={id => { setEditFinding(null); selectTitle(id); setTitleSection("chapters"); setActiveTab("timeline"); setOutlineOpen(false); }}
+          onMenu={id => { setEditFinding(null); setMenuSource("proj:" + id); setMenuEditRequest(n => n + 1); setActiveTab("menu"); setOutlineOpen(false); }}/>
         <main className="workspace" key={projectEpoch}>
+          {!wide && <nav className="compact-crumb" aria-label="Current location"><button onClick={() => setOutlineOpen(true)}>{project.meta.name}</button>
+            <span>› {NAV_ITEMS.find(item => item.id === activeTab)?.label}</span>
+            {activeTab === "timeline" && activeTitle && <strong>› {activeTitle.name}</strong>}
+            {activeTab === "flow" && flowLocation && <strong>› {flowLocation.domain === "FP" ? "First play" : flowLocation.label}</strong>}
+            {activeTab === "menu" && <strong>› {activeMenu?.name ?? "Reference disc menu"}</strong>}
+          </nav>}
           {activeTab === "project" && <ProjectSettingsView project={project} discPath={discPath} onChangeProject={setProject} />}
           <div style={{ display: activeTab === "flow" ? "block" : "none" }}>
-            <FlowGraphView
+            <FlowGraphView onLocation={setFlowLocation} visible={activeTab === "flow"} onTestRoute={() => {setActiveTab("build"); setRouteRequest(n => n+1);}} onChange={setProject} onTestEnd={id => { setEndTest({id}); setActiveTab("build"); }}
               discPath={discPath}
               project={project}
               onOpenIso={handleOpenIso}
@@ -564,15 +606,22 @@ function StudioShell() {
             />
           </div>
           <div style={{ display: activeTab === "assets" ? "block" : "none" }}>
-            <AssetLibraryView
+            <AssetLibraryView visible={activeTab === "assets"}
               titleId={activeTitle?.id}
               menuId={menuSource.startsWith("proj:") ? menuSource.slice(5) : undefined}
               onTitle={selectTitle}
+              onCreated={id => { selectTitle(id); setTitleSection("chapters"); setActiveTab("timeline"); }}
               onMenu={id => setMenuSource(`proj:${id}`)}
               project={project}
               onChangeProject={setProject}
               onBrowse={browseCallback}
             />
+          </div>
+          <div hidden={activeTab !== "subpictures"}>
+            <SubpictureView guard={subtitleGuard} project={project} onChangeProject={setProject} onBrowse={browseCallback}/>
+          </div>
+          <div hidden={activeTab !== "audio-encoder"}>
+            <AudioEncoderView project={project} onChangeProject={setProject} onBrowse={browseCallback} />
           </div>
           <div style={{ display: activeTab === "encoder" ? "block" : "none" }}>
             <EncoderView
@@ -585,7 +634,7 @@ function StudioShell() {
           <div style={{ display: activeTab === "menu" ? "block" : "none" }}>
             <MenuDesignerView
               editFinding={editFinding}
-              onTestButton={(menuId, buttonId) => { setTestButton({menuId, buttonId}); setActiveTab("build"); }}
+              onTestButton={(menuId, buttonId) => { setEndTest(null); setTestButton({menuId, buttonId}); setActiveTab("build"); }}
               visible={activeTab === "menu"}
               editRequest={menuEditRequest}
               sourceId={menuSource}
@@ -599,7 +648,7 @@ function StudioShell() {
             />
           </div>
           <div style={{ display: activeTab === "timeline" ? "block" : "none" }}>
-            <TimelineView visible={activeTab === "timeline"} section={titleSection} setSection={setTitleSection}
+            <TimelineView onTestEnd={id=>{setEndTest({id});setActiveTab("build");}} visible={activeTab === "timeline"} section={titleSection} setSection={setTitleSection}
               editFinding={editFinding}
               selectedTitleId={activeTitle?.id ?? ""}
               setSelectedTitleId={selectTitle}
@@ -612,9 +661,9 @@ function StudioShell() {
             />
           </div>
           <div style={{ display: activeTab === "build" ? "block" : "none" }}>
-            <BuildTestView visible={["build","vm","verify"].includes(activeTab)} project={project} document={projectPath}
+            <BuildTestView routeRequest={routeRequest} visible={["build","vm","verify"].includes(activeTab)} project={project} document={projectPath}
               reference={discPath} built={built} revisionCheck={revisionCheck} onRevision={setRevisionCheck}
-              discBuild={discBuild} selection={testButton} onSelect={setTestButton}
+              endTest={endTest} onEndTest={setEndTest} discBuild={discBuild} selection={testButton} onSelect={setTestButton}
               onChange={setProject} onEdit={openFinding} onBrowse={browseCallback}
               onAnalyze={(tool, target) => { setAnalysisTarget(target); setActiveTab(tool); }} />
           </div>
@@ -643,9 +692,6 @@ function StudioShell() {
           <button onClick={() => { setReplacement(null); replacement(); }}>Continue without saving</button>
         </div>
       </Modal>}
-      {outlineOpen && <ProjectOutline project={project} onClose={() => setOutlineOpen(false)}
-        onTitle={id => { setEditFinding(null); selectTitle(id); setTitleSection("chapters"); setActiveTab("timeline"); setOutlineOpen(false); }}
-        onMenu={id => { setEditFinding(null); setMenuSource(`proj:${id}`); setMenuEditRequest(n => n + 1); setActiveTab("menu"); setOutlineOpen(false); }} />}
       {sceneTitle && <SceneMenuDialog project={project} title={sceneTitle} onClose={() => setSceneTitle(null)}
         onCreate={(updated, id) => {
           if (latestProject.current !== project) throw new Error("The project changed during generation. Reopen this dialog and choose the destination again.");

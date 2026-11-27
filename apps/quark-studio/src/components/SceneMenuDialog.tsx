@@ -4,7 +4,7 @@ import { authoredFocus, chapterJump, discChapters, menuDomain, scenePages } from
 import { useFileBrowser } from "../state/FileBrowserContext";
 import { Modal } from "../ui/primitives";
 
-const hex = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+import { canvasRgb } from "../domain/stillMenu";
 
 async function drawPage(menu: ProjectMenu, title: ProjectTitle, height: number, thumbnails: boolean) {
   const canvas = document.createElement("canvas");
@@ -41,17 +41,7 @@ async function drawPage(menu: ProjectMenu, title: ProjectTitle, height: number, 
     ctx.font = "18px sans-serif";
     ctx.fillText(b.label, b.x1 + 9, b.y2 - 8, w - 18);
   }
-  const pixels = ctx.getImageData(0, 0, 720, height).data;
-  // Build rows separately to avoid one large intermediate array of pixel strings.
-  const rows: string[] = [];
-  for (let y = 0; y < height; y++) {
-    let row = "";
-    for (let pos = y * 720 * 4; pos < (y + 1) * 720 * 4; pos += 4) {
-      row += hex[pixels[pos]] + hex[pixels[pos + 1]] + hex[pixels[pos + 2]];
-    }
-    rows.push(row);
-  }
-  return rows.join("");
+  return canvasRgb(ctx);
 }
 
 interface Props {
@@ -86,7 +76,7 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         rgb.push(await drawPage(page, title, project.settings.standard === "PAL" ? 576 : 480, thumbs));
       }
       setProgress("Encoding menu artwork…");
-      const paths = await quark.writeScenePages(folder.trim(), project.settings.standard, project.settings.aspect, rgb);
+      const {paths} = await quark.writeScenePages(folder.trim(), project.settings.standard, project.settings.aspect, rgb);
       if (paths.length !== pages.length) throw new Error("The artwork encoder returned an incomplete set of pages.");
       const first = menuDomain(project, parent).length + 1;
       const menus = project.menus.map(m => m.id === parent.id ? {

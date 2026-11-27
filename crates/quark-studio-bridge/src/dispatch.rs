@@ -30,9 +30,12 @@ use crate::vm::{StudioVmSession, compile_script_json};
 /// Shared backend state managed by Tauri (or tests).
 #[derive(Debug, Default)]
 pub struct StudioState {
+    source_debug: Mutex<std::collections::BTreeMap<String, crate::source_debug::SourceDebug>>,
     pub vm: Mutex<Option<StudioVmSession>>,
+    route: Mutex<Option<(String, StudioVmSession)>>,
     pub templates_dir: Option<PathBuf>,
     builds: crate::build_job::BuildJobs,
+    media_cache: Mutex<crate::track_preflight::MediaCache>,
     chapters: Mutex<crate::chapter_preview::ChapterIndex>,
 }
 
@@ -52,6 +55,18 @@ impl StudioState {
 type Handler = fn(&JsonValue, &StudioState) -> Result<String, BridgeError>;
 
 const COMMANDS: &[(&str, Handler)] = &[
+    ("prepare_subpictures", |req, _| {
+        crate::subpicture_prep::prepare(req).map_err(BridgeError::from)
+    }),
+    ("read_subpicture_source", |req, _| {
+        crate::subpicture_prep::read_source(req).map_err(BridgeError::from)
+    }),
+    ("title_overlay_proof", |req, _| {
+        crate::overlay::title_proof(req).map_err(BridgeError::from)
+    }),
+    ("menu_overlay_proof", |req, _| {
+        crate::overlay::proof(req).map_err(BridgeError::from)
+    }),
     ("verify_disc", |req, _| {
         Ok(crate::disc::verify_disc_json_mode(
             Path::new(req_str(req, "path")?),
@@ -65,9 +80,63 @@ const COMMANDS: &[(&str, Handler)] = &[
     ("probe_asset", |req, _| {
         probe_asset_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
     }),
+    ("check_title_asset", |req, _| {
+        crate::assets::check_title_asset(
+            Path::new(req_str(req, "path")?),
+            req_str(req, "standard")?,
+            req.get_bool("complete").unwrap_or(true),
+        )
+        .map_err(BridgeError::from)
+    }),
     ("compile_dvd_script", |req, _| {
         compile_script_json(req_str(req, "source")?, req_str(req, "domain")?)
             .map_err(BridgeError::from)
+    }),
+    ("inspect_qvm", |req, _| {
+        crate::vm::script_report(
+            req_str(req, "source")?,
+            req_str(req, "domain")?,
+            req.get_bool("button").unwrap_or(false),
+            true,
+        )
+        .map_err(BridgeError::from)
+    }),
+    ("navigation_starts", |req, _| {
+        let bytes =
+            std::fs::read(req_str(req, "path")?).map_err(|e| BridgeError::io(e.to_string()))?;
+        let layout = quark_ifo::pgc_layout::PgcLayout::parse(&bytes)
+            .map_err(|e| BridgeError::invalid(e.to_string()))?;
+        let programs = layout
+            .pgc
+            .program_map
+            .iter()
+            .map(|cell| {
+                cell.checked_sub(1)
+                    .and_then(|i| layout.cell_start_gops.get(usize::from(i)))
+                    .copied()
+                    .ok_or_else(|| BridgeError::invalid("Program references a missing cell"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut w = JsonWriter::new();
+        w.object(|o| {
+            o.field("cells", layout.cell_start_gops.as_slice());
+            o.field("programs", programs.as_slice());
+        });
+        Ok(w.finish())
+    }),
+    ("test_title_end", |req, _| {
+        let number = |name| {
+            req.get_u64(name)
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|&n| n != 0)
+                .ok_or_else(|| BridgeError::invalid(format!("Invalid {name}")))
+        };
+        StudioVmSession::test_title_end(
+            Path::new(req_str(req, "path")?),
+            number("vts")?,
+            number("title")?,
+        )
+        .map_err(BridgeError::from)
     }),
     ("test_built_button", |req, _| {
         let number = |name| {
@@ -81,6 +150,160 @@ const COMMANDS: &[(&str, Handler)] = &[
             u8::try_from(number("button")?).map_err(|_| BridgeError::invalid("Invalid button"))?;
         StudioVmSession::test_button(Path::new(req_str(req, "path")?), vts, pgc, id)
             .map_err(BridgeError::from)
+    }),
+    ("debug_qvm", |req, state| {
+        let id = req_str(req, "session")?;
+        let action = req_str(req, "action")?;
+        let mut guard = state
+            .source_debug
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if action == "close" {
+            guard.remove(id);
+            return Ok("{}".into());
+        }
+        if action == "highlight" {
+            let project = quark_project::QuarkProject::from_json_str(req_str(req, "projectJson")?)?;
+            let position = req
+                .get_u64("playerPosition")
+                .ok_or_else(|| BridgeError::invalid("Missing player position"))?;
+            let run = state
+                .vm
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .ok_or_else(|| BridgeError::invalid("Boot the disc in VM Debugger first."))?
+                .step_into_highlight(project, position)?;
+            let snapshot = run.ready();
+            guard.insert(id.to_owned(), run);
+            return Ok(snapshot);
+        }
+        if action == "start" {
+            let regs = if req.get_bool("fromPlayer") == Some(true) {
+                state
+                    .vm
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .ok_or_else(|| BridgeError::invalid("Boot the disc in VM Debugger first."))?
+                    .registers()
+            } else {
+                quark_vm::registers::Registers::default()
+            };
+            let mut run = crate::source_debug::SourceDebug::start(
+                req_str(req, "source")?,
+                req_str(req, "domain")?,
+                req.get_bool("button").unwrap_or(false),
+                regs,
+                req.get("initial")
+                    .ok_or_else(|| BridgeError::invalid("Missing initial registers"))?,
+            )?;
+            if let Some(project) = req.get_str("projectJson") {
+                run.follow(
+                    quark_project::QuarkProject::from_json_str(project)?,
+                    req_str(req, "scriptKey")?,
+                    req_str(req, "source")?,
+                    req.get("initial")
+                        .ok_or_else(|| BridgeError::invalid("Missing initial registers"))?,
+                    req.get_bool("fromPlayer") != Some(true),
+                )?;
+            }
+            let snapshot = run.ready();
+            guard.insert(id.to_owned(), run);
+            return Ok(snapshot);
+        }
+        let run = guard
+            .get_mut(id)
+            .ok_or_else(|| BridgeError::invalid("Debug session ended. Restart the script."))?;
+        if req
+            .get_u64("revision")
+            .is_some_and(|n| n != run.revision as u64)
+        {
+            return Err(BridgeError::invalid(
+                "Debugger position changed. Refresh the session.",
+            ));
+        }
+        let expected = req
+            .get_u64("steps")
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| BridgeError::invalid("Missing instruction count"))?;
+        if action == "finishCell" {
+            return Ok(run.finish_cell(expected)?);
+        }
+        if action == "activate" {
+            let n = req
+                .get_u64("button")
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or_else(|| BridgeError::invalid("Invalid menu button"))?;
+            return Ok(run.activate(n, expected)?);
+        }
+        let single = match action {
+            "step" => true,
+            "continue" => false,
+            _ => return Err(BridgeError::invalid("Unknown debugger action")),
+        };
+        let points = req
+            .get("breakpoints")
+            .and_then(JsonValue::as_array)
+            .ok_or_else(|| BridgeError::invalid("Missing breakpoints"))?
+            .iter()
+            .map(|p| {
+                p.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| BridgeError::invalid("Invalid breakpoint"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(map) = req.get("scriptBreakpoints").and_then(JsonValue::as_object) {
+            let mut scoped = std::collections::BTreeMap::new();
+            for (key, lines) in map {
+                let lines = lines
+                    .as_array()
+                    .ok_or_else(|| BridgeError::invalid("Invalid breakpoint list"))?
+                    .iter()
+                    .map(|l| {
+                        l.as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or_else(|| BridgeError::invalid("Invalid source line"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                scoped.insert(key.clone(), lines);
+            }
+            return Ok(run.run(single, &points, &scoped, expected)?);
+        }
+        run.advance(single, &points, expected)
+            .map_err(BridgeError::from)
+    }),
+    ("route_close", |req, state| {
+        let id = req_str(req, "session")?;
+        let mut guard = state
+            .route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_ref().is_some_and(|(owner, _)| owner == id) {
+            *guard = None;
+        }
+        Ok("{}".into())
+    }),
+    ("route_step", |req, state| {
+        let id = req_str(req, "session")?;
+        let action = req_str(req, "action")?;
+        let mut guard = state
+            .route
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if action == "boot" {
+            let session = StudioVmSession::load_and_boot(Path::new(req_str(req, "path")?))?;
+            let snapshot = session.snapshot_json();
+            *guard = Some((id.to_owned(), session));
+            return Ok(snapshot);
+        }
+        let session = guard
+            .as_mut()
+            .filter(|(owner, _)| owner == id)
+            .ok_or_else(|| {
+                BridgeError::invalid("This route session has ended. Start again at First play.")
+            })?;
+        session.1.route_action(action).map_err(BridgeError::from)
     }),
     ("vm_boot", |req, state| {
         let session = StudioVmSession::load_and_boot(Path::new(req_str(req, "path")?))
@@ -113,6 +336,17 @@ const COMMANDS: &[(&str, Handler)] = &[
             .as_mut()
             .ok_or_else(|| BridgeError::invalid("no active VM session"))?;
         session.activate().map_err(BridgeError::from)
+    }),
+    ("vm_advance_menu", |_, state| {
+        let mut guard = state
+            .vm
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::invalid("no active VM session"))?
+            .advance_menu()
+            .map_err(BridgeError::from)
     }),
     ("vm_finish_title", |_, state| {
         let mut guard = state
@@ -151,6 +385,24 @@ const COMMANDS: &[(&str, Handler)] = &[
             req, "path",
         )?)))
     }),
+    ("menu_bank_chapters", |req, _| {
+        let jumps = quark_project::bank_chapters::read(Path::new(req_str(req, "path")?))
+            .map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| {
+            o.field_array("jumps", |a| {
+                for j in jumps {
+                    a.elem_object(|o| {
+                        o.field("group", j.group);
+                        o.field("button", j.button);
+                        o.field("title", j.title);
+                        o.field("part", j.part);
+                    });
+                }
+            });
+        });
+        Ok(w.finish())
+    }),
     ("import_disc", |req, _| {
         import_disc_to_project_json(
             Path::new(req_str(req, "discPath")?),
@@ -182,11 +434,16 @@ const COMMANDS: &[(&str, Handler)] = &[
             req.get_str("iso").filter(|p| !p.is_empty()).map(Path::new),
         ))
     }),
-    ("preflight_project", |req, _| {
+    ("preflight_project", |req, state| {
         let project = quark_project::QuarkProject::from_json_str(req_str(req, "projectJson")?)
             .map_err(BridgeError::from)?;
+        let mut cache = state
+            .media_cache
+            .lock()
+            .map_err(|_| BridgeError::from("Media cache unavailable".to_owned()))?;
         Ok(crate::disc::preflight_project_json(
             &project,
+            &mut cache,
             req.get_str("reference").map(Path::new),
             req.get_str("document").map(Path::new),
         ))
@@ -258,6 +515,24 @@ const COMMANDS: &[(&str, Handler)] = &[
         w.object(|o| o.field("dataUrl", url.as_str()));
         Ok(w.finish())
     }),
+    ("decode_flow_still", |req, _| {
+        let number = |key| {
+            req.get_u64(key)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| BridgeError::invalid("Missing or invalid sector address"))
+        };
+        let url = crate::menus::disc_flow_still(
+            Path::new(req_str(req, "discPath")?),
+            req_str(req, "domain")?,
+            u16::try_from(number("vts")?).map_err(|_| BridgeError::invalid("Invalid title set"))?,
+            number("firstSector")?,
+            number("lastSector")?,
+        )
+        .map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
+    }),
     ("decode_disc_menu_preview", |req, _| {
         let vts_nr = req.get_u64("vtsNr").unwrap_or(0) as u16;
         let vob_id = req.get_u64("vobId").unwrap_or(1) as u16;
@@ -323,6 +598,28 @@ const COMMANDS: &[(&str, Handler)] = &[
             req.get_str("customFfmpeg"),
             req.get_str("customVspipe"),
         ))
+    }),
+    ("encode_audio", |req, _| {
+        let input = Path::new(req_str(req, "inputPath")?);
+        let output = Path::new(req_str(req, "outputPath")?);
+        let bitrate = req
+            .get("bitrateKbps")
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|r| u32::try_from(r).ok())
+                    .ok_or_else(|| BridgeError::invalid("bitrateKbps must be an unsigned integer"))
+            })
+            .transpose()?;
+        let report = quark_audio::encode(input, output, bitrate).map_err(BridgeError::encode)?;
+        let mut json = JsonWriter::new();
+        json.object(|o| {
+            o.field("outputPath", output.to_string_lossy().as_ref());
+            o.field("channels", report.channels);
+            o.field("bitrateKbps", report.bitrate_kbps);
+            o.field("samples", report.samples);
+            o.field("bytes", report.bytes);
+        });
+        Ok(json.finish())
     }),
     ("encode_mpeg2_video", |req, _| {
         let enc_req = StudioEncodeRequest::from_json(req).map_err(BridgeError::invalid)?;

@@ -217,6 +217,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [ccSccPath, setCcSccPath] = useState("./captions.scc");
   const [ccOutPath, setCcOutPath] = useState("./output_cc.m2v");
   const [ccBusy, setCcBusy] = useState(false);
+  const [captioned, setCaptioned] = useState<{outputPath:string;totalBytes:number} | null>(null);
   const [ccStatus, setCcStatus] = useState("");
   const [scaleMode, setScaleMode] = useState<"stretch" | "letterbox" | "crop">("stretch");
   const [bt709ToBt601, setBt709ToBt601] = useState(true);
@@ -227,6 +228,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   );
   const [aspect, setAspect] = useState<"16:9" | "4:3">(project.settings.aspect);
   const [targetBitrateKbps, setTargetBitrateKbps] = useState(4000);
+  const [strictBuffer, setStrictBuffer] = useState(false);
+  const [muxReserveKbps, setMuxReserveKbps] = useState(1500);
   const [maxBitrateKbps, setMaxBitrateKbps] = useState(8500);
   const [gopSize, setGopSize] = useState(12);
   const [bFrames, setBFrames] = useState(2);
@@ -349,6 +352,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   };
 
   const handleEncode = async () => {
+    setReport(null);
     setEncoding(true);
     setErrorMsg("");
     setAddedToAssets(false);
@@ -361,6 +365,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         aspect,
         targetBitrateKbps,
         maxBitrateKbps,
+        strictMuxReserveKbps: strictBuffer ? muxReserveKbps : undefined,
         gopSize,
         bFrames,
         closedGop,
@@ -402,8 +407,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     }
   };
 
-  const handleAddToAssets = async () => {
-    if (!report) return;
+  const addVideo = async (report: {outputPath:string;totalBytes:number}, notes:string) => {
     const filename = report.outputPath.split(/[\\/]/).pop() || "encoded.m2v";
     let probed;
     try {
@@ -417,14 +421,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
       path: report.outputPath,
       category: "video",
       size: report.totalBytes,
-      notes: `Encoded by Quark MPEG-2 (${report.avgBitrateMbps.toFixed(2)} Mbps, ${report.framesEncoded} frames)`,
+      notes,
       probe: probed,
     };
     onChangeProject({
       ...project,
       assets: [asset, ...project.assets.filter((a) => a.path !== report.outputPath)],
     });
-    setAddedToAssets(true);
+
     onStatus?.(`Added ${filename} to Asset Library`);
   };
 
@@ -805,6 +809,21 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 onChange={(e) => setMaxBitrateKbps(Math.min(9800, Number(e.target.value) || 8500))}
               />
             </label>
+
+            <div style={{ display: "grid", gap: 4, gridColumn: "1 / -1" }}>
+              <label>
+                <input type="checkbox" checked={strictBuffer} onChange={(e) => setStrictBuffer(e.target.checked)} />
+                {" "}Strict buffer underflow prevention
+              </label>
+              {strictBuffer && <>
+                <label>
+                  Reserved disc bandwidth (kb/s){" "}
+                  <input type="number" min={0} max={10079} step={1} value={muxReserveKbps}
+                    onChange={(e) => setMuxReserveKbps(Math.min(10079, Math.max(0, Math.trunc(Number(e.target.value) || 0))))} />
+                </label>
+                <small>Allow for all audio and subtitle tracks, including packet overhead. The encoder limits short video bursts. Verify the finished disc with those tracks.</small>
+              </>}
+            </div>
 
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Interlacing / Scan Mode</span>
@@ -1566,10 +1585,12 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             className="secondary"
             disabled={ccBusy || !ccM2vPath.trim() || !ccSccPath.trim() || !ccOutPath.trim()}
             onClick={async () => {
+              setCaptioned(null);
               setCcBusy(true);
               setCcStatus("");
               try {
                 const res = await injectLine21Cc(ccM2vPath.trim(), ccSccPath.trim(), ccOutPath.trim());
+                setCaptioned(res);
                 setCcStatus(`Injected ${res.captionPairs} caption frame pairs → ${res.outputPath}`);
                 onStatus?.(`Injected Line-21 CC into ${res.outputPath}`);
               } catch (e) {
@@ -1585,6 +1606,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             className="secondary"
             disabled={ccBusy || !ccM2vPath.trim() || !ccSccPath.trim()}
             onClick={async () => {
+              setCaptioned(null);
               setCcBusy(true);
               setCcStatus("");
               try {
@@ -1600,6 +1622,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           >
             Extract .m2v → .scc
           </button>
+          {captioned && <button disabled={project.assets.some(a=>a.path===captioned.outputPath)} onClick={()=>void addVideo(captioned,"Line-21 captioned MPEG-2 video")}>Add captioned video to Asset Library</button>}
           {ccStatus && (
             <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
               {ccStatus}
@@ -1627,7 +1650,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 className="primary"
                 style={{ fontSize: 11.5 }}
                 disabled={addedToAssets}
-                onClick={handleAddToAssets}
+                onClick={async () => {await addVideo(report, `Encoded by Quark MPEG-2 (${report.framesEncoded} frames)`);setAddedToAssets(true);}}
               >
                 {addedToAssets ? "Added to Asset Library ✓" : "+ Add to Asset Library"}
               </button>

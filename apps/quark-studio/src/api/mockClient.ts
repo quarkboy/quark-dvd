@@ -80,6 +80,7 @@ export const mockClient: QuarkClient = {
     ],
   }),
 
+  checkTitleAsset: async () => { throw new Error("Open this project in Studio Desktop to check its media files."); },
   probeAsset: async () => ({
     kind: "video",
     codec: "MPEG-2",
@@ -93,7 +94,13 @@ export const mockClient: QuarkClient = {
   }),
 
   compileDvdScript: async () => ({ commands: [] }),
+  inspectQvm: async () => { throw new Error("Open Studio Desktop to compile QVM with the native compiler."); },
+  debugQvm: async () => { throw new Error("Open Studio Desktop to run the native VM debugger."); },
+  closeQvmDebug: async () => {},
+  navigationStarts: async () => { throw new Error("Open Studio Desktop to read the navigation layout."); },
 
+  closeRoute: async () => {},
+  routeStep: async () => { throw new Error("Open Studio on the desktop to run playback routes."); },
   vmBoot: async () => {
     mockVmBtn = 1;
     mockVmKind = "menu";
@@ -110,6 +117,7 @@ export const mockClient: QuarkClient = {
     return makeMockVmSnapshot(`Preview VM activate Button ${mockVmBtn} -> Playing Title 1`);
   },
 
+  vmAdvanceMenu: async () => {throw new Error("Menu playback requires Studio Desktop.");},
   vmFinishTitle: async () => {
     mockVmKind = "menu";
     return makeMockVmSnapshot("Preview VM title finished -> VTSM 1 PGC 1");
@@ -234,6 +242,7 @@ export const mockClient: QuarkClient = {
   scanAssetFolder: async () => [],
   writeScenePages: async () => { throw new Error("Create scene artwork in the desktop application."); },
   decodeChapterStill: async () => "",
+  decodeFlowStill: async () => "",
   decodeMpeg2Preview: async () => "",
   decodeSubtitlePreview: async () => null,
   decodeDiscMenuPreview: async () => "",
@@ -249,7 +258,9 @@ export const mockClient: QuarkClient = {
   findRelinkCandidates: async () => { throw new Error("Locate project media in the desktop app."); },
   inspectBuildOutputs: async () => ({folder:null, iso:null}),
   preflightProject: async () => ({findings:[], revision:"preview", streamBytes:0}),
+  testTitleEnd: async () => { throw new Error("Run this playback test in the desktop application."); },
   testBuiltButton: async () => { throw new Error("Run this playback test in the desktop application."); },
+  menuBankChapters: async () => { throw new Error("Open Studio on the desktop to inspect imported navigation."); },
   buildStatus: async () => ({}),
   cancelBuild: async () => ({accepted:false}),
   buildDisc: async (project) => ({
@@ -271,6 +282,7 @@ export const mockClient: QuarkClient = {
     vspipe: { available: false, path: "", version: "" },
   }),
 
+  encodeAudio: async () => { throw new Error("Open the desktop app to encode a local WAV file."); },
   encodeMpeg2Video: async (req) => ({
     ok: true,
     outputPath: req.outputPath,

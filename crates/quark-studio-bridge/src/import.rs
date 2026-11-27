@@ -9,8 +9,8 @@ use quark_fs::DiscSource;
 use quark_json::JsonWriter;
 use quark_mux::demux::{StreamedDemuxManifest, StreamingVobDemuxer};
 use quark_project::{
-    DEFAULT_PGC_CLUT, NamedChapter, NamedScript, ProjectAsset, ProjectButton, ProjectMenu,
-    ProjectMeta, ProjectSettings, ProjectTitle, QuarkProject, TrackRef,
+    NamedChapter, NamedScript, ProjectAsset, ProjectButton, ProjectMenu, ProjectMeta,
+    ProjectSettings, ProjectTitle, QuarkProject, TrackRef,
 };
 use quark_spec::ifo::PgciUt;
 use quark_spec::types::{AspectRatio, VideoStandard};
@@ -131,15 +131,7 @@ fn hli_to_buttons(hli: &Hli) -> Vec<ProjectButton> {
 }
 
 fn palette_to_clut(palette: &[quark_spec::types::YCbCrColor; 16]) -> [u32; 16] {
-    let mut out = [0u32; 16];
-    for (i, c) in palette.iter().enumerate() {
-        out[i] = (u32::from(c.y) << 16) | (u32::from(c.cr) << 8) | u32::from(c.cb);
-    }
-    if out.iter().any(|&v| v != 0) {
-        out
-    } else {
-        DEFAULT_PGC_CLUT
-    }
+    palette.map(|c| u32::from_be_bytes([0, c.y, c.cr, c.cb]))
 }
 
 fn hli_color_schemes(hli: &Hli) -> [[u32; 2]; 3] {
@@ -251,6 +243,8 @@ fn import_menu_domain(
             format!("VTS {vts_nr} Menu PGC {pgcn}")
         };
         menus_out.push(ProjectMenu {
+            still_artwork: None,
+            bank_chapter_edits: Vec::new(),
             language_unit: Some(u16::from_be_bytes(lu.language_code)),
             alternate_overlays: media
                 .streams
@@ -726,6 +720,7 @@ fn extract_project(
         menus,
         titles,
         links: Vec::new(),
+        playback_routes: None,
     };
 
     Ok(project)

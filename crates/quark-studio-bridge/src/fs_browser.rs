@@ -49,7 +49,19 @@ pub fn get_default_paths_json() -> String {
 /// Saves a UTF-8 project file (e.g. `.quark.json`) to disk, creating parent folders as needed.
 pub fn save_text_file(path: &Path, content: &str) -> Result<(), String> {
     ensure_parent_dir(path)?;
-    fs::write(path, content).map_err(|e| format!("write {}: {e}", path.display()))
+    use std::io::Write;
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    staged
+        .write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
+    staged
+        .persist(path)
+        .map_err(|e| format!("Save {}: {e}", path.display()))?;
+    Ok(())
 }
 
 /// Loads a UTF-8 project file (e.g. `.quark.json`) from disk.

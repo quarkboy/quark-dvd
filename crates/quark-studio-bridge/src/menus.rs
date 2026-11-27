@@ -31,22 +31,47 @@ pub fn decode_disc_menu_preview_data_url(
         .iter()
         .find(|c| c.vob_id == vob_id && c.cell_id == cell_id)
         .ok_or_else(|| format!("menu cell ({vob_id}/{cell_id}) not found"))?;
-    let end_sec = cell
-        .last_sector
-        .min(cell.start_sector.saturating_add(MAX_MENU_PREVIEW_SECTORS));
+    cell_still(&mut src, &[vob_name], cell.start_sector, cell.last_sector)
+}
 
-    let vobs = [vob_name];
+pub(crate) fn disc_flow_still(
+    path: &Path,
+    domain: &str,
+    vts: u16,
+    first: u32,
+    last: u32,
+) -> Result<String, String> {
+    let mut src = DiscSource::open(path).map_err(|e| e.to_string())?;
+    let names = match domain {
+        "VMGM" => vec!["VIDEO_TS.VOB".into()],
+        "VTSM" => vec![format!("VTS_{vts:02}_0.VOB")],
+        "VTST" => (1..=9)
+            .map(|n| format!("VTS_{vts:02}_{n}.VOB"))
+            .filter(|name| src.has_file(name))
+            .collect(),
+        _ => return Err("No video for this location".into()),
+    };
+    cell_still(&mut src, &names, first, last)
+}
+
+fn cell_still(
+    src: &mut DiscSource,
+    vobs: &[String],
+    first: u32,
+    last: u32,
+) -> Result<String, String> {
+    let end_sec = last.min(first.saturating_add(MAX_MENU_PREVIEW_SECTORS));
     let mut cell_vob_bytes =
-        Vec::with_capacity((end_sec.saturating_sub(cell.start_sector) as usize + 1) * 2048);
-    for s in cell.start_sector..=end_sec {
-        let Ok(sec) = src.read_vob_sector(&vobs, s) else {
+        Vec::with_capacity((end_sec.saturating_sub(first) as usize + 1) * 2048);
+    for s in first..=end_sec {
+        let Ok(sec) = src.read_vob_sector(vobs, s) else {
             break;
         };
         cell_vob_bytes.extend_from_slice(&sec);
     }
 
     let frame = quark_es::mpeg2_decode::decode_mpeg2_iframe(&cell_vob_bytes, 0)
-        .map_err(|e| format!("decode menu I-frame: {e}"))?;
+        .map_err(|e| format!("decode cell I-frame: {e}"))?;
     let bmp = frame.to_bmp_bytes();
     Ok(format!("data:image/bmp;base64,{}", encode_base64(&bmp)))
 }

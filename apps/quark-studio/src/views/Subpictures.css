@@ -1,0 +1,12 @@
+.spu-workspace {display:grid;gap:1rem;align-content:start;min-width:0}
+.spu-workspace h2,.spu-workspace p {margin:0}
+.spu-workspace label {display:grid;gap:.3rem}
+.spu-workspace label:has(input[type=checkbox]) {display:flex;align-items:center;gap:.4rem}
+.spu-controls {display:flex;align-items:end;flex-wrap:wrap;gap:.75rem}
+.spu-controls input[type=number] {max-width:8rem}
+.overlay-raster {display:grid;gap:.4rem;max-width:720px;min-width:0}
+.overlay-scroll {overflow:auto;max-width:100%;background:repeating-conic-gradient(#30343b 0 25%,#454a51 0 50%) 0 0/16px 16px}
+.spu-editor {display:grid;grid-template-columns:minmax(160px,1fr) minmax(260px,3fr);gap:1rem}
+.spu-cues {max-height:22rem;overflow:auto;display:flex;flex-direction:column;align-items:stretch;gap:.25rem}
+.spu-cues button {text-align:left}
+@media(max-width:800px){.spu-editor{grid-template-columns:1fr}}

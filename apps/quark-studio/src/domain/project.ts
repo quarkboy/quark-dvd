@@ -1,3 +1,4 @@
+import { readPlaybackRoutes } from "./playbackRoutes";
 /** Default `.quark.json` v2 project factories and safe schema normalizer/migrator. */
 
 import type { MenuBtn, ProjectAsset, ProjectMenu, ProjectTitle, QuarkProject } from "../api/types";
@@ -119,6 +120,7 @@ export function normalizeProject(raw: unknown): QuarkProject {
       settings: { ...base.settings, ...(parsed.settings ?? {}) },
       assets: Array.isArray(parsed.assets) ? parsed.assets : [],
       scripts: Array.isArray(parsed.scripts) ? parsed.scripts : base.scripts,
+      playbackRoutes: readPlaybackRoutes(parsed.playbackRoutes),
       links: Array.isArray(parsed.links) ? parsed.links : [],
       menus: parsed.menus.map((m, idx) => {
         const def = makeDefaultMenu({ id: `menu_${idx + 1}`, name: `Menu ${idx + 1}` });

@@ -46,108 +46,166 @@ pub fn demux_vob(vob_bytes: &[u8]) -> MuxResult<DemuxedStreams> {
     let mut spu_pending: BTreeMap<u8, PendingSpu> = BTreeMap::new();
 
     for sector in vob_bytes.as_chunks::<SECTOR_SIZE>().0 {
-        if NavPack::is_nav_pack(sector) {
-            out.nav_pack_count += 1;
-            continue;
-        }
-        if sector[0..4] != [0x00, 0x00, 0x01, 0xBA] {
-            continue;
-        }
-        let stuffing = usize::from(sector[13] & 0x07);
-        let mut pos = 14 + stuffing;
-
-        while pos + 6 <= SECTOR_SIZE {
-            if sector[pos..pos + 3] != [0x00, 0x00, 0x01] {
-                break;
-            }
-            let stream_id = sector[pos + 3];
-            let pes_len = usize::from(u16::from_be_bytes([sector[pos + 4], sector[pos + 5]]));
-            let pes_end = (pos + 6 + pes_len).min(SECTOR_SIZE);
-
-            // Skip Padding Stream (0xBE) and Private Stream 2 (0xBF)
-            if stream_id == 0xBE || stream_id == 0xBF {
-                pos = pes_end;
-                continue;
-            }
-
-            if pos + 9 > pes_end {
-                break;
-            }
-            let pts_dts_flags = (sector[pos + 7] >> 6) & 0x03;
-            let hdr_data_len = usize::from(sector[pos + 8]);
-            let payload_start = pos + 9 + hdr_data_len;
-            if payload_start > pes_end {
-                break;
-            }
-
-            let pts = if (pts_dts_flags & 0x02) != 0 && hdr_data_len >= 5 {
-                Some(parse_pts_5bytes(&sector[pos + 9..pos + 14]))
-            } else {
-                None
-            };
-            let payload = &sector[payload_start..pes_end];
-
-            match stream_id {
-                0xE0..=0xEF => {
-                    out.video_m2v.extend_from_slice(payload);
-                }
-                0xC0..=0xC7 => {
-                    out.mp2_tracks
-                        .entry(stream_id)
-                        .or_default()
-                        .extend_from_slice(payload);
-                }
-                0xBD if !payload.is_empty() => {
-                    let sub_id = payload[0];
-                    match sub_id {
-                        0x80..=0x87 if payload.len() > 4 => {
-                            out.ac3_tracks
-                                .entry(sub_id)
-                                .or_default()
-                                .extend_from_slice(&payload[4..]);
-                        }
-                        0x88..=0x8F if payload.len() > 4 => {
-                            out.dts_tracks
-                                .entry(sub_id)
-                                .or_default()
-                                .extend_from_slice(&payload[4..]);
-                        }
-                        0xA0..=0xA7 if payload.len() > 7 => {
-                            out.lpcm_tracks
-                                .entry(sub_id)
-                                .or_default()
-                                .extend_from_slice(&payload[7..]);
-                        }
-                        0x20..=0x3F if payload.len() > 1 => {
-                            let spu_chunk = &payload[1..];
-                            let entry = spu_pending.entry(sub_id).or_default();
-                            if entry.buf.is_empty() && spu_chunk.len() >= 2 {
-                                entry.pts = pts.unwrap_or(0);
-                                entry.expected_len =
-                                    usize::from(u16::from_be_bytes([spu_chunk[0], spu_chunk[1]]));
-                            }
-                            entry.buf.extend_from_slice(spu_chunk);
-                            if entry.expected_len >= 4 && entry.buf.len() >= entry.expected_len {
-                                let pkt = entry.buf.drain(..entry.expected_len).collect();
-                                out.spu_tracks.entry(sub_id).or_default().push(SupEvent {
-                                    pts_90khz: entry.pts,
-                                    packet: pkt,
-                                });
-                                entry.expected_len = 0;
-                                entry.buf.clear();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-
-            pos = pes_end;
-        }
+        demux_sector(sector, &mut out, &mut spu_pending, false, None)?;
     }
 
     Ok(out)
+}
+
+/// Streaming menu-proof reader. Retains only subpictures while traversing a PGC.
+#[derive(Debug, Default)]
+pub struct SubpictureDemuxer {
+    streams: DemuxedStreams,
+    pending: BTreeMap<u8, PendingSpu>,
+}
+impl SubpictureDemuxer {
+    pub fn feed(&mut self, sector: &[u8; SECTOR_SIZE], origin: u32, elapsed: u64) -> MuxResult<()> {
+        demux_sector(
+            sector,
+            &mut self.streams,
+            &mut self.pending,
+            true,
+            Some((origin, elapsed)),
+        )
+    }
+    pub fn finish(self) -> BTreeMap<u8, Vec<SupEvent>> {
+        self.streams.spu_tracks
+    }
+}
+
+fn demux_sector(
+    sector: &[u8; SECTOR_SIZE],
+    out: &mut DemuxedStreams,
+    spu_pending: &mut BTreeMap<u8, PendingSpu>,
+    subpicture_only: bool,
+    clock: Option<(u32, u64)>,
+) -> MuxResult<()> {
+    if NavPack::is_nav_pack(sector) {
+        out.nav_pack_count += 1;
+        return Ok(());
+    }
+    if sector[0..4] != [0x00, 0x00, 0x01, 0xBA] {
+        return Ok(());
+    }
+    let stuffing = usize::from(sector[13] & 0x07);
+    let mut pos = 14 + stuffing;
+
+    while pos + 6 <= SECTOR_SIZE {
+        if sector[pos..pos + 3] != [0x00, 0x00, 0x01] {
+            break;
+        }
+        let stream_id = sector[pos + 3];
+        let pes_len = usize::from(u16::from_be_bytes([sector[pos + 4], sector[pos + 5]]));
+        let pes_end = (pos + 6 + pes_len).min(SECTOR_SIZE);
+
+        // Skip Padding Stream (0xBE) and Private Stream 2 (0xBF)
+        if stream_id == 0xBE || stream_id == 0xBF {
+            pos = pes_end;
+            continue;
+        }
+
+        if pos + 9 > pes_end {
+            break;
+        }
+        check_pes_scrambling(stream_id, sector[pos + 6])
+            .map_err(|err| MuxError::InvalidInput(err.to_string()))?;
+        let pts_dts_flags = (sector[pos + 7] >> 6) & 0x03;
+        let hdr_data_len = usize::from(sector[pos + 8]);
+        let payload_start = pos + 9 + hdr_data_len;
+        if payload_start > pes_end {
+            break;
+        }
+
+        let pts = if (pts_dts_flags & 0x02) != 0 && hdr_data_len >= 5 {
+            Some(parse_pts_5bytes(&sector[pos + 9..pos + 14]))
+        } else {
+            None
+        };
+        let payload = &sector[payload_start..pes_end];
+
+        if subpicture_only && stream_id != 0xbd {
+            pos = pes_end;
+            continue;
+        }
+        match stream_id {
+            0xE0..=0xEF => {
+                out.video_m2v.extend_from_slice(payload);
+            }
+            0xC0..=0xC7 => {
+                out.mp2_tracks
+                    .entry(stream_id)
+                    .or_default()
+                    .extend_from_slice(payload);
+            }
+            0xBD if !payload.is_empty()
+                && (!subpicture_only || (0x20..=0x3f).contains(&payload[0])) =>
+            {
+                let sub_id = payload[0];
+                match sub_id {
+                    0x80..=0x87 if payload.len() > 4 => {
+                        out.ac3_tracks
+                            .entry(sub_id)
+                            .or_default()
+                            .extend_from_slice(&payload[4..]);
+                    }
+                    0x88..=0x8F if payload.len() > 4 => {
+                        out.dts_tracks
+                            .entry(sub_id)
+                            .or_default()
+                            .extend_from_slice(&payload[4..]);
+                    }
+                    0xA0..=0xA7 if payload.len() > 7 => {
+                        out.lpcm_tracks
+                            .entry(sub_id)
+                            .or_default()
+                            .extend_from_slice(&payload[7..]);
+                    }
+                    0x20..=0x3F if payload.len() > 1 => {
+                        let spu_chunk = &payload[1..];
+                        let entry = spu_pending.entry(sub_id).or_default();
+                        if entry.buf.is_empty() && spu_chunk.len() >= 2 {
+                            let source = pts.unwrap_or(0);
+                            entry.pts = clock.map_or(source, |(origin, elapsed)| {
+                                elapsed.saturating_add_signed(i64::from(
+                                    (source as u32).wrapping_sub(origin).cast_signed(),
+                                ))
+                            });
+                            entry.expected_len =
+                                usize::from(u16::from_be_bytes([spu_chunk[0], spu_chunk[1]]));
+                        }
+                        entry.buf.extend_from_slice(spu_chunk);
+                        if entry.expected_len >= 4 && entry.buf.len() >= entry.expected_len {
+                            let pkt = entry.buf.drain(..entry.expected_len).collect();
+                            out.spu_tracks.entry(sub_id).or_default().push(SupEvent {
+                                pts_90khz: entry.pts,
+                                packet: pkt,
+                            });
+                            entry.expected_len = 0;
+                            entry.buf.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+
+        pos = pes_end;
+    }
+    Ok(())
+}
+
+// Only media PES packets carry this header. System and padding packets do not.
+fn check_pes_scrambling(stream_id: u8, flags: u8) -> std::io::Result<()> {
+    if matches!(stream_id, 0xbd | 0xc0..=0xef) && flags & 0x30 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "scrambled DVD media in PES stream 0x{stream_id:02X}. Import an unscrambled disc image or VIDEO_TS directory."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_pts_5bytes(b: &[u8]) -> u64 {
@@ -257,6 +315,7 @@ impl StreamingVobDemuxer {
             if pos + 9 > pes_end {
                 break;
             }
+            check_pes_scrambling(stream_id, sector[pos + 6])?;
             let pts_dts_flags = (sector[pos + 7] >> 6) & 0x03;
             let hdr_data_len = usize::from(sector[pos + 8]);
             let payload_start = pos + 9 + hdr_data_len;

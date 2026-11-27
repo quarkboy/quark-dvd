@@ -3,7 +3,10 @@ import { PstdAnalysis, VerifyReport, verifyDisc } from "../api/quark";
 
 function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const samples = analysis.samples;
+  const [selected,setSelected]=useState("");
+  const timelines=analysis.timelines ?? [];
+  const timeline=timelines.find(t=>t.label===selected) ?? timelines.reduce<typeof timelines[number]|undefined>((best,t)=>!best || t.packs>best.packs?t:best,undefined);
+  const samples = timeline?.samples ?? analysis.samples;
   const w = 640;
   const h = 155;
   const padL = 42;
@@ -77,6 +80,7 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
         </div>
       </div>
 
+      {timeline && <label>Graphed VOB set<select value={timeline.label} onChange={e=>{setSelected(e.target.value);setHoverIdx(null);}}>{timelines.map(t=><option key={t.label}>{t.label}</option>)}</select></label>}
       {samples.length >= 2 ? (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           {/* Chart 1: Sliding-Window Bitrate (Mbps) */}
@@ -133,7 +137,7 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
               )}
               <text x={padL} y={h - 4} fill="#8b95a7" fontSize="9.5" fontFamily="monospace">0.0s</text>
               <text x={w - padR} y={h - 4} textAnchor="end" fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
-                {maxTime.toFixed(1)}s ({analysis.totalPacks.toLocaleString()} packs)
+                {maxTime.toFixed(1)}s ({(timeline?.packs ?? analysis.totalPacks).toLocaleString()} packs)
               </text>
             </svg>
           </div>

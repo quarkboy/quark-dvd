@@ -255,4 +255,92 @@ fn detects_pstd_underflow_overflow_and_bitrate_spike() {
     assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-012"));
     assert!(rep_of.diagnostics.iter().any(|d| d.code == "DVD-VOB-013"));
     assert!(rep_of.pstd_analysis.samples.len() >= 2);
+
+    let mut disc = VerificationReport::default();
+    verify_vob_stream_deep(&spike_vob[..239 * 2048], "menu", &mut disc);
+    verify_vob_stream_deep(&spike_vob, "title", &mut disc);
+    let analysis = disc.pstd_analysis;
+    assert_eq!(analysis.total_packs, 869);
+    assert_eq!(analysis.timelines.len(), 2);
+    let (menu, title) = (&analysis.timelines[0], &analysis.timelines[1]);
+    assert_eq!((menu.label.as_str(), menu.packs), ("menu", 239));
+    assert_eq!((title.label.as_str(), title.packs), ("title", 630));
+    assert!(menu.samples.len() > title.samples.len());
+    assert_eq!(analysis.samples, title.samples);
+}
+
+// Picture A ends 1000 bytes inside the PES timestamped for picture B. No
+// encoder/mux helper is used to construct this independent verifier fixture.
+fn mixed_picture_stream(second_size: usize, second_scr: u64) -> Vec<u8> {
+    use quark_spec::io::Writer;
+    use quark_spec::vob::{DVD_MUX_RATE, PackHeader};
+    let mut out = Vec::new();
+    let mut pack = |scr: u64, pts: Option<u64>, data: &[u8]| {
+        let mut w = Writer::with_capacity(2048);
+        PackHeader {
+            scr_base: scr,
+            scr_ext: 0,
+            mux_rate: DVD_MUX_RATE,
+            stuffing_len: 0,
+        }
+        .write(&mut w);
+        w.write_bytes(&[0, 0, 1, 0xe0]);
+        w.write_u16((3 + usize::from(pts.is_some()) * 5 + data.len()) as u16);
+        w.write_bytes(&[
+            0x80,
+            if pts.is_some() { 0x80 } else { 0 },
+            if pts.is_some() { 5 } else { 0 },
+        ]);
+        if let Some(t) = pts {
+            w.write_bytes(&[
+                0x21 | (((t >> 30) as u8 & 7) << 1),
+                (t >> 22) as u8,
+                1 | ((t >> 14) as u8 & 0xfe),
+                (t >> 7) as u8,
+                1 | ((t << 1) as u8),
+            ]);
+        }
+        w.write_bytes(data);
+        let padding = 2048 - w.len();
+        if padding > 0 {
+            assert!(padding >= 6);
+            w.write_bytes(&[0, 0, 1, 0xbe]);
+            w.write_u16((padding - 6) as u16);
+            w.write_zeros(padding - 6);
+        }
+        out.extend(w.into_vec());
+    };
+    let mut a = vec![0x55; 1000];
+    a[..6].copy_from_slice(&[0, 0, 1, 0, 0, 8]);
+    pack(0, Some(1000), &a);
+    let mut mixed = vec![0x55; 2000];
+    mixed[1000..1006].copy_from_slice(&[0, 0, 1, 0, 0, 16]);
+    pack(second_scr, Some(30000), &mixed);
+    let rest = vec![0x55; second_size - 1000];
+    for (i, b) in rest.chunks(2000).enumerate() {
+        pack(2000 + i as u64 * 147, None, b);
+    }
+    out
+}
+
+#[test]
+fn shared_pes_charges_only_the_new_picture_to_its_timestamp() {
+    use quark_verify::{VerificationReport, verify_vob_stream_deep};
+    let capacity = 232 * 1024;
+    for size in [capacity - 500, capacity + 500] {
+        let mut report = VerificationReport::default();
+        verify_vob_stream_deep(&mixed_picture_stream(size, 147), "mixed", &mut report);
+        assert_eq!(report.pstd_analysis.peak_video_buf_bytes, size);
+        assert_eq!(report.pstd_analysis.overflow_count > 0, size > capacity);
+        assert_eq!(report.pstd_analysis.underflow_count, 0);
+    }
+    let mut report = VerificationReport::default();
+    verify_vob_stream_deep(&mixed_picture_stream(2000, 1200), "late tail", &mut report);
+    assert_eq!(report.pstd_analysis.underflow_count, 1);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "DVD-VOB-011" && d.message.contains("DTS 1000"))
+    );
 }

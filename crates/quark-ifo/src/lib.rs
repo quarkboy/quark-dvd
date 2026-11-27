@@ -28,6 +28,21 @@ use quark_spec::{
 use quark_vm::VmDomain;
 use quark_vm::script::compile_script;
 
+pub fn logical_audio_slots(layout: Option<&pgc_layout::PgcLayout>, physical: u8) -> Vec<usize> {
+    let slots: Vec<_> = layout
+        .filter(|l| !l.audio_attrs.is_empty() || !l.subp_attrs.is_empty())
+        .into_iter()
+        .flat_map(|l| l.pgc.audio_control.iter().enumerate())
+        .filter(|(_, c)| **c & 0x8700 == 0x8000 | u16::from(physical) << 8)
+        .map(|(i, _)| i)
+        .collect();
+    if slots.is_empty() {
+        vec![usize::from(physical)]
+    } else {
+        slots
+    }
+}
+
 /// Errors returned while compiling a DVD-Video disc structure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IfoError {
@@ -288,6 +303,56 @@ struct CompiledVts {
     title_chapter_counts: Vec<u16>,
 }
 
+/// GOP indices used for physical cells, programs and DVD part-of-title entries.
+#[derive(Debug)]
+pub struct TitleNavigation {
+    pub cell_gops: Vec<usize>,
+    pub program_gops: Vec<usize>,
+    pub chapters: Vec<usize>,
+}
+
+pub fn title_navigation(
+    chapter_gops: &[usize],
+    layout: Option<&pgc_layout::PgcLayout>,
+) -> IfoResult<TitleNavigation> {
+    let mut cell_gops = chapter_gops.to_vec();
+    let mut program_gops = chapter_gops.to_vec();
+    if let Some(layout) = layout {
+        cell_gops.extend_from_slice(&layout.cell_start_gops);
+        for &cell in &layout.pgc.program_map {
+            let gop = cell
+                .checked_sub(1)
+                .and_then(|c| layout.cell_start_gops.get(usize::from(c)))
+                .ok_or_else(|| {
+                    IfoError::InvalidSpec("title program references missing cell".into())
+                })?;
+            program_gops.push(*gop);
+        }
+    }
+    cell_gops.push(0);
+    cell_gops.sort_unstable();
+    cell_gops.dedup();
+    program_gops.push(0);
+    program_gops.sort_unstable();
+    program_gops.dedup();
+    if cell_gops.len() > 255 {
+        return Err(IfoError::InvalidSpec("title exceeds 255 cells".into()));
+    }
+    let mut chapters = if layout.is_some() {
+        chapter_gops.to_vec()
+    } else {
+        program_gops.clone()
+    };
+    if chapters.is_empty() {
+        chapters.push(0);
+    }
+    Ok(TitleNavigation {
+        cell_gops,
+        program_gops,
+        chapters,
+    })
+}
+
 /// Compiles a complete multi-VTS `DiscSpec` into sector-accurate `.IFO`, `.BUP`, and `.VOB` files.
 pub fn compile_disc(spec: &DiscSpec) -> IfoResult<CompiledDisc> {
     compile_disc_in_title_order(spec, &[])
@@ -416,16 +481,7 @@ pub fn compile_disc_with_progress(
                 let info = analyze_audio_auto(bytes)?;
                 check_stream_issues(&info.issues)?;
                 let attr = info.to_audio_attributes(*lang);
-                let mut slots: Vec<_> = source
-                    .into_iter()
-                    .flat_map(|l| l.pgc.audio_control.iter().enumerate())
-                    .filter(|(_, c)| **c & 0x8700 == 0x8000 | u16::from(physical) << 8)
-                    .map(|(i, _)| i)
-                    .collect();
-                if slots.is_empty() {
-                    slots.push(usize::from(physical));
-                }
-                for slot in slots {
+                for slot in logical_audio_slots(source, physical) {
                     audio_control[slot] = 0x8000 | u16::from(physical) << 8;
                     if slot > vts_audio_attrs.len() {
                         return Err(IfoError::InvalidSpec(
@@ -433,12 +489,7 @@ pub fn compile_disc_with_progress(
                         ));
                     }
                     if let Some(existing) = vts_audio_attrs.get_mut(slot) {
-                        if audio_seen[slot]
-                            && (existing.coding_mode != attr.coding_mode
-                                || existing.language_code != attr.language_code
-                                || existing.quantization != attr.quantization
-                                || existing.sample_rate_khz != attr.sample_rate_khz)
-                        {
+                        if audio_seen[slot] && !existing.compatible_slot(&attr) {
                             return Err(IfoError::InvalidSpec(format!(
                                 "Incompatible VTS {vts_nr} audio slot {}",
                                 slot + 1
@@ -544,30 +595,14 @@ pub fn compile_disc_with_progress(
                 })
                 .collect();
 
-            let mut cell_gops = title.chapter_gops.clone();
-            let mut program_gops = title.chapter_gops.clone();
             if let Some(layout) = &title.layout {
                 layout.validate_cells(video_info.gops.len())?;
-                cell_gops.extend_from_slice(&layout.cell_start_gops);
-                for &cell in &layout.pgc.program_map {
-                    let gop = cell
-                        .checked_sub(1)
-                        .and_then(|c| layout.cell_start_gops.get(usize::from(c)))
-                        .ok_or_else(|| {
-                            IfoError::InvalidSpec("title program references missing cell".into())
-                        })?;
-                    program_gops.push(*gop);
-                }
             }
-            cell_gops.push(0);
-            cell_gops.sort_unstable();
-            cell_gops.dedup();
-            program_gops.push(0);
-            program_gops.sort_unstable();
-            program_gops.dedup();
-            if cell_gops.len() > 255 {
-                return Err(IfoError::InvalidSpec("title exceeds 255 cells".into()));
-            }
+            let TitleNavigation {
+                cell_gops,
+                program_gops,
+                chapters,
+            } = title_navigation(&title.chapter_gops, title.layout.as_ref())?;
             let base_sector = title_sectors;
             let mux_out = quark_mux::mux_vob_with_progress(
                 &MuxJob {
@@ -691,14 +726,6 @@ pub fn compile_disc_with_progress(
                     vob_id: cell.vob_id,
                     cell_id: cell.cell_id,
                 });
-            }
-            let mut chapters = if title.layout.is_some() {
-                title.chapter_gops.clone()
-            } else {
-                program_gops.clone()
-            };
-            if chapters.is_empty() {
-                chapters.push(0);
             }
             for gop in chapters {
                 let pgn = program_gops.binary_search(&gop).unwrap() + 1;
@@ -987,6 +1014,10 @@ fn compile_menu_domain(
         pgc.still_time = m.still_time;
         if m.layout.is_none() {
             pgc.prohibited_ops = m.uop_ctl;
+            if !m.spu_events.is_empty() {
+                // Menu logical stream zero uses the primary SPU in every display mode.
+                pgc.subp_control[0] = 0x8000_0000;
+            }
         }
         if let Some(clut) = m.clut {
             for (dst, &word) in pgc.palette.iter_mut().zip(&clut) {

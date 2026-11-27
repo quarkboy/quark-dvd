@@ -8,6 +8,7 @@ use quark_es::audio::analyze_audio_auto;
 use quark_es::mpeg2::{analyze_mpeg2_video, build_synthetic_mpeg2_stream};
 use quark_es::spu::parse_sup_stream;
 use quark_json::JsonWriter;
+use quark_spec::types::AudioCodingMode;
 use quark_spec::types::VideoStandard;
 
 use crate::util::{
@@ -88,6 +89,170 @@ pub fn probe_asset_json(path: &Path) -> Result<String, String> {
     }
 
     Err("unrecognized asset format".to_string())
+}
+
+/// Checks title inputs using the same elementary-stream readers as the disc builder.
+/// Picker scans sample video and framed audio. Creation checks the complete selection.
+pub(crate) fn check_title_asset(
+    path: &Path,
+    standard: &str,
+    complete: bool,
+) -> Result<String, String> {
+    let standard = match standard {
+        "NTSC" => VideoStandard::Ntsc,
+        "PAL" => VideoStandard::Pal,
+        _ => return Err("Unknown project video standard".into()),
+    };
+    let ext = ext_lower(path);
+    if !matches!(
+        ext.as_str(),
+        "m2v" | "mpv" | "ac3" | "mp2" | "mpa" | "dts" | "wav" | "lpcm" | "sup"
+    ) {
+        return Err("Unsupported title stream extension".into());
+    }
+    if !path.is_file() {
+        return Err("Stream file is missing or is not a regular file".into());
+    }
+    if matches!(ext.as_str(), "m2v" | "mpv") {
+        let mut file = File::open(path).map_err(|e| e.to_string())?;
+        if complete {
+            check_video_sequences(file, standard, true)?;
+        } else {
+            check_video_sequences((&mut file).take(ASSET_PROBE_MAX_BYTES), standard, false)?;
+        }
+        return Ok("true".into());
+    }
+    let limit = if complete || matches!(ext.as_str(), "wav" | "lpcm" | "sup") {
+        u64::MAX
+    } else {
+        ASSET_PROBE_MAX_BYTES
+    };
+    let (bytes, total) = read_prefix(path, limit)?;
+    check_title_bytes(&ext, &bytes, standard, bytes.len() as u64 == total)?;
+    Ok("true".into())
+}
+
+// Validate each sequence separately. Feature-length files commonly repeat the
+// sequence header at each GOP, and a later sequence can change video standard.
+fn check_video_sequences(
+    mut reader: impl std::io::Read,
+    standard: VideoStandard,
+    complete: bool,
+) -> Result<(), String> {
+    const HEADER: [u8; 4] = [0, 0, 1, 0xb3];
+    let mut chunk = vec![0; 256 * 1024];
+    let mut pending = Vec::new();
+    let mut scanned: usize = 0;
+    loop {
+        let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return check_title_bytes("m2v", &pending, standard, true);
+        }
+        pending.extend_from_slice(&chunk[..n]);
+        let mut start = 0;
+        for (i, code) in pending[scanned..].windows(4).enumerate() {
+            let offset = scanned + i;
+            if code == HEADER && offset > start && pending[start..offset].iter().any(|&b| b != 0) {
+                check_title_bytes("m2v", &pending[start..offset], standard, true)?;
+                if !complete {
+                    return Ok(());
+                }
+                start = offset;
+            }
+        }
+        pending.drain(..start);
+        scanned = pending.len().saturating_sub(3);
+    }
+}
+
+fn check_title_bytes(
+    ext: &str,
+    bytes: &[u8],
+    standard: VideoStandard,
+    complete: bool,
+) -> Result<(), String> {
+    match ext {
+        "m2v" | "mpv" => {
+            let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+            if first < 2
+                || !bytes[first..].starts_with(&[1, 0xb3])
+                || bytes
+                    .windows(4)
+                    .any(|w| w[..3] == [0, 0, 1] && w[3] >= 0xb9)
+            {
+                return Err(
+                    "Expected an elementary video stream beginning with an MPEG sequence header"
+                        .into(),
+                );
+            }
+            let video = analyze_mpeg2_video(bytes).map_err(|e| e.to_string())?;
+            if !video.is_dvd_compliant() || video.total_frames == 0 {
+                return Err(video
+                    .issues
+                    .iter()
+                    .find(|i| i.severity == quark_es::IssueSeverity::Error)
+                    .map_or_else(|| "No video pictures found".into(), |i| i.message.clone()));
+            }
+            if video.standard != standard {
+                return Err(format!(
+                    "Video is {:?}, project is {standard:?}",
+                    video.standard
+                ));
+            }
+            if !video.is_mpeg2 {
+                return Err("Choose a prepared MPEG-2 video stream".into());
+            }
+        }
+        "ac3" | "mp2" | "mpa" | "dts" | "wav" | "lpcm" => {
+            let audio = analyze_audio_auto(bytes).map_err(|e| e.to_string())?;
+            let expected = match ext {
+                "ac3" => AudioCodingMode::Ac3,
+                "mp2" | "mpa" => AudioCodingMode::Mpeg1,
+                "dts" => AudioCodingMode::Dts,
+                _ => AudioCodingMode::Lpcm,
+            };
+            if audio.coding_mode != expected {
+                return Err("Audio format does not match its file extension".into());
+            }
+            if let Some(issue) = audio
+                .issues
+                .iter()
+                .find(|i| i.severity == quark_es::IssueSeverity::Error)
+            {
+                return Err(issue.message.clone());
+            }
+            let last = audio
+                .frames
+                .last()
+                .ok_or("No complete audio frames found")?;
+            if complete
+                && expected != AudioCodingMode::Lpcm
+                && last.offset + last.len != bytes.len()
+            {
+                return Err("Incomplete audio frame or trailing data".into());
+            }
+        }
+        "sup" => {
+            let events = parse_sup_stream(bytes).map_err(|e| e.to_string())?;
+            if events.is_empty() {
+                return Err("No DVD subtitle events found".into());
+            }
+            let height = if standard == VideoStandard::Pal {
+                576
+            } else {
+                480
+            };
+            for event in events {
+                let spu =
+                    quark_es::spu::decode_spu_packet(&event.packet).map_err(|e| e.to_string())?;
+                if spu.x_start + spu.width > 720 || spu.y_start + spu.height > height {
+                    return Err("Subtitle extends outside the project video frame".into());
+                }
+            }
+        }
+        _ => return Err("Unsupported title stream extension".into()),
+    }
+    Ok(())
 }
 
 fn format_audio_probe(aud: &quark_es::audio::AudioStreamInfo) -> String {
@@ -378,4 +543,47 @@ pub fn snap_chapters_json(
         })
         .collect();
     crate::chapter_times::report(&starts, frames, info.frame_rate_code, celltimes_text)
+}
+
+#[cfg(test)]
+mod prepared_tests {
+    use super::*;
+    use VideoStandard::{Ntsc, Pal};
+    use quark_es::audio::build_synthetic_ac3_stream;
+
+    #[test]
+    fn prepared_video_requires_an_elementary_stream_in_the_project_standard() {
+        let mut video = build_synthetic_mpeg2_stream(Ntsc, 2, 12);
+        assert!(check_title_bytes("m2v", &video, Ntsc, true).is_ok());
+        assert!(check_title_bytes("m2v", &video, Pal, true).is_err());
+        let mixed = [video.clone(), build_synthetic_mpeg2_stream(Pal, 1, 12)].concat();
+        assert!(check_video_sequences(&mixed[..], Ntsc, true).is_err());
+        assert!(check_title_bytes("mp4", &video, Ntsc, true).is_err());
+        video.extend_from_slice(&[0, 0, 1, 0xe0]);
+        assert!(check_title_bytes("m2v", &video, Ntsc, true).is_err());
+        let mut renamed_vob = vec![0, 0, 1, 0xba];
+        renamed_vob.extend_from_slice(&video);
+        assert!(check_title_bytes("m2v", &renamed_vob, Ntsc, true).is_err());
+        assert!(
+            check_title_bytes(
+                "m2v",
+                &build_synthetic_mpeg2_stream(Ntsc, 1, 30),
+                Ntsc,
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn complete_selection_rejects_truncated_or_mislabeled_audio_and_invalid_subtitles() {
+        let mut audio = build_synthetic_ac3_stream(3);
+        assert!(check_title_bytes("ac3", &audio, Ntsc, true).is_ok());
+        assert!(check_title_bytes("mp2", &audio, Ntsc, true).is_err());
+        audio.pop();
+        assert!(check_title_bytes("ac3", &audio, Ntsc, false).is_ok());
+        assert!(check_title_bytes("ac3", &audio, Ntsc, true).is_err());
+        assert!(check_title_bytes("sup", &[], Ntsc, true).is_err());
+        assert!(check_title_bytes("sup", b"SP\0\0\0\0\0\0\0\0\0\x04\0\0", Ntsc, true).is_err());
+    }
 }

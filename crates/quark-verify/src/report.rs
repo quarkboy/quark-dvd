@@ -50,6 +50,13 @@ pub struct PstdTelemetryPoint {
     pub spu_buf_pct: f64,
 }
 
+#[derive(Debug, Clone)]
+pub struct VobTimeline {
+    pub label: String,
+    pub packs: usize,
+    pub samples: Vec<PstdTelemetryPoint>,
+}
+
 /// Hardware P-STD buffer & sliding-window bitrate analysis summary.
 #[derive(Debug, Default, Clone)]
 pub struct PstdAnalysis {
@@ -61,6 +68,7 @@ pub struct PstdAnalysis {
     pub peak_spu_buf_bytes: usize,
     pub underflow_count: usize,
     pub overflow_count: usize,
+    pub timelines: Vec<VobTimeline>,
     pub samples: Vec<PstdTelemetryPoint>,
 }
 

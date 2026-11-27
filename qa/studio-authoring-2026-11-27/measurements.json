@@ -1,0 +1,485 @@
+{
+  "images": {
+    "feature": {
+      "image": "feature/feature.iso",
+      "project": "feature/feature.quark.json",
+      "isoBytes": 7516160,
+      "sha256": "c276d937ec0e6ded9bd69cc7413ae8d19d980d9ce642dd56595b4f9729df0a1d",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 6,
+      "chaptersWithPicture": 6,
+      "boot": "menu",
+      "visitedMenuStates": 4,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 3356,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 6
+    },
+    "graphics": {
+      "image": "graphics/artwork.iso",
+      "project": "graphics/artwork.quark.json",
+      "isoBytes": 1701888,
+      "sha256": "5e84140a41f2ccb5b240fb4592467d38f5cd53567859478d6cc790a0d5a29ae6",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 1,
+      "chaptersWithPicture": 1,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 517,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 1
+    },
+    "kiosk": {
+      "image": "kiosk/exhibition.iso",
+      "project": "kiosk/exhibition.quark.json",
+      "isoBytes": 1867776,
+      "sha256": "a017f30e2d1bce8d2a498e11bbc1b61a4a80d0f1ee00b6c16a92621cec79dc31",
+      "titles": 2,
+      "vts": 2,
+      "angleCounts": [
+        1,
+        1
+      ],
+      "chapters": 2,
+      "chaptersWithPicture": 2,
+      "boot": "title",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        2,
+        "stopped"
+      ],
+      "fullVerification": {
+        "packsScanned": 583,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 2
+    },
+    "mastering": {
+      "image": "mastering/captioned.iso",
+      "project": "mastering/captioned.quark.json",
+      "isoBytes": 763904,
+      "sha256": "a46d7cba4aa905a11145b7f6eef224386118a3de81c0f7bf9b2e0e95703270f9",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 1,
+      "chaptersWithPicture": 1,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 59,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 1
+    },
+    "paint": {
+      "image": "paint/revised.iso",
+      "project": "paint/revised.quark.json",
+      "isoBytes": 7516160,
+      "sha256": "baa7d086c48c00c94f796bb05a2db56d23376099feba36115d907621eca352eb",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 6,
+      "chaptersWithPicture": 6,
+      "boot": "menu",
+      "visitedMenuStates": 4,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 3356,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 6
+    },
+    "roundtrip": {
+      "image": "roundtrip/pal_feature.iso",
+      "project": "roundtrip/project.quark.json",
+      "isoBytes": 7516160,
+      "sha256": "c276d937ec0e6ded9bd69cc7413ae8d19d980d9ce642dd56595b4f9729df0a1d",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 6,
+      "chaptersWithPicture": 6,
+      "boot": "menu",
+      "visitedMenuStates": 4,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 3356,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 6
+    },
+    "series": {
+      "image": "series/episodes.iso",
+      "project": "series/episodes.quark.json",
+      "isoBytes": 2830336,
+      "sha256": "454f97150d8fd946f0b9a18666c7e081f71e38bee3fafd400d0c9e52c85f3015",
+      "titles": 3,
+      "vts": 1,
+      "angleCounts": [
+        1,
+        1,
+        1
+      ],
+      "chapters": 3,
+      "chaptersWithPicture": 3,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        2,
+        3,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 1068,
+        "errors": 0,
+        "warnings": 1,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 3
+    },
+    "short": {
+      "image": "short/festival.iso",
+      "project": "short/festival.quark.json",
+      "isoBytes": 1701888,
+      "sha256": "5e84140a41f2ccb5b240fb4592467d38f5cd53567859478d6cc790a0d5a29ae6",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 1,
+      "chaptersWithPicture": 1,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 517,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 1
+    },
+    "stress": {
+      "image": "stress/long.iso",
+      "project": "stress/long.quark.json",
+      "isoBytes": 102277120,
+      "sha256": "61a6151b169a4f32a17a5a95654123a38dea9e28790554602f90c5a055d251d1",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 1,
+      "chaptersWithPicture": 1,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 49626,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 1
+    },
+    "template1": {
+      "image": "template1/template1.iso",
+      "project": "template1/template1.quark.json",
+      "isoBytes": 9330688,
+      "sha256": "9c3f0718656832747b8fbce4c3e60345b1553f7b79a8e686ad27761115ba0c2b",
+      "titles": 2,
+      "vts": 1,
+      "angleCounts": [
+        1,
+        1
+      ],
+      "chapters": 5,
+      "chaptersWithPicture": 5,
+      "boot": "menu",
+      "visitedMenuStates": 5,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 4242,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 5
+    },
+    "template2": {
+      "image": "template2/template2.iso",
+      "project": "template2/template2.quark.json",
+      "isoBytes": 7446528,
+      "sha256": "22f74dd87fda5527e79a7bda999530c1d4bcc99d904048ddb8e0c9cd7dbfdf45",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 4,
+      "chaptersWithPicture": 4,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 3322,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 4
+    },
+    "template3": {
+      "image": "template3/template3.iso",
+      "project": "template3/template3.quark.json",
+      "isoBytes": 2818048,
+      "sha256": "048097621082f0aa2cdb7f795927b0e0c38d3cfa821d92cac751a51c975c0522",
+      "titles": 3,
+      "vts": 1,
+      "angleCounts": [
+        1,
+        1,
+        1
+      ],
+      "chapters": 6,
+      "chaptersWithPicture": 6,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        2,
+        3,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 1062,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 6
+    },
+    "template4": {
+      "image": "template4/template4.iso",
+      "project": "template4/template4.quark.json",
+      "isoBytes": 4384768,
+      "sha256": "2e48685015558359cd36b52f42e3f070dde46a62dffd39c7c51d3879e20d3442",
+      "titles": 1,
+      "vts": 1,
+      "angleCounts": [
+        1
+      ],
+      "chapters": 2,
+      "chaptersWithPicture": 2,
+      "boot": "menu",
+      "visitedMenuStates": 1,
+      "naturalPlayback": [
+        1,
+        "menu"
+      ],
+      "fullVerification": {
+        "packsScanned": 1827,
+        "errors": 0,
+        "warnings": 0,
+        "underflows": 0,
+        "overflows": 0
+      },
+      "chaptersLandingOnRequestedPart": 2
+    }
+  },
+  "comparisons": {
+    "roundTrip": {
+      "boot": true,
+      "chapters": true,
+      "menus": true
+    },
+    "artworkVariant": {
+      "VTS_01_0.VOB": {
+        "bytes": 475136,
+        "sha256": "3214ec69de61662013fca63922228e2ae36ac3e06a32b5cedbbb32dacb1ac764",
+        "identical": true
+      },
+      "VTS_01_0.IFO": {
+        "bytes": 18432,
+        "sha256": "37514475d7319764470613465bb1c9ecf50d94f305f576161ac44927e3124f85",
+        "identical": true
+      }
+    },
+    "captionedMaster": {
+      "captioned.m2v": {
+        "inputBytes": 60368,
+        "outputBytes": 60368,
+        "sameBytes": true,
+        "preservedPrefix": true,
+        "outputSHA256": "0f222c3b3e278850ec0279c8a0e9598b23c7654aca6ef6f8e0c1d909f19b585d"
+      },
+      "surround.ac3": {
+        "inputBytes": 28672,
+        "outputBytes": 12544,
+        "sameBytes": false,
+        "preservedPrefix": true,
+        "outputSHA256": "4e573def0b68adc169e19a46faee943b5117aced379ade593e91d8f5dae4c21a"
+      },
+      "stereo.mp2": {
+        "inputBytes": 16896,
+        "outputBytes": 6912,
+        "sameBytes": false,
+        "preservedPrefix": true,
+        "outputSHA256": "c5e53731bf0d27f6daa2e1900e95154fb7416fc82e15db7fb3075a9a1178648e"
+      }
+    },
+    "maskRevision": {
+      "comparisonWithPreviousISO": 808,
+      "comparisonAfterRebuild": 0,
+      "visibleAfterEdit": 5468
+    },
+    "encoderRetry": {
+      "beforeBytes": 60314,
+      "afterBytes": 0
+    },
+    "cancelledBuild": {
+      "sha256BeforeAndAfter": "5e84140a41f2ccb5b240fb4592467d38f5cd53567859478d6cc790a0d5a29ae6"
+    }
+  },
+  "retailStructureScans": [
+    {
+      "iso": "GOLDENFILMS01.ISO",
+      "titles": 3,
+      "menuChoices": 1,
+      "scan": [
+        "ISO structure and cell starts \u00b7 0 VOB packs scanned",
+        "0 Error(s)",
+        "0 Warning(s)"
+      ]
+    },
+    {
+      "iso": "KUNG_POW_ENTER_THE_FIST.ISO",
+      "titles": 40,
+      "menuChoices": 30,
+      "scan": [
+        "ISO structure and cell starts \u00b7 0 VOB packs scanned",
+        "0 Error(s)",
+        "0 Warning(s)"
+      ]
+    },
+    {
+      "iso": "My Little Pony - The Movie (Japanese DVD) [2018].iso",
+      "titles": 5,
+      "menuChoices": 12,
+      "scan": [
+        "ISO structure and cell starts \u00b7 0 VOB packs scanned",
+        "0 Error(s)",
+        "28 Warning(s)"
+      ]
+    },
+    {
+      "iso": "Neon Genesis Evangelion Platinum Complete DVD 4.iso",
+      "titles": 6,
+      "menuChoices": 3,
+      "scan": [
+        "ISO structure and cell starts \u00b7 0 VOB packs scanned",
+        "0 Error(s)",
+        "0 Warning(s)"
+      ]
+    },
+    {
+      "iso": "big-buck-bunny-NTSC.iso",
+      "titles": 14,
+      "menuChoices": 3,
+      "scan": [
+        "ISO structure and cell starts \u00b7 0 VOB packs scanned",
+        "0 Error(s)",
+        "0 Warning(s)"
+      ]
+    }
+  ],
+  "retailLoveHinaFullScan": {
+    "reference": "LOVE_HINA_AGAIN.ISO",
+    "packs": 2606295,
+    "errors": 5,
+    "warnings": 22,
+    "underflows": 0,
+    "overflows": 136
+  },
+  "guiBinary": {
+    "version": "0.1.0",
+    "commitBase": "14a4cb5",
+    "workingTreeChanges": true,
+    "sha256": "2c7bd6c431a452b4d572f1e3d296dfe651998f3fef80b3fa59e568a82d90db89"
+  }
+}

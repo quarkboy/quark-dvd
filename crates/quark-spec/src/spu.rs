@@ -10,7 +10,7 @@ pub const MAX_SPU_PACKET_BYTES: usize = 53_220;
 pub const MAX_SPU_SCANLINE_BITS: usize = 1_440;
 
 /// Display Control Command inside `SP_DCSQT`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpuCommand {
     /// `0x00`: Force display (used for menu highlights & forced subtitles).
     ForceStartDisplay,
@@ -31,6 +31,8 @@ pub enum SpuCommand {
     },
     /// `0x06`: Set byte offsets of top-field and bottom-field RLE pixel data.
     SetPixelOffsets { top_field: u16, bottom_field: u16 },
+    /// Validated CHG_COLCON line and column table (including its end marker).
+    ChangeColorContrast(ColorChanges),
     /// `0xFF`: End of display control sequence.
     End,
 }
@@ -154,6 +156,72 @@ pub fn decode_rle_scanline(data: &[u8], width: usize) -> SpecResult<(Vec<u8>, us
     Ok((out, nibble_idx / 2))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorRegion {
+    pub top: u16,
+    pub bottom: u16,
+    pub columns: Vec<(u16, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorChanges {
+    data: Vec<u8>,
+    regions: Vec<ColorRegion>,
+}
+impl ColorChanges {
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+    pub fn regions(&self) -> &[ColorRegion] {
+        &self.regions
+    }
+}
+pub fn parse_color_regions(data: &[u8]) -> SpecResult<ColorChanges> {
+    if data.len() > usize::from(u16::MAX) - 2 {
+        return Err(SpecError::InvalidField {
+            context: "CHG_COLCON",
+            message: "table too large".into(),
+        });
+    }
+    let mut r = Reader::new(data);
+    let mut regions = Vec::new();
+    loop {
+        let line = r.read_u32("LN_CTLI")?;
+        if line == 0x0fff_ffff {
+            if r.remaining() != 0 {
+                return Err(SpecError::InvalidField {
+                    context: "CHG_COLCON",
+                    message: "bytes after end marker".into(),
+                });
+            }
+            return Ok(ColorChanges {
+                data: data.to_vec(),
+                regions,
+            });
+        }
+        let top = ((line >> 16) & 0xfff) as u16;
+        let bottom = (line & 0xfff) as u16;
+        let count = (line >> 12) & 15;
+        if line >> 28 != 0 || top > bottom || count == 0 {
+            return Err(SpecError::InvalidField {
+                context: "LN_CTLI",
+                message: "invalid line range or column count".into(),
+            });
+        }
+        let mut columns = Vec::new();
+        for _ in 0..count {
+            let x = r.read_u16("PX_CTLI column")?;
+            let word = r.read_u32("PX_CTLI mapping")?;
+            columns.push((x, word));
+        }
+        regions.push(ColorRegion {
+            top,
+            bottom,
+            columns,
+        });
+    }
+}
+
 /// Parses a single `SP_DCSQ` command block.
 pub fn parse_dcsq_commands(r: &mut Reader<'_>) -> SpecResult<Vec<SpuCommand>> {
     let mut cmds = Vec::new();
@@ -202,6 +270,17 @@ pub fn parse_dcsq_commands(r: &mut Reader<'_>) -> SpecResult<Vec<SpuCommand>> {
                     bottom_field,
                 });
             }
+            0x07 => {
+                let size = r
+                    .read_u16("CHG_COLCON size")?
+                    .checked_sub(2)
+                    .ok_or_else(|| SpecError::InvalidField {
+                        context: "CHG_COLCON",
+                        message: "size excludes length word".into(),
+                    })?;
+                let data = r.read_bytes(usize::from(size), "CHG_COLCON")?;
+                cmds.push(SpuCommand::ChangeColorContrast(parse_color_regions(data)?));
+            }
             0xFF => {
                 cmds.push(SpuCommand::End);
                 break;
@@ -219,7 +298,7 @@ pub fn parse_dcsq_commands(r: &mut Reader<'_>) -> SpecResult<Vec<SpuCommand>> {
 
 /// Serializes a list of `SpuCommand`s into a `SP_DCSQ` command stream.
 pub fn write_dcsq_commands(cmds: &[SpuCommand], w: &mut Writer) {
-    for &cmd in cmds {
+    for cmd in cmds {
         match cmd {
             SpuCommand::ForceStartDisplay => w.write_u8(0x00),
             SpuCommand::StartDisplay => w.write_u8(0x01),
@@ -253,8 +332,13 @@ pub fn write_dcsq_commands(cmds: &[SpuCommand], w: &mut Writer) {
                 bottom_field,
             } => {
                 w.write_u8(0x06);
-                w.write_u16(top_field);
-                w.write_u16(bottom_field);
+                w.write_u16(*top_field);
+                w.write_u16(*bottom_field);
+            }
+            SpuCommand::ChangeColorContrast(data) => {
+                w.write_u8(7);
+                w.write_u16((data.bytes().len() + 2) as u16);
+                w.write_bytes(data.bytes());
             }
             SpuCommand::End => w.write_u8(0xFF),
         }

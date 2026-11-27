@@ -1,3 +1,9 @@
+import { RemoveObjectDialog } from "../components/RemoveObjectDialog";
+import { TitleEndEditor } from "../components/TitleEndEditor";
+import { TitleOverlayProof } from "../components/TitleOverlayProof";
+import { EditQvm } from "../components/QvmEditor";
+import { ChapterEditDialog, ChapterPosition } from "../components/ChapterEditDialog";
+import { commitChapterEdit, reviewChapterEdit, type ChapterReview } from "../domain/chapterEdit";
 import { TitleTracks } from "../components/TitleTracks";
 import { ChapterMarks } from "../components/ChapterMarks";
 import { useEffect, useState } from "react";
@@ -27,11 +33,11 @@ function frameTimecode(frame: number | undefined,fps: number) {
 const SUBTITLE_CLUT_PRESETS: Record<string, number[]> = {
   "Standard (White + Outline)": [...DEFAULT_PGC_CLUT],
   "Cinema Yellow": [
-    0x00108080, 0x00d21092, 0x00eb8080, 0x00408080,
+    0x00108080, 0x00d29210, 0x00eb8080, 0x00408080,
     ...DEFAULT_PGC_CLUT.slice(4),
   ],
   "Broadcast Cyan": [
-    0x00108080, 0x00aaa610, 0x00eb8080, 0x0029f06e,
+    0x00108080, 0x00aa10a6, 0x00eb8080, 0x00296ef0,
     ...DEFAULT_PGC_CLUT.slice(4),
   ],
 };
@@ -43,17 +49,19 @@ interface Props {
   setSelectedTitleId: (id: string) => void;
   previewGop: number;
   setPreviewGop: React.Dispatch<React.SetStateAction<number>>;
+  onTestEnd: (id:string)=>void;
   onSceneMenu: (title: ProjectTitle) => void;
   visible: boolean;
   section: TitleSection;
   setSection: (section: TitleSection) => void;
   project: QuarkProject;
-  onChangeProject: (project: QuarkProject) => void;
+  onChangeProject: (project: QuarkProject, label?:string) => void;
   onBrowse: (title: string, mode: "dir" | "file", initialPath: string, onPick: (p: string) => void) => void;
   editFinding: PreflightFinding | null;
 }
 
-export function TimelineView({ visible, section, setSection, project, onChangeProject, onBrowse, editFinding, selectedTitleId, setSelectedTitleId, previewGop, setPreviewGop, onSceneMenu }: Props) {
+export function TimelineView({ visible, section, setSection, project, onChangeProject, onBrowse, editFinding, selectedTitleId, setSelectedTitleId, previewGop, setPreviewGop, onSceneMenu, onTestEnd }: Props) {
+  const [review,setReview] = useState<ChapterReview | null>(null);
   const [probes, setProbes] = useState<Record<string, AssetProbe | string>>({});
   // Live MPEG-2 I-frame chapter scrubber & Title Subtitle CLUT preview state
   const [frameDataUrl, setFrameDataUrl] = useState<string>("");
@@ -166,12 +174,7 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
     setSelectedTitleId(t.id);
   };
 
-  const deleteTitle = (id: string) => {
-    if (project.titles.length <= 1) return;
-    const next = project.titles.filter((t) => t.id !== id);
-    onChangeProject({ ...project, titles: next });
-    setSelectedTitleId(next[0].id);
-  };
+  const [removeId,setRemoveId]=useState("");
 
   const runProbe = async (key: string, path: string) => {
     if (!path.trim()) return;
@@ -192,7 +195,18 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
 
 
   if (!activeTitle) return <section className="card"><h1>Titles &amp; Chapters</h1><button onClick={addTitle}>Add title</button></section>;
+  function proposeChapters(chapters:ProjectTitle["chapters"], move?: Parameters<typeof reviewChapterEdit>[3]) {
+    if (!activeTitle) return;
+    const proposal = reviewChapterEdit(project,activeTitle,chapters,move);
+    if (proposal.impacts.length || proposal.inspect.length || proposal.bankMenus.length) setReview(proposal);
+    else onChangeProject(commitChapterEdit(proposal,new Map()),"chapter edit");
+  }
   return <div className="title-workspace">
+    {removeId && <RemoveObjectDialog project={project} removal={{kind:"title",id:removeId}} onCancel={()=>setRemoveId("")} onApply={p=>{setRemoveId("");onChangeProject(p,"delete title");setSelectedTitleId(p.titles[0].id);}}/>}
+    {review?.project === project && review.title === activeTitle && <ChapterEditDialog review={review}
+      onCancel={() => setReview(null)} onApply={(complete,choices) => {
+        onChangeProject(commitChapterEdit(complete,choices),"chapter edit"); setReview(null);
+      }} />}
     <header className="workspace-heading"><h1>Titles &amp; Chapters</h1><span>{project.meta.name}</span></header>
     <div className="title-toolbar"><label>Title
       <select aria-label="Selected title" value={activeTitle.id} onChange={e => setSelectedTitleId(e.target.value)}>
@@ -262,31 +276,20 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
             </div>
             {/* Title Pre/Post Scripts */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <label>
-                Title Pre-Script (.qvm)
-                <textarea
-                  rows={2}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.preScript}
-                  onChange={(e) => patchTitle(activeTitle.id, { preScript: e.target.value })}
-                />
-              </label>
-              <label>
-                Title Post-Script (.qvm)
-                <textarea
-                  rows={2}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.postScript}
-                  onChange={(e) => patchTitle(activeTitle.id, { postScript: e.target.value })}
-                />
-              </label>
+              <EditQvm owner={{kind:"title",id:activeTitle.id,slot:"preScript"}} label="Edit title entry QVM…"/>
+              <EditQvm owner={{kind:"title",id:activeTitle.id,slot:"postScript"}} label="Edit title end QVM…"/>
             </div>
-      {project.titles.length > 1 && <button className="secondary" onClick={() => deleteTitle(activeTitle.id)}>Delete title</button>}
+      <TitleEndEditor key={JSON.stringify([activeTitle.id,activeTitle.postScript])} project={project} title={activeTitle} onChange={onChangeProject} onTest={onTestEnd}/>
+      {project.titles.length > 1 && <button className="secondary" onClick={() => setRemoveId(activeTitle.id)}>Delete title</button>}
     </section>}
     {section === "tracks" && <TitleTracks key={activeTitle.id+JSON.stringify(editFinding)}
       title={activeTitle} assets={project.assets} onChange={patch => patchTitle(activeTitle.id,patch)}
       onSubtitle={i => { setSelectedSubTrackIdx(i);setSubEventIdx(0); }}
+      initialIndex={editFinding?.id===activeTitle.id ? editFinding.trackIndex : undefined}
       initialKind={editFinding?.id === activeTitle.id && editFinding.field === "subtitle" ? "subtitle" : undefined} />}
+    {section==="tracks" && activeSubTrack?.path.toLowerCase().endsWith(".sup") &&
+      <TitleOverlayProof key={[activeTitle.id,activeSubTrack.path,subPreview?.ptsMs,activeTitle.clut?.join(",")].join("|")}
+        project={project} title={activeTitle.id} track={activeTitle.subtitleTracks.indexOf(activeSubTrack)} start={subPreview?.ptsMs??0}/>}
     {section !== "settings" && <div className="title-columns">
       <section className="card build-panel title-controls">
         {section === "chapters" ? <>
@@ -305,17 +308,14 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                         patchTitle(activeTitle.id, { chapters: next });
                       }}
                     />
-                    <input
-                      type="number"
-                      min={0}
-                      value={ch.gopIndex}
-                      title="0-based GOP I-frame index"
-                      onChange={(e) => {
-                        const next = [...activeTitle.chapters];
-                        next[idx] = { ...ch, gopIndex: Math.max(0, Number(e.target.value) || 0) };
-                        patchTitle(activeTitle.id, { chapters: next });
-                      }}
-                    />
+                    <ChapterPosition key={JSON.stringify([activeTitle.id,idx,ch.gopIndex])} value={ch.gopIndex} last={lastGop}
+                      taken={gop => !activeTitle.navigationPath && activeTitle.chapters.some((c,i) => i !== idx && c.gopIndex === gop)}
+                      onMove={gopIndex => {
+                        const to = {...ch,gopIndex};
+                        const next = activeTitle.chapters.map((c,i) => i === idx ? to : c);
+                        if (!activeTitle.navigationPath) next.sort((a,b) => a.gopIndex-b.gopIndex);
+                        proposeChapters(next,{from:ch,to});
+                      }} />
                     <button
                       className={previewGop === ch.gopIndex ? "primary" : "secondary"}
                       title="Decode & preview this chapter's exact I-frame"
@@ -325,11 +325,9 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                     </button>
                     <button
                       className="secondary"
-                      disabled={activeTitle.chapters.length <= 1}
+                      aria-label={`Remove chapter ${idx+1}`} disabled={activeTitle.chapters.length <= 1}
                       onClick={() =>
-                        patchTitle(activeTitle.id, {
-                          chapters: activeTitle.chapters.filter((_, i) => i !== idx),
-                        })
+                        proposeChapters(activeTitle.chapters.filter((_, i) => i !== idx))
                       }
                     >
                       ×
@@ -337,7 +335,7 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                   </div>
                 ))}
                 <ChapterMarks key={JSON.stringify([activeTitle.id, activeTitle.videoPath, project.settings.standard])}
-                  title={activeTitle} standard={project.settings.standard} apply={chapters => patchTitle(activeTitle.id,{chapters})} />
+                  title={activeTitle} standard={project.settings.standard} apply={proposeChapters} />
               </div>
         </> : <>
               <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
@@ -430,7 +428,7 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                 </div>
 
                 <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.45 }}>
-                  DVD subtitle streams (<code>.sup</code>, <code>.sst</code>, <code>.son</code>) index into this 16-color
+                  Prepared DVD subtitle streams (<code>.sup</code>) index into this 16-color
                   Title <code>PGC_CLUT</code> (baked into <code>VTS_xx_0.IFO</code> on build). Typically entry <strong>0</strong>{" "}
                   is outline/shadow and entries <strong>1–3</strong> are text fill &amp; anti-aliasing.
                 </div>
@@ -557,7 +555,7 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                 {section === "chapters" && <button className="primary" disabled={!exactFrame || activeTitle.chapters.some(c => c.gopIndex === previewGop)} onClick={() => {
                   const chapters = [...activeTitle.chapters,{name:`Chapter at ${index ? frameTimecode(index.starts[previewGop],index.fps) : "GOP "+previewGop}`,gopIndex:previewGop}];
                   if (!activeTitle.navigationPath) chapters.sort((a,b) => a.gopIndex-b.gopIndex);
-                  patchTitle(activeTitle.id,{chapters});
+                  proposeChapters(chapters);
                 }}>Add chapter at preview</button>}
                 {/* Chapter quick-jump pills & subtitle event stepper */}
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>

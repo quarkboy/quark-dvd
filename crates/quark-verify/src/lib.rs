@@ -5,6 +5,7 @@
 
 pub mod report;
 pub mod rules;
+mod video_replay;
 
 pub use report::{Diagnostic, PstdAnalysis, PstdTelemetryPoint, Severity, VerificationReport};
 pub use rules::{RULES, RuleCategory, RuleMeta, rule_by_code};
@@ -1762,6 +1763,65 @@ impl ReplayChannel {
     }
 }
 
+/// A private-stream PTS names the first syncframe *starting* in the pack.
+fn replay_ac3_pack(
+    channel: &mut ReplayChannel,
+    scr: u64,
+    pts: u64,
+    data: &[u8],
+) -> Option<(bool, bool, u64)> {
+    let header = data.get(..4)?;
+    let first = usize::from(u16::from_be_bytes([header[2], header[3]])).checked_sub(1)?;
+    let payload = &data[4..];
+    if header[1] == 0 || first >= payload.len() {
+        return None;
+    }
+    let mut start = first;
+    let mut time = pts;
+    let previous = pts.saturating_sub(2880);
+    let mut late = false;
+    let mut overflow = false;
+    // Validate offsets before changing the replay state. A source can have a
+    // scrambled payload or a damaged private header.
+    let mut frames = Vec::with_capacity(usize::from(header[1]));
+    for i in 0..header[1] {
+        let tail = payload.get(start..)?;
+        if tail.is_empty() {
+            return None;
+        }
+        let len = if tail.len() < 5 && i + 1 == header[1] {
+            tail.len()
+        } else {
+            quark_es::audio::ac3_frame_bytes_48khz(tail)?.min(tail.len())
+        };
+        frames.push((time, len));
+        start += len;
+        time += 2880;
+    }
+    if start != payload.len() {
+        return None;
+    }
+    if first > 0 {
+        (late, overflow) = channel.push(scr, previous, first, true);
+    }
+    for (when, len) in frames {
+        let (uf, of) = channel.push(scr, when, len, true);
+        late |= uf;
+        overflow |= of;
+    }
+    Some((late, overflow, if first > 0 { previous } else { pts }))
+}
+
+fn pes_decode_time(sector: &[u8], offset: usize, payload: usize) -> Option<u64> {
+    let flags = sector[offset + 7] >> 6;
+    let stamp = match flags {
+        3 if offset + 19 <= payload => offset + 14,
+        2 | 3 if offset + 14 <= payload => offset + 9,
+        _ => return None,
+    };
+    Some(parse_pes_timestamp_5bytes(&sector[stamp..stamp + 5]))
+}
+
 fn parse_pes_timestamp_5bytes(b: &[u8]) -> u64 {
     (u64::from((b[0] >> 1) & 0x07) << 30)
         | (u64::from(b[1]) << 22)
@@ -1813,7 +1873,7 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
     let mut time_offset_sec = 0.0f64;
 
     let sample_stride = (count / 120).max(1);
-    for (sec_idx, item) in sectors.enumerate() {
+    for (sec_idx, (item, video_parts)) in video_replay::annotated(sectors).enumerate() {
         let sector = match item {
             Ok(item) => item,
             Err(e) => {
@@ -1872,6 +1932,7 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
                 prev_scr_27mhz = None;
                 first_scr_27mhz = None;
                 vid_ch.reset();
+                last_vid_dts = 0;
                 for ch in &mut aud_chs {
                     ch.reset();
                 }
@@ -1924,34 +1985,46 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
             ]));
             let pes_end = (pes_off + 6 + pes_len).min(SECTOR_SIZE);
             if pes_off + 9 <= pes_end {
-                let pts_dts_flags = (sector[pes_off + 7] >> 6) & 0x03;
                 let pes_hdr_len = usize::from(sector[pes_off + 8]);
                 let pay_start = (pes_off + 9 + pes_hdr_len).min(pes_end);
 
-                let explicit_dts = if pts_dts_flags == 3 && pes_off + 19 <= pay_start {
-                    Some(parse_pes_timestamp_5bytes(
-                        &sector[pes_off + 14..pes_off + 19],
-                    ))
-                } else if pts_dts_flags >= 2 && pes_off + 14 <= pay_start {
-                    Some(parse_pes_timestamp_5bytes(
-                        &sector[pes_off + 9..pes_off + 14],
-                    ))
-                } else {
-                    None
-                };
+                let explicit_dts = pes_decode_time(sector, pes_off, pay_start);
 
                 if stream_id == 0xE0 {
                     let payload_bytes = pes_end.saturating_sub(pay_start);
                     pack_video_bytes = payload_bytes;
-                    let (dts, check_uf) = if let Some(d) = explicit_dts {
-                        last_vid_dts = d;
-                        (d, true)
+                    let mut late = None;
+                    let mut overflow = None;
+                    if video_parts.is_empty() {
+                        // Scrambled or opaque data: retain the timestamp checks that
+                        // can be made from the clear PES header alone.
+                        let dts = explicit_dts.unwrap_or(last_vid_dts.max(hdr.scr_base));
+                        let (uf, of) =
+                            vid_ch.push(hdr.scr_base, dts, payload_bytes, explicit_dts.is_some());
+                        if uf {
+                            late = Some(dts);
+                        }
+                        if of {
+                            overflow = Some(vid_ch.occ);
+                        }
                     } else {
-                        let fallback = last_vid_dts.max(hdr.scr_base);
-                        (fallback, false)
-                    };
-                    let (uf, of) = vid_ch.push(hdr.scr_base, dts, payload_bytes, check_uf);
-                    if uf {
+                        for part in &video_parts {
+                            let dts = part.deadline.unwrap_or(hdr.scr_base);
+                            let (uf, of) =
+                                vid_ch.push(hdr.scr_base, dts, part.bytes, part.deadline.is_some());
+                            if uf {
+                                late.get_or_insert(dts);
+                            }
+                            if of {
+                                overflow = Some(vid_ch.occ);
+                            }
+                        }
+                    }
+                    if let Some(dts) = video_parts.last().and_then(|p| p.deadline).or(explicit_dts)
+                    {
+                        last_vid_dts = dts;
+                    }
+                    if let Some(dts) = late {
                         report.pstd_analysis.underflow_count += 1;
                         if underflow_reported < 5 {
                             report.push(
@@ -1966,7 +2039,7 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
                             underflow_reported += 1;
                         }
                     }
-                    if of {
+                    if let Some(bytes) = overflow {
                         report.pstd_analysis.overflow_count += 1;
                         if overflow_reported < 5 {
                             report.push(
@@ -1974,8 +2047,7 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
                                 "DVD-VOB-012",
                                 &loc,
                                 format!(
-                                    "Video P-STD buffer overflow: {} bytes > {PSTD_VIDEO_CAP} byte hardware limit",
-                                    vid_ch.occ
+                                    "Video P-STD buffer overflow: {bytes} bytes > {PSTD_VIDEO_CAP} byte hardware limit"
                                 ),
                             );
                             overflow_reported += 1;
@@ -1989,8 +2061,21 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
                         let ch_idx = usize::from(sub_id & 0x07);
                         let (dts, check_uf) =
                             explicit_dts.map_or((hdr.scr_base, false), |d| (d, true));
-                        let (uf, of) =
-                            aud_chs[ch_idx].push(hdr.scr_base, dts, payload_bytes, check_uf);
+                        let replay = explicit_dts
+                            .filter(|_| sub_id <= 0x87 && sector[pes_off + 6] & 0x30 == 0)
+                            .and_then(|pts| {
+                                replay_ac3_pack(
+                                    &mut aud_chs[ch_idx],
+                                    hdr.scr_base,
+                                    pts,
+                                    &sector[pay_start..pes_end],
+                                )
+                            });
+                        let (uf, of, dts) = replay.unwrap_or_else(|| {
+                            let (uf, of) =
+                                aud_chs[ch_idx].push(hdr.scr_base, dts, payload_bytes, check_uf);
+                            (uf, of, dts)
+                        });
                         if uf {
                             report.pstd_analysis.underflow_count += 1;
                             if underflow_reported < 5 {
@@ -2154,9 +2239,16 @@ fn verify_sector_iter<S: AsRef<[u8]>>(
     report.pstd_analysis.peak_spu_buf_bytes =
         report.pstd_analysis.peak_spu_buf_bytes.max(spu_ch.peak);
 
-    // Keep the most informative (largest) stream's telemetry curve for UI graphing
-    if raw_samples.len() > report.pstd_analysis.samples.len() {
-        report.pstd_analysis.samples = raw_samples;
+    if !raw_samples.is_empty() {
+        let analysis = &mut report.pstd_analysis;
+        if analysis.timelines.iter().all(|t| count > t.packs) {
+            analysis.samples.clone_from(&raw_samples);
+        }
+        analysis.timelines.push(report::VobTimeline {
+            label: label.to_owned(),
+            packs: count,
+            samples: raw_samples,
+        });
     }
 }
 
@@ -2484,5 +2576,31 @@ fn verify_hli(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_replay_tests {
+    use super::{ReplayChannel, replay_ac3_pack};
+
+    #[test]
+    fn private_pts_applies_after_the_continuation_bytes() {
+        // Last 600 bytes of the preceding AC-3 frame, then the start of a 448 kb/s frame.
+        let mut packet = vec![0x80, 1, 0x02, 0x59];
+        packet.resize(604, 0);
+        packet.extend_from_slice(&[0x0b, 0x77, 0, 0, 30]);
+        packet.resize(1404, 0);
+        let mut channel = ReplayChannel::new(4096);
+        assert_eq!(
+            replay_ac3_pack(&mut channel, 20_001, 22_880, &packet),
+            Some((true, false, 20_000))
+        );
+        channel.drain(20_001);
+        assert_eq!(channel.occ, 800);
+        channel.drain(22_880);
+        assert_eq!(channel.occ, 0);
+        packet[2] = 0xff;
+        assert!(replay_ac3_pack(&mut channel, 20_001, 22_880, &packet).is_none());
+        assert_eq!(channel.occ, 0);
     }
 }

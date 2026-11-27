@@ -9,6 +9,25 @@ use quark_vm::isa::{
     SetSystemOp, decode, encode,
 };
 use quark_vm::script::compile_script;
+
+#[test]
+fn bundled_syntax_reference_examples_compile_as_menu_scripts() {
+    let reference = include_str!("../qvm-syntax.html");
+    let examples: Vec<_> = reference
+        .split("<pre>")
+        .skip(1)
+        .map(|block| block.split_once("</pre>").unwrap().0.replace("&amp;", "&"))
+        .map(|source| compile_script(&source, VmDomain::Vtsm).unwrap())
+        .collect();
+    assert_eq!(examples.len(), 2);
+    assert_eq!(examples[0].len(), 5);
+    assert_eq!(
+        examples[1],
+        [quark_spec::vm::VmCommand(
+            0x5106_0081_8000_0003_u64.to_be_bytes()
+        )]
+    );
+}
 use quark_vm::sim::{DiscImage, PlayerStatus, RemoteDir, VmSimulator};
 
 #[test]
@@ -273,4 +292,31 @@ fn imported_compound_menu_instructions_keep_their_link_and_line_number() {
         assert_eq!(compile_script(&script, VmDomain::Vtsm).unwrap(), [command]);
     }
     assert!(compile_script("dvd_command(123);", VmDomain::Vtsm).is_err());
+}
+
+#[test]
+fn final_cell_transfer_precedes_post_script_and_fallthrough_stops() {
+    let dir = std::env::temp_dir().join(format!("quark-final-cell-{}", std::process::id()));
+    write_synthetic_disc(&dir, VideoStandard::Ntsc).unwrap();
+    let mut disc = DiscImage::load(&dir).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let pgc = &mut disc.vts_list[0].pgcit.entries[0].pgc;
+    pgc.cell_playback.last_mut().unwrap().cell_cmd_nr = 1;
+    pgc.commands.cell_commands = compile_script("jump_vts_tt(1);", VmDomain::VtsTitle).unwrap();
+    pgc.commands.post_commands = compile_script("exit;", VmDomain::VtsTitle).unwrap();
+    let mut sim = VmSimulator::new(disc.clone());
+    assert!(matches!(
+        sim.test_title_ending(1, 1).unwrap(),
+        PlayerStatus::PlayingTitle { cell: 1, .. }
+    ));
+    let pgc = &mut disc.vts_list[0].pgcit.entries[0].pgc;
+    pgc.commands.cell_commands = compile_script("g0 = 5;", VmDomain::VtsTitle).unwrap();
+    pgc.commands.post_commands.clear();
+    pgc.next_pgc_nr = 0;
+    let mut sim = VmSimulator::new(disc.clone());
+    assert_eq!(sim.test_title_ending(1, 1).unwrap(), PlayerStatus::Stopped);
+    assert_eq!(sim.gprm[0], 5);
+    disc.vts_list[0].pgcit.entries[0].pgc.commands.pre_commands =
+        compile_script("exit;", VmDomain::VtsTitle).unwrap();
+    assert!(VmSimulator::new(disc).test_title_ending(1, 1).is_err());
 }

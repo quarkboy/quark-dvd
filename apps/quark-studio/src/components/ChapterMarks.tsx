@@ -47,8 +47,8 @@ export function ChapterMarks({title,standard,apply}: Props) {
         <option value="merge">Keep existing chapters and add new marks</option><option value="replace">Replace chapter list</option>
       </select></label>
       <p role="status">{unchanged ? "These marks match the existing chapters." : `${before.length} chapters → ${next.length} chapters`}
-        {moved > 0 && ` · ${moved} existing chapter numbers change destination. Review menu links after applying.`}</p>
-      <button className="primary" disabled={unchanged} onClick={() => { apply(next); clear(); }}>Apply chapter marks</button>
+        {moved > 0 && ` · ${moved} existing chapter numbers change destination. Review affected buttons before applying.`}</p>
+      <button className="primary" disabled={unchanged} onClick={() => apply(next)}>Apply chapter marks</button>
     </>}
   </details>;
 }

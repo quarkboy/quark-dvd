@@ -25,6 +25,14 @@ pub struct SpuEncodeConfig {
 /// Encodes a row-major 2-bit indexed bitmap (`pixels.len() == width * height`) into a complete
 /// DVD-Video Subpicture Unit (`SPU`) packet ready for PES packetization.
 pub fn encode_spu_packet(pixels: &[u8], cfg: &SpuEncodeConfig) -> EsResult<Vec<u8>> {
+    encode_spu_with_color_changes(pixels, cfg, None)
+}
+
+pub fn encode_spu_with_color_changes(
+    pixels: &[u8],
+    cfg: &SpuEncodeConfig,
+    changes: Option<quark_spec::spu::ColorChanges>,
+) -> EsResult<Vec<u8>> {
     let w = usize::from(cfg.width);
     let h = usize::from(cfg.height);
     if w == 0 || h == 0 || pixels.len() != w * h {
@@ -35,6 +43,16 @@ pub fn encode_spu_packet(pixels: &[u8], cfg: &SpuEncodeConfig) -> EsResult<Vec<u
                 pixels.len()
             ),
         });
+    }
+
+    if u32::from(cfg.x_start) + w as u32 > 720
+        || u32::from(cfg.y_start) + h as u32 > 576
+        || cfg.colors.iter().chain(&cfg.contrast).any(|&n| n > 15)
+        || pixels.iter().any(|&n| n > 3)
+    {
+        return Err(spu_error(
+            "invalid DVD raster coordinates, palette, or pixel code",
+        ));
     }
 
     // DVD SPU graphics are interlaced: even lines (0, 2, 4, ...) = top field,
@@ -51,6 +69,9 @@ pub fn encode_spu_packet(pixels: &[u8], cfg: &SpuEncodeConfig) -> EsResult<Vec<u
         }
     }
 
+    if 4 + top_field_rle.len() + bottom_field_rle.len() > MAX_SPU_PACKET_BYTES {
+        return Err(spu_error("RLE pixel data exceeds DVD packet limit"));
+    }
     let top_field_offset: u16 = 4; // right after 4-byte SPU header (packet_size + dcsqt_offset)
     let bottom_field_offset = top_field_offset
         .checked_add(top_field_rle.len() as u16)
@@ -97,9 +118,12 @@ pub fn encode_spu_packet(pixels: &[u8], cfg: &SpuEncodeConfig) -> EsResult<Vec<u
             top_field: top_field_offset,
             bottom_field: bottom_field_offset,
         },
-        SpuCommand::End,
     ];
     write_dcsq_commands(&cmds, &mut out);
+    if let Some(changes) = changes {
+        write_dcsq_commands(&[SpuCommand::ChangeColorContrast(changes)], &mut out);
+    }
+    write_dcsq_commands(&[SpuCommand::End], &mut out);
 
     // Optional second SP_DCSQ to stop display after `duration_ticks`
     if let Some(ticks) = cfg.duration_ticks {
@@ -759,150 +783,234 @@ pub struct DecodedSpu {
     /// `[emp2, emp1, pattern, background]` 4-bit alpha contrast (`0..=15`).
     pub contrast: [u8; 4],
     pub forced: bool,
+    pub changes: Option<quark_spec::spu::ColorChanges>,
     /// Row-major `width * height` 2-bit pixel values (`0 = bg, 1 = pattern, 2 = emp1, 3 = emp2`).
     pub pixels: Vec<u8>,
 }
 
-/// Decodes a DVD-Video SPU packet's `SP_DCSQT` commands and interlaced 2-bit RLE bitmap.
+fn spu_error(message: impl ToString) -> EsError {
+    EsError::InvalidStream {
+        kind: "SPU",
+        message: message.to_string(),
+    }
+}
+
+/// First display-control snapshot, used by the asset inspector even for delayed cues.
 pub fn decode_spu_packet(packet: &[u8]) -> EsResult<DecodedSpu> {
-    if packet.len() < 8 {
-        return Err(EsError::InvalidStream {
-            kind: "SPU",
-            message: "SPU packet shorter than 8 bytes".to_string(),
-        });
+    decode_snapshot(packet, None)?.ok_or_else(|| spu_error("empty SPU snapshot"))
+}
+
+/// Evaluate the DVD display-control chain at a 90 kHz tick offset from the packet PTS.
+pub fn decode_spu_at(packet: &[u8], elapsed: u64) -> EsResult<Option<DecodedSpu>> {
+    decode_snapshot(packet, Some(elapsed))
+}
+
+fn decode_snapshot(packet: &[u8], elapsed: Option<u64>) -> EsResult<Option<DecodedSpu>> {
+    let word = |i: usize| u16::from_be_bytes([packet[i], packet[i + 1]]);
+    if packet.len() < 8 || usize::from(word(0)) != packet.len() {
+        return Err(spu_error("invalid SPU packet length"));
     }
-    let dcsqt_offset = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
-    if dcsqt_offset < 4 || dcsqt_offset + 4 >= packet.len() {
-        return Err(EsError::InvalidStream {
-            kind: "SPU",
-            message: format!("invalid SP_DCSQT offset {dcsqt_offset}"),
-        });
-    }
-
-    let mut r = quark_spec::io::Reader::new(&packet[dcsqt_offset + 4..]);
-    let cmds =
-        quark_spec::spu::parse_dcsq_commands(&mut r).map_err(|e| EsError::InvalidStream {
-            kind: "SPU",
-            message: format!("parse SP_DCSQ: {e}"),
-        })?;
-
-    let mut x_start = 0u16;
-    let mut y_start = 0u16;
-    let mut width = 0u16;
-    let mut height = 0u16;
-    let mut colors = [3u8, 2, 1, 0];
-    let mut contrast = [15u8, 15, 15, 0];
-    let mut forced = false;
-    let mut top_off = 4usize;
-    let mut bot_off = 4usize;
-
-    for cmd in cmds {
-        match cmd {
-            SpuCommand::ForceStartDisplay => forced = true,
-            SpuCommand::SetColor(c) => colors = c,
-            SpuCommand::SetContrast(a) => contrast = a,
-            SpuCommand::SetDisplayArea {
-                x_start: xs,
-                x_end: xe,
-                y_start: ys,
-                y_end: ye,
-            } => {
-                x_start = xs;
-                y_start = ys;
-                width = xe.saturating_sub(xs).saturating_add(1);
-                height = ye.saturating_sub(ys).saturating_add(1);
-            }
-            SpuCommand::SetPixelOffsets {
-                top_field,
-                bottom_field,
-            } => {
-                top_off = usize::from(top_field);
-                bot_off = usize::from(bottom_field);
-            }
-            _ => {}
+    let table = usize::from(word(2));
+    let mut pos = table;
+    let mut image = DecodedSpu {
+        x_start: 0,
+        y_start: 0,
+        width: 0,
+        height: 0,
+        colors: [3, 2, 1, 0],
+        contrast: [15, 15, 15, 0],
+        forced: false,
+        pixels: Vec::new(),
+        changes: None,
+    };
+    let mut visible = false;
+    let mut offsets = [0usize; 2];
+    let mut last_date = 0;
+    let mut controls = Vec::new();
+    let mut visited = std::collections::BTreeSet::new();
+    loop {
+        if pos < 4 || pos + 4 >= packet.len() {
+            return Err(spu_error("invalid DCSQ address"));
         }
-    }
-
-    let w = usize::from(width);
-    let h = usize::from(height);
-    if w == 0 || h == 0 || w > 720 || h > 576 {
-        return Err(EsError::InvalidStream {
-            kind: "SPU",
-            message: format!("invalid SPU display area {w}x{h}"),
-        });
-    }
-
-    let mut pixels = vec![0u8; w * h];
-    let mut top_pos = top_off.min(packet.len());
-    let mut bot_pos = bot_off.min(packet.len());
-
-    for y in 0..h {
-        let pos = if y % 2 == 0 {
-            &mut top_pos
-        } else {
-            &mut bot_pos
-        };
-        if *pos >= dcsqt_offset {
+        if !visited.insert(pos) {
+            return Err(spu_error("cyclic DCSQ chain"));
+        }
+        let date = u64::from(word(pos)) * 1024;
+        if date < last_date {
+            return Err(spu_error("DCSQ dates go backwards"));
+        }
+        if elapsed.is_some_and(|t| date > t) {
             break;
         }
-        if let Ok((line, consumed)) =
-            quark_spec::spu::decode_rle_scanline(&packet[*pos..dcsqt_offset], w)
-        {
-            pixels[y * w..(y + 1) * w].copy_from_slice(&line[..w]);
-            *pos += consumed.max(1);
-        } else {
+        last_date = date;
+        let next = usize::from(word(pos + 2));
+        if next < 4 || next + 4 >= packet.len() {
+            return Err(spu_error("invalid DCSQ next pointer"));
+        }
+        let end = if next > pos { next } else { packet.len() };
+        if end <= pos + 4 {
+            return Err(spu_error("overlapping DCSQ headers"));
+        }
+        let mut r = quark_spec::io::Reader::new(&packet[pos + 4..end]);
+        for cmd in quark_spec::spu::parse_dcsq_commands(&mut r).map_err(spu_error)? {
+            match cmd {
+                SpuCommand::ForceStartDisplay | SpuCommand::StartDisplay => {
+                    image.forced = cmd == SpuCommand::ForceStartDisplay;
+                    visible = true;
+                }
+                SpuCommand::StopDisplay => visible = false,
+                SpuCommand::SetColor(c) => image.colors = c,
+                SpuCommand::SetContrast(c) => image.contrast = c,
+                SpuCommand::SetDisplayArea {
+                    x_start,
+                    x_end,
+                    y_start,
+                    y_end,
+                } => {
+                    if x_start > x_end || y_start > y_end || x_end >= 720 || y_end >= 576 {
+                        return Err(spu_error("invalid SPU display area"));
+                    }
+                    image.x_start = x_start;
+                    image.y_start = y_start;
+                    image.width = x_end - x_start + 1;
+                    image.height = y_end - y_start + 1;
+                }
+                SpuCommand::SetPixelOffsets {
+                    top_field,
+                    bottom_field,
+                } => {
+                    offsets = [usize::from(top_field), usize::from(bottom_field)];
+                }
+                SpuCommand::ChangeColorContrast(data) => {
+                    image.changes = Some(data);
+                }
+                SpuCommand::End => {}
+            }
+        }
+        controls.push(pos..pos + 4 + r.pos());
+        if elapsed.is_none() || next == pos {
             break;
         }
+        pos = next;
     }
+    if elapsed.is_some() && !visible {
+        return Ok(None);
+    }
+    if image.width == 0 || image.height == 0 {
+        return Err(spu_error("missing SPU display area"));
+    }
+    // Pixel fields may follow the command table, or appear in reverse order.
+    let mut ends = [packet.len(); 2];
+    for (i, &start) in offsets.iter().enumerate() {
+        if i == 1 && image.height == 1 {
+            continue;
+        }
+        if controls.iter().any(|range| range.contains(&start)) {
+            return Err(spu_error("SPU bitmap overlaps display commands"));
+        }
+        ends[i] = visited
+            .iter()
+            .copied()
+            .chain(offsets)
+            .filter(|&p| p > start)
+            .min()
+            .unwrap_or(packet.len());
+    }
+    for row in 0..usize::from(image.height) {
+        let field = row % 2;
+        let start = offsets[field];
+        if start < 4 || start >= ends[field] {
+            return Err(spu_error("truncated SPU bitmap field"));
+        }
+        let (line, used) = quark_spec::spu::decode_rle_scanline(
+            &packet[start..ends[field]],
+            usize::from(image.width),
+        )
+        .map_err(spu_error)?;
+        image.pixels.extend(line);
+        offsets[field] += used;
+    }
+    Ok(Some(image))
+}
 
-    Ok(DecodedSpu {
-        x_start,
-        y_start,
-        width,
-        height,
-        colors,
-        contrast,
-        forced,
-        pixels,
-    })
+#[derive(Clone, Copy, Debug)]
+pub struct ButtonHighlight {
+    pub x1: u16,
+    pub y1: u16,
+    pub x2: u16,
+    pub y2: u16,
+    pub mapping: u32,
 }
 
 impl DecodedSpu {
-    /// Renders this decoded SPU bitmap using a 16-entry `PGC_CLUT` (`0x00YYCbCr`) into a
-    /// transparent 32-bit RGBA PNG byte buffer (pure Rust, zero external dependencies).
-    #[allow(clippy::cast_sign_loss)]
-    pub fn to_rgba_png_bytes(&self, clut: &[u32; 16]) -> Vec<u8> {
-        let width = usize::from(self.width);
-        let height = usize::from(self.height);
-
-        // Precompute RGBA for the 4 2-bit pixel values:
-        // pixel 0 -> background (`colors[3]`, `contrast[3]`)
-        // pixel 1 -> pattern    (`colors[2]`, `contrast[2]`)
-        // pixel 2 -> emp1       (`colors[1]`, `contrast[1]`)
-        // pixel 3 -> emp2       (`colors[0]`, `contrast[0]`)
-        let mut lut = [[0u8; 4]; 4];
-        for (px, entry) in lut.iter_mut().enumerate() {
-            let slot = 3 - px;
-            let clut_idx = usize::from(self.colors[slot] & 0x0F);
-            let word = clut[clut_idx];
-            let yv = f64::from((word >> 16) & 0xFF) - 16.0;
-            let cr = f64::from((word >> 8) & 0xFF) - 128.0;
-            let cb = f64::from(word & 0xFF) - 128.0;
-            let red = (1.164 * yv + 1.596 * cr).clamp(0.0, 255.0) as u8;
-            let green = (1.164 * yv - 0.392 * cb - 0.813 * cr).clamp(0.0, 255.0) as u8;
-            let blue = (1.164 * yv + 2.017 * cb).clamp(0.0, 255.0) as u8;
-            let alpha = (self.contrast[slot] & 0x0F) * 17;
-            *entry = [red, green, blue, alpha];
+    /// Each byte contains a four-bit PGC palette index followed by four-bit opacity.
+    pub fn mapped_pixels(&self, highlight: Option<ButtonHighlight>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len());
+        for (y, row) in self
+            .pixels
+            .chunks_exact(usize::from(self.width))
+            .enumerate()
+        {
+            let y = self.y_start + y as u16;
+            let region = self
+                .changes
+                .as_ref()
+                .map_or(&[][..], |c| c.regions())
+                .iter()
+                .rev()
+                .find(|r| r.top <= y && y <= r.bottom);
+            for (x, &px) in row.iter().enumerate() {
+                let x = self.x_start + x as u16;
+                let mapping = highlight
+                    .filter(|b| b.x1 <= x && x <= b.x2 && b.y1 <= y && y <= b.y2)
+                    .map(|b| b.mapping)
+                    .or_else(|| {
+                        region.and_then(|r| {
+                            r.columns
+                                .iter()
+                                .rev()
+                                .find(|(start, _)| *start <= x)
+                                .map(|c| c.1)
+                        })
+                    });
+                let slot = 3 - usize::from(px);
+                out.push(if let Some(word) = mapping {
+                    let shift = 4 * u32::from(px);
+                    (((word >> (16 + shift)) & 15) << 4 | ((word >> shift) & 15)) as u8
+                } else {
+                    self.colors[slot] << 4 | self.contrast[slot]
+                });
+            }
         }
+        out
+    }
 
-        // Build raw PNG scanlines (filter byte 0 + RGBA pixels per row)
-        let row_bytes = 1 + width * 4;
-        let mut raw = Vec::with_capacity(row_bytes * height);
-        for y in 0..height {
-            raw.push(0u8); // filter type None
-            for x in 0..width {
-                let px = usize::from(self.pixels[y * width + x] & 0x03);
-                raw.extend_from_slice(&lut[px]);
+    pub fn to_rgba_png_bytes(&self, clut: &[u32; 16]) -> Vec<u8> {
+        self.highlight_png(clut, None)
+    }
+
+    /// BT.601 limited-range conversion from on-disc Y, Cr, Cb palette words.
+    pub fn highlight_png(&self, clut: &[u32; 16], highlight: Option<ButtonHighlight>) -> Vec<u8> {
+        let rgb = clut.map(|word| {
+            let y = ((word >> 16) & 255) as i32 - 16;
+            let cr = ((word >> 8) & 255) as i32 - 128;
+            let cb = (word & 255) as i32 - 128;
+            let channel = |v: i32| ((298 * y + v + 128) >> 8).clamp(0, 255) as u8;
+            [
+                channel(409 * cr),
+                channel(-100 * cb - 208 * cr),
+                channel(516 * cb),
+            ]
+        });
+        let mut raw = Vec::new();
+        for row in self
+            .mapped_pixels(highlight)
+            .chunks_exact(usize::from(self.width))
+        {
+            raw.push(0);
+            for &mapped in row {
+                raw.extend_from_slice(&rgb[usize::from(mapped >> 4)]);
+                raw.push((mapped & 15) * 17);
             }
         }
 

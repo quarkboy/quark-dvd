@@ -77,6 +77,16 @@ const AC3_BITRATES_KBPS: [u32; 19] = [
     32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
 ];
 
+/// Returns the coded length of a 48 kHz AC-3 syncframe from its first five bytes.
+pub fn ac3_frame_bytes_48khz(header: &[u8]) -> Option<usize> {
+    if !header.starts_with(&[0x0b, 0x77]) || *header.get(4)? >> 6 != 0 {
+        return None;
+    }
+    AC3_FRAME_WORDS_48K
+        .get(usize::from(header[4] & 0x3f))
+        .map(|words| words * 2)
+}
+
 /// Parses an AC-3 (Dolby Digital) elementary stream (`.ac3`) and validates DVD-Video compliance.
 pub fn analyze_ac3(data: &[u8]) -> EsResult<AudioStreamInfo> {
     if data.len() < 7 || data[0] != 0x0B || data[1] != 0x77 {

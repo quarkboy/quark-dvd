@@ -62,8 +62,9 @@ pub(crate) fn verify_disc_json_mode(path: &Path, deep: bool) -> String {
             po.field("peakSpuBufBytes", pa.peak_spu_buf_bytes);
             po.field("underflowCount", pa.underflow_count);
             po.field("overflowCount", pa.overflow_count);
-            po.field_array("samples", |sa| {
-                for s in &pa.samples {
+            let samples = |sa: &mut quark_json::ArrayWriter<'_>,
+                           points: &[quark_verify::PstdTelemetryPoint]| {
+                for s in points {
                     sa.elem_object(|so| {
                         so.field("timeSec", Fixed(s.time_sec, 3));
                         so.field("muxMbps", Fixed(s.mux_mbps, 3));
@@ -71,6 +72,16 @@ pub(crate) fn verify_disc_json_mode(path: &Path, deep: bool) -> String {
                         so.field("videoBufPct", Fixed(s.video_buf_pct, 2));
                         so.field("audioBufPct", Fixed(s.audio_buf_pct, 2));
                         so.field("spuBufPct", Fixed(s.spu_buf_pct, 2));
+                    });
+                }
+            };
+            po.field_array("samples", |sa| samples(sa, &pa.samples));
+            po.field_array("timelines", |a| {
+                for t in &pa.timelines {
+                    a.elem_object(|o| {
+                        o.field("label", t.label.as_str());
+                        o.field("packs", t.packs);
+                        o.field_array("samples", |sa| samples(sa, &t.samples));
                     });
                 }
             });
@@ -160,15 +171,65 @@ fn format_disc_inspect_json(vmg: &VmgIfo, vts_list: &[Option<VtsIfo>]) -> String
 
 pub(crate) fn preflight_project_json(
     project: &quark_project::QuarkProject,
+    cache: &mut crate::track_preflight::MediaCache,
     reference: Option<&Path>,
     document: Option<&Path>,
 ) -> String {
     let (revision, stream_bytes) = crate::build_record::revision(project);
-    let findings = quark_project::preflight::check_project(project, reference, document);
+    let mut findings = quark_project::preflight::check_project(project, reference, document);
+    let tracks = crate::track_preflight::check(project, cache, &mut findings);
     let mut w = JsonWriter::new();
     w.object(|o| {
         o.field("revision", revision.as_str());
         o.field("streamBytes", stream_bytes);
+        o.field_array("durations", |a| {
+            for t in tracks.durations {
+                a.elem_object(|o| {
+                    o.field("title", t.title);
+                    o.field("track", t.label);
+                    o.field("picture", Fixed(t.picture as f64 / 90000.0, 3));
+                    o.field("sound", Fixed(t.sound as f64 / 90000.0, 3));
+                });
+            }
+        });
+        o.field_array("audioConflicts", |a| {
+            for ((vts, slot), assigned) in tracks.conflicts {
+                a.elem_object(|o| {
+                    o.field("vts", vts);
+                    o.field("slot", slot);
+                    o.field_array("tracks", |a| {
+                        for t in assigned {
+                            a.elem_object(|o| {
+                                o.field("id", t.title.id.as_str());
+                                o.field("index", t.index);
+                                o.field(
+                                    "language",
+                                    t.title.audio_tracks[t.index].language.as_str(),
+                                );
+                                use quark_spec::types::AudioCodingMode::*;
+                                let codec = match t.attr.coding_mode {
+                                    Ac3 => "AC-3",
+                                    Mpeg1 => "MPEG audio",
+                                    Mpeg2Ext => "MPEG-2 audio",
+                                    Lpcm => "LPCM",
+                                    Dts => "DTS",
+                                    Unknown(_) => "Unknown audio",
+                                };
+                                let mut format =
+                                    format!("{codec} · {} kHz", t.attr.sample_rate_khz);
+                                if t.attr.coding_mode == Lpcm
+                                    && let Some(bits) =
+                                        [16, 20, 24].get(t.attr.quantization as usize)
+                                {
+                                    format.push_str(&format!(" · {bits}-bit"));
+                                }
+                                o.field("format", format.as_str());
+                            });
+                        }
+                    });
+                });
+            }
+        });
         o.field_array("findings", |a| {
             for f in &findings {
                 a.elem_object(|row| {

@@ -15,6 +15,28 @@ use quark_studio_bridge::{
 };
 
 #[test]
+fn source_debug_sessions_are_isolated() {
+    let state = StudioState::default();
+    let debug = |request: &str| dispatch("debug_qvm", request, &state);
+    for (session, value) in [("first", 34), ("second", 57)] {
+        let start = format!(
+            r#"{{"session":"{session}","action":"start","source":"g0 += 1;","domain":"vtsm","initial":{{"g0":{value}}}}}"#
+        );
+        debug(&start).unwrap();
+    }
+    debug(r#"{"session":"first","action":"close"}"#).unwrap();
+    let step = r#"{"session":"second","action":"step","steps":0,"breakpoints":[]}"#;
+    assert!(debug(&step.replace("second", "first")).is_err());
+    let snapshot = parse_json(&debug(step).unwrap()).unwrap();
+    assert_eq!(
+        snapshot.get("gprm").unwrap().as_array().unwrap()[0].as_u64(),
+        Some(58)
+    );
+    assert_eq!(snapshot.get_bool("ended"), Some(true));
+    assert!(debug(step).is_err());
+}
+
+#[test]
 fn studio_bridge_inspect_verify_script_and_vm_session() {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("quark_studio_bridge_test_{}", std::process::id()));

@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { isTauri, quark, type PreflightFinding, type QuarkProject, type VmSnapshot } from "../api/quark";
+import { isTauri, quark, type PreflightFinding, type PreflightReport, type QuarkProject, type VmSnapshot } from "../api/quark";
 import { actualDestination, buttonAddress, destinationLabel, expectedDestination, sameDestination,
   currentBuild, type RevisionCheck, type AnalysisTarget, type BuiltDisc, type ButtonSelection } from "../domain/buildTest";
 
+import { endActions, readEndAction } from "../domain/titleEnd";
+import { PlaybackRoutes } from "../components/PlaybackRoutes";
 import { MediaRepairDialog } from "../components/MediaRepairDialog";
 
 import type { useDiscBuild } from "../state/useDiscBuild";
 
 interface Props {
   visible: boolean;
+  routeRequest: number;
+  endTest: {id: string} | null;
+  onEndTest: (title: {id: string} | null) => void;
   project: QuarkProject;
   document: string;
   reference: string;
@@ -24,7 +29,9 @@ interface Props {
   onBrowse: (title: string, mode: "file" | "dir", initial: string, onPick: (path: string) => void) => void;
 }
 
-export function BuildTestView({ visible, project, document: documentPath, reference, built, revisionCheck, onRevision, selection, onSelect, onChange, discBuild, onEdit, onAnalyze, onBrowse }: Props) {
+export function BuildTestView({ visible, routeRequest, endTest, onEndTest, project, document: documentPath, reference, built, revisionCheck, onRevision, selection, onSelect, onChange, discBuild, onEdit, onAnalyze, onBrowse }: Props) {
+  const [audioConflicts,setAudioConflicts]=useState<PreflightReport["audioConflicts"]>([]);
+  const [durations,setDurations]=useState<PreflightReport["durations"]>([]);
   const [findings, setFindings] = useState<PreflightFinding[]>([]);
   const [repairing, setRepairing] = useState(false);
   const missing = findings.filter(f => f.path);
@@ -53,7 +60,7 @@ export function BuildTestView({ visible, project, document: documentPath, refere
         built ? quark.inspectBuildOutputs(built.report.videoTsDir, built.report.isoPath) : null,
       ]).then(([report, stamps]) => {
         if (live) {
-          setFindings(report.findings);
+          setFindings(report.findings);setDurations(report.durations);setAudioConflicts(report.audioConflicts);
           setStreamBytes(report.streamBytes);
           setOutputs(stamps);
           onRevision({project, revision: report.revision});
@@ -66,8 +73,15 @@ export function BuildTestView({ visible, project, document: documentPath, refere
 
   const menu = project.menus.find(m => m.id === selection?.menuId);
   const btn = menu?.buttons.find(b => b.id === selection?.buttonId);
-  const selectedKey = JSON.stringify([menu?.id, btn?.id]);
-  const expected = menu && btn ? expectedDestination(project, menu, btn) : null;
+  const title = project.titles.find(t => t.id === endTest?.id);
+  const ending = title && readEndAction(title.postScript, endActions(project, title));
+  const selectedKey = endTest ? JSON.stringify(["end", title?.id]) : JSON.stringify(["button", menu?.id, btn?.id]);
+  const expected = endTest ? (ending?.kind === "direct" ? ending.action.destination : null)
+    : menu && btn ? expectedDestination(project, menu, btn) : null;
+  const testPanel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (visible && endTest) testPanel.current?.scrollIntoView({block: "nearest"});
+  }, [endTest, visible]);
   const current = currentBuild(project, built, revisionCheck);
   const primary = built?.report.isoPath ? "iso" : "folder";
   const expectedStamp = primary === "iso" ? built?.report.isoStamp : built?.report.folderStamp;
@@ -75,18 +89,19 @@ export function BuildTestView({ visible, project, document: documentPath, refere
   const readyToTest = current && available;
   const capacity = (project.settings.targetMedia === "DVD-9" ? 2 * 2_084_960 : 2_295_104) * 2048;
   const buildBytes = built ? built.report.isoBytes ?? built.report.totalSectors * 2048 : 0;
-  const gb = (n: number) => (n / 1e9).toFixed(2) + " GB";
+  const gb = (n: number) => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : n >= 1048576 ? (n / 1048576).toFixed(2) + " MiB" : n >= 1024 ? (n / 1024).toFixed(1) + " KiB" : n + " B";
   const displayed = readyToTest && result?.key === selectedKey && result.completed === built?.completed ? result.snapshot : null;
   const actual = displayed && actualDestination(displayed);
   const blocked = check !== "ready" || findings.some(f => f.severity === "error");
   const paths = (patch: Partial<QuarkProject["settings"]>) => onChange({ ...project, settings: {...project.settings, ...patch} });
 
-  async function run(test: boolean) {
-    if (busy.current || blocked || (test && (!menu || !btn))) return;
+  async function run(test: boolean | "route") {
+    if (busy.current || blocked || (test === true && (endTest ? !title : !menu || !btn))) return;
     busy.current = true;
     setError("");
     setResult(null);
     try {
+      setPhase(test ? "Checking test output…" : "Checking project…");
       let artifact = built;
       if (test && readyToTest && artifact) {
         const [now, stamps] = await Promise.all([
@@ -97,7 +112,7 @@ export function BuildTestView({ visible, project, document: documentPath, refere
         onRevision({project, revision:now.revision});
         setOutputs(stamps);
         if (now.revision !== artifact.report.revision || stamps[primary] !== expectedStamp) {
-          setError("The media or output changed on disk. Rebuild before testing this button.");
+          setError("The media or output changed on disk. Rebuild before testing navigation.");
           return;
         }
       }
@@ -114,7 +129,13 @@ export function BuildTestView({ visible, project, document: documentPath, refere
         setOutputs({folder:report.folderStamp ?? null, iso:report.isoStamp ?? null});
         if (report.revision) onRevision({project,revision:report.revision});
       }
-      if (test && menu && btn) {
+      if (test === "route") return artifact;
+      if (test && endTest && title) {
+        setPhase("Testing title ending on built disc…");
+        const localTitle = project.titles.filter(t => t.vts === title.vts).indexOf(title) + 1;
+        const snapshot = await quark.testTitleEnd(artifact.report.isoPath || artifact.report.videoTsDir, title.vts, localTitle);
+        if (mounted.current) setResult({snapshot, key: selectedKey, completed: artifact.completed});
+      } else if (test && menu && btn) {
         setPhase("Testing button on built disc…");
         const { vts, pgcn, button } = buttonAddress(project, menu, btn);
         const snapshot = await quark.testBuiltButton(artifact.report.isoPath || artifact.report.videoTsDir, vts, pgcn, button);
@@ -176,22 +197,39 @@ export function BuildTestView({ visible, project, document: documentPath, refere
       <div className="section-heading"><h2>Preflight</h2><button disabled={!!phase} onClick={() => setRefresh(n => n + 1)}>Check again</button></div>
       {check === "pending" ? <p role="status">Checking media and destinations…</p> : check === "ready" && !findings.length
         ? <p>Assigned files and button destinations passed preflight.</p> : null}
+      {check==="ready" && !!durations?.length && <details><summary>Picture and audio durations</summary><table><thead><tr><th>Title</th><th>Audio track</th><th>Picture</th><th>Audio</th></tr></thead><tbody>{durations.map((d,i)=><tr key={i}><td>{d.title}</td><td>{d.track}</td><td>{d.picture.toFixed(3)} s</td><td>{d.sound.toFixed(3)} s</td></tr>)}</tbody></table></details>}
       {check === "ready" && missingFileCount > 0 && <div className="preflight-finding">
         <div><strong>{missingFileCount} missing media {missingFileCount === 1 ? "file" : "files"}</strong>
           <p>{missing.length} affected project {missing.length === 1 ? "assignment" : "assignments"}</p></div>
         <button disabled={!!phase} onClick={() => setRepairing(true)}>Relink media…</button>
       </div>}
       {repairing && <MediaRepairDialog project={project} findings={findings} onChange={onChange} onClose={() => setRepairing(false)} />}
-      {check === "ready" && findings.filter(f => !f.path).map((f, i) => {
+      {check==="ready" && audioConflicts?.map(c=><section className="build-panel" key={c.vts+"-"+c.slot}>
+        <strong>VTS {c.vts} · Audio slot {c.slot} has incompatible track settings</strong>
+        {c.tracks.map(t=><div key={t.id+"-"+t.index}>{project.titles.find(x=>x.id===t.id)?.name} · {t.language||"Unspecified"} · {t.format} <button onClick={()=>onEdit({severity:"error",object:"title",field:"audio",id:t.id,button:null,trackIndex:t.index,message:""})}>Edit track {t.index+1}</button></div>)}
+        {new Set(c.tracks.map(t=>t.language)).size>1 && <div className="build-actions">{[...new Set(c.tracks.map(t=>t.language))].map(language=><button key={language} onClick={()=>onChange({...project,titles:project.titles.map(title=>{
+          const indices=new Set(c.tracks.filter(t=>t.id===title.id).map(t=>t.index));
+          return !indices.size ? title : {...title,audioTracks:title.audioTracks.map((t,i)=>indices.has(i)?{...t,language}:t)};
+        })})}>Use {language || "unspecified language"} for this slot</button>)}</div>}
+      </section>)}
+      {check === "ready" && findings.filter(f => !f.path && f.field!=="audioSlot").map((f, i) => {
         const owner = (f.object === "title" ? project.titles : project.menus).find(o => o.id === f.id);
         return <div className="preflight-finding" key={i}><div><strong>{owner?.name ?? "Output settings"}{f.button ? ` · Button ${f.button}` : ""}</strong><p>{f.message}</p></div>
-          <button onClick={() => f.object === "build" ? output.current?.focus() : onEdit(f)}>{f.button ? "Edit button" : f.object === "build" ? "Edit output" : `Edit ${f.object}`}</button>
+          <button onClick={() => f.object === "build" ? output.current?.focus() : onEdit(f)}>{f.object==="menu" && f.field==="video" && !f.path ? "Menu video and still preparation…" : f.button ? "Edit button" : f.object === "build" ? "Edit output" : `Edit ${f.object}`}</button>
         </div>;
       })}
     </section>
 
-    <section className="card build-panel"><h2>Test a menu button</h2>
-      <div className="build-columns">
+    <PlaybackRoutes project={project} built={built} ready={readyToTest} disabled={blocked || !!phase || !!discBuild.active}
+      request={routeRequest} prepare={() => run("route")} onChange={onChange} />
+
+    <section ref={testPanel} className="card build-panel"><h2>Test playback</h2>
+      <label>Test<select value={endTest ? "end" : "button"} onChange={e => onEndTest(e.target.value === "end" ? {id: project.titles[0]?.id ?? ""} : null)}>
+        <option value="button">Menu button</option><option value="end">Title ending</option>
+      </select></label>
+      {endTest ? <label>Title<select value={title?.id ?? ""} onChange={e => onEndTest({id:e.target.value})}>
+        {project.titles.map(t => <option key={t.id} value={t.id}>{t.name} · VTS {t.vts}</option>)}
+      </select></label> : <div className="build-columns">
         <label>Menu<select value={menu?.id ?? ""} onChange={e => {
           const m = project.menus.find(p => p.id === e.target.value);
           if (m) onSelect({ menuId: m.id, buttonId: m.buttons[0]?.id ?? 0 });
@@ -202,18 +240,18 @@ export function BuildTestView({ visible, project, document: documentPath, refere
           <option value="" disabled>Choose a button</option>
           {menu?.buttons.map(b => <option key={b.id} value={b.id}>{b.id} · {b.label}</option>)}
         </select></label>
-      </div>
-      {btn && menu && <>
+      </div>}
+      {(endTest ? title : btn && menu) && <>
         <div className="destination-pair"><div><strong>Expected destination</strong>
-          <p>{expected ? destinationLabel(project, expected) : "Determined by the VM command"}</p></div>
+          <p>{expected ? destinationLabel(project, expected) : "Determined during playback"}</p></div>
           <div><strong>Built-disc VM result</strong><p>{actual ? destinationLabel(project, actual) : "Awaiting test"}</p></div></div>
         {actual && expected && <strong role="status" className={sameDestination(expected, actual) ? "build-current" : "build-stale"}>
           {sameDestination(expected, actual) ? "Destination matches" : "Different destination"}</strong>}
         <div className="build-actions">
-          <button className="primary" disabled={!!phase || blocked || !isTauri()} onClick={() => void run(true)}>{readyToTest ? "Test on last build" : "Build and test button"}</button>
-          <button onClick={() => onEdit({object:"menu",id:menu.id,button:btn.id,field:"button",severity:"warning",message:""})}>Edit selected button</button>
+          <button className="primary" disabled={!!phase || blocked || !isTauri()} onClick={() => void run(true)}>{readyToTest ? "Test on last build" : endTest ? "Build and test ending" : "Build and test button"}</button>
+          {!endTest && menu && btn && <button onClick={() => onEdit({object:"menu",id:menu.id,button:btn.id,field:"button",severity:"warning",message:""})}>Edit selected button</button>}
         </div>
-        <small>Runs the selected button from the first interactive bank, starting at this menu with default player registers.</small>
+        <small>{endTest ? "The built-disc VM starts the title with default player registers, seeks to its final cell and follows the ending." : "Runs the selected button from the first interactive bank, starting at this menu with default player registers."}</small>
         {displayed && <details><summary>Playback trace</summary><pre>{displayed.trace.join("\n")}</pre></details>}
       </>}
     </section>

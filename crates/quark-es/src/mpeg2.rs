@@ -340,17 +340,23 @@ pub fn frame_duration_ticks(frame_rate_code: u8, repeat_first_field: bool) -> u3
 // An eighth of a 90 kHz tick represents both NTSC film frames and repeated
 // fields exactly. Carry the remainder across pictures, including GOP boundaries.
 fn picture_tick_eighths(frame_rate_code: u8, repeat_first_field: bool) -> u32 {
-    let field_eighths = match frame_rate_code {
-        1 => 15_015, // 24000/1001
-        2 => 15_000, // 24
-        3 => 14_400, // 25
-        5 => 12_000, // 30
-        6 => 7_200,  // 50
-        7 => 6_006,  // 60000/1001
-        8 => 6_000,  // 60
-        _ => 12_012, // 30000/1001
-    };
-    field_eighths * if repeat_first_field { 3 } else { 2 }
+    field_duration_eighths(frame_rate_code).unwrap_or(12_012)
+        * if repeat_first_field { 3 } else { 2 }
+}
+
+/// Display duration of one MPEG field in eighths of a 90 kHz tick.
+pub fn field_duration_eighths(frame_rate_code: u8) -> Option<u32> {
+    Some(match frame_rate_code {
+        1 => 15_015,
+        2 => 15_000,
+        3 => 14_400,
+        4 => 12_012,
+        5 => 12_000,
+        6 => 7_200,
+        7 => 6_006,
+        8 => 6_000,
+        _ => return None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

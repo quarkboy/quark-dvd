@@ -2,6 +2,8 @@
 
 import type { NavGraphData, NavGraphEdge, NavGraphNode, QuarkProject } from "../api/types";
 
+import { endActions, readEndAction } from "./titleEnd";
+
 function splitScriptLines(src: string): string[] {
   return src
     .split(/\r?\n/)
@@ -51,19 +53,19 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
   // Map (vts, pgcn) -> nodeId for menus and titles
   const findVmgmByMenuId = (menuId: number): string | null => {
     const idx = vmgmMenus.findIndex((m) => m.menuId === menuId);
-    return idx >= 0 ? `VMGM:${idx + 1}` : vmgmMenus.length > 0 ? "VMGM:1" : null;
+    return idx >= 0 ? `VMGM:${idx + 1}` : null;
   };
   const findVtsmByMenuId = (vts: number, menuId: number): string | null => {
     const list = vtsmByVts.get(vts) ?? [];
     const idx = list.findIndex((m) => m.menuId === menuId);
-    return idx >= 0 ? `VTSM:${vts}:${idx + 1}` : list.length > 0 ? `VTSM:${vts}:1` : null;
+    return idx >= 0 ? `VTSM:${vts}:${idx + 1}` : null;
   };
 
-  const addEdge = (from: string, to: string | null, label: string) => {
+  const addEdge = (from: string, to: string | null, label: string, trigger?: string) => {
     if (!to) return;
-    const key = `${from}->${to}::${label}`;
+    const key = JSON.stringify([from, to, label, trigger]);
     if (!edgeSet.has(key)) {
-      edgeSet.set(key, { from, to, label });
+      edgeSet.set(key, { from, to, label, trigger });
     }
   };
 
@@ -71,37 +73,44 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     fromId: string,
     curDomain: NavGraphNode["domain"],
     curVts: number,
-    lines: string[]
+    lines: string[],
+    trigger: string
   ) => {
     for (const raw of lines) {
-      const cmd = raw.replace(/;$/, "").trim();
+      const cmd = raw.replace(/(?:\/\/|#).*$/, "").trim().replace(/;$/, "");
       const low = cmd.toLowerCase();
 
+      // QVM preserves jumps to numbered VMGM PGCs as 8-byte DVD commands.
+      const rawMenu = /^dvd_command\(30(?:06|08)([\da-f]{4})[\da-f]{2}c00000\)$/.exec(low);
+      if (rawMenu) {
+        addEdge(fromId, `VMGM:${parseInt(rawMenu[1], 16)}`, cmd, trigger);
+        continue;
+      }
       // jump_ss_vtsm(vts, tt, menuId) or JumpSS VTSM ...
       let m = low.match(/jump_ss_vtsm\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/);
       if (m) {
-        addEdge(fromId, findVtsmByMenuId(Number(m[1]), Number(m[3])), cmd);
+        addEdge(fromId, findVtsmByMenuId(Number(m[1]), Number(m[3])), cmd, trigger);
         continue;
       }
       // call_ss_vtsm(menuId, rsm)
       m = low.match(/call_ss_vtsm\s*\(\s*(\d+)/);
       if (m) {
-        addEdge(fromId, findVtsmByMenuId(curVts || 1, Number(m[1])), cmd);
+        addEdge(fromId, findVtsmByMenuId(curVts || 1, Number(m[1])), cmd, trigger);
         continue;
       }
       // jump_ss_vmgm(menuId) / call_ss_vmgm(menuId, rsm)
       m = low.match(/(?:jump|call)_ss_vmgm\s*\(\s*(\d+)/);
       if (m) {
-        addEdge(fromId, findVmgmByMenuId(Number(m[1])), cmd);
+        addEdge(fromId, findVmgmByMenuId(Number(m[1])), cmd, trigger);
         continue;
       }
       // jump_vts_tt(ttn) / jump_vts_ptt(ttn, ptt) / JumpVTS_TT N
       m =
         low.match(/jump_vts_(?:tt|ptt)\s*\(\s*(\d+)/) ??
-        low.match(/jumpvts_(?:tt|ptt)\s+(\d+)/);
+        low.match(/jumpvts_(?:tt|ptt)\s+(?:tt=)?(\d+)/);
       if (m) {
         const ttn = Number(m[1]);
-        addEdge(fromId, `VTST:${curVts || 1}:${ttn}`, cmd);
+        addEdge(fromId, `VTST:${curVts || 1}:${ttn}`, cmd, trigger);
         continue;
       }
       // jump_tt(ttn) / JumpTT N
@@ -112,7 +121,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
         if (t) {
           const sameVtsIdx =
             project.titles.filter((x) => x.vts === t.vts).findIndex((x) => x.id === t.id) + 1;
-          addEdge(fromId, `VTST:${t.vts}:${Math.max(1, sameVtsIdx)}`, cmd);
+          addEdge(fromId, `VTST:${t.vts}:${Math.max(1, sameVtsIdx)}`, cmd, trigger);
         }
         continue;
       }
@@ -120,17 +129,26 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
       m = low.match(/link_pgcn\s*\(\s*(\d+)\s*\)/) ?? low.match(/linkpgcn\s+(\d+)/);
       if (m) {
         const pgcn = Number(m[1]);
-        if (curDomain === "VMGM") addEdge(fromId, `VMGM:${pgcn}`, cmd);
-        else if (curDomain === "VTSM") addEdge(fromId, `VTSM:${curVts || 1}:${pgcn}`, cmd);
-        else if (curDomain === "VTST") addEdge(fromId, `VTST:${curVts || 1}:${pgcn}`, cmd);
+        if (curDomain === "VMGM") addEdge(fromId, `VMGM:${pgcn}`, cmd, trigger);
+        else if (curDomain === "VTSM") addEdge(fromId, `VTSM:${curVts || 1}:${pgcn}`, cmd, trigger);
+        else if (curDomain === "VTST") addEdge(fromId, `VTST:${curVts || 1}:${pgcn}`, cmd, trigger);
         continue;
       }
       // jump_ss_fp()
       if (low.includes("jump_ss_fp") || low.includes("call_ss_fp")) {
-        addEdge(fromId, "FP", cmd);
+        addEdge(fromId, "FP", cmd, trigger);
       }
     }
   };
+
+  function parseMenuEdges(id: string, menu: QuarkProject["menus"][number], vts: number, pre: string[], post: string[]) {
+    parseCommandEdges(id, menu.domain, vts, pre, "On menu entry");
+    parseCommandEdges(id, menu.domain, vts, post, "When menu ends");
+    for (const button of menu.buttons) {
+      const name = button.label ? `Button ${button.id} · ${button.label}` : `Button ${button.id}`;
+      parseCommandEdges(id, menu.domain, vts, splitScriptLines(button.command), name);
+    }
+  }
 
   // 1. First-Play PGC
   const fpPre = splitScriptLines(project.settings.firstPlayScript);
@@ -149,7 +167,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     preQvm: project.settings.firstPlayScript || "// (no commands)",
     postQvm: "// (no commands)",
   });
-  parseCommandEdges("FP", "FP", 0, fpPre);
+  parseCommandEdges("FP", "FP", 0, fpPre, "On disc start");
 
   // 2. VMGM Menus
   vmgmMenus.forEach((menu, idx) => {
@@ -161,6 +179,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     nodes.push({
       id,
       domain: "VMGM",
+      projectId: menu.id,
       vts: 0,
       pgcn,
       label: `${menu.name} (${menuIdLabel(menu.menuId)})`,
@@ -173,7 +192,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
       preQvm: menu.preScript || "// (no commands)",
       postQvm: menu.postScript || "// (no commands)",
     });
-    parseCommandEdges(id, "VMGM", 0, [...pre, ...post, ...btnCmds]);
+    parseMenuEdges(id, menu, 0, pre, post);
   });
 
   // 3. VTSM Menus (per VTS)
@@ -187,6 +206,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
       nodes.push({
         id,
         domain: "VTSM",
+        projectId: menu.id,
         vts,
         pgcn,
         label: menu.name,
@@ -199,7 +219,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
         preQvm: menu.preScript || "// (no commands)",
         postQvm: menu.postScript || "// (no commands)",
       });
-      parseCommandEdges(id, "VTSM", vts, [...pre, ...post, ...btnCmds]);
+      parseMenuEdges(id, menu, vts, pre, post);
     });
   }
 
@@ -215,6 +235,7 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     nodes.push({
       id,
       domain: "VTST",
+      projectId: title.id,
       vts,
       pgcn,
       label: title.name,
@@ -227,7 +248,15 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
       preQvm: title.preScript || "// (no commands)",
       postQvm: title.postScript || "// (no commands)",
     });
-    parseCommandEdges(id, "VTST", vts, [...pre, ...post]);
+    parseCommandEdges(id, "VTST", vts, pre, "On title entry");
+    const ending = readEndAction(title.postScript, endActions(project, title));
+    if (ending.kind === "direct") {
+      const d = ending.action.destination;
+      if (d.kind === "title") addEdge(id, `VTST:${d.vts}:${d.title}`, "When playback ends");
+      if (d.kind === "menu") addEdge(id, d.vts ? `VTSM:${d.vts}:${d.pgcn}` : `VMGM:${d.pgcn}`, "When playback ends");
+    } else {
+      parseCommandEdges(id, "VTST", vts, post, "When playback ends");
+    }
   }
 
   return {

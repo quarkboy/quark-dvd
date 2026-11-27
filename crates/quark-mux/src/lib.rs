@@ -239,6 +239,11 @@ pub fn mux_vob_with_progress(
         v
     };
     cell_starts.retain(|&g| g < job.video_info.gops.len());
+    if cell_starts.len() > usize::from(u8::MAX) {
+        return Err(MuxError::InvalidInput(
+            "a VOB supports at most 255 cells".into(),
+        ));
+    }
 
     // Group GOPs into VOBUs (0.4s..=1.0s, breaking on cell boundaries)
     let gops = &job.video_info.gops;
@@ -279,18 +284,48 @@ pub fn mux_vob_with_progress(
         group_gops_into_vobus(gops, &cell_starts, highlights)
     };
 
+    // Finish a selected AC-3 pack across ordinary VOBU boundaries but keep
+    // independently navigable cells and the end of the title intact.
+    let mut cell_ends = vec![0; cell_starts.len()];
+    let mut end_ptm = u64::from(job.initial_ptm);
+    for (i, &(cell, start, end)) in vobu_groups.iter().enumerate() {
+        let duration = if use_timing {
+            u64::from(timing[i].ticks)
+        } else {
+            gops[start..end]
+                .iter()
+                .map(|g| u64::from(g.duration_ticks))
+                .sum::<u64>()
+                .max(3003)
+        };
+        end_ptm += duration;
+        cell_ends[usize::from(cell) - 1] = end_ptm;
+    }
     let mut vob_bytes = Vec::new();
     let mut clock = ScrClock::new(0, DVD_MUX_RATE);
     let mut pstd = PstdModel::new();
     let mut records: Vec<VobuRecord> = Vec::with_capacity(vobu_groups.len());
 
-    // Per-audio-track cursor: (next_frame_idx, next_pts_ticks)
-    let mut audio_cursors: Vec<(usize, u64)> = job
+    let mut audio_cursors: Vec<AudioCursor> = job
         .audio_tracks
         .iter()
-        .map(|_| (0usize, u64::from(job.initial_ptm)))
+        .map(|_| AudioCursor {
+            frame: 0,
+            pts: u64::from(job.initial_ptm),
+            offset: 0,
+        })
         .collect();
-    let mut spu_emitted = vec![false; job.spu_events.len()];
+    // Imports group cues by language. Schedule the physical packs in playback order.
+    let mut cues: Vec<_> = job.spu_events.iter().collect();
+    cues.sort_by_key(|ev| ev.pts_offset_ticks);
+    let mut pending_cues = cues.into_iter().peekable();
+
+    let mut initial_subp_synci = [0u32; 32];
+    for ev in &job.spu_events {
+        if usize::from(ev.stream_idx) < 32 {
+            initial_subp_synci[usize::from(ev.stream_idx)] = 0x3FFF_FFFF;
+        }
+    }
 
     let mut current_ptm: u64 = u64::from(job.initial_ptm);
     let mut previous_anchor_pts = None;
@@ -332,61 +367,59 @@ pub fn mux_vob_with_progress(
         for (i, _) in job.audio_tracks.iter().enumerate() {
             audio_synci[audio_ids.get(i).copied().map_or(i, usize::from)] = SYNCI_AUDIO_NONE;
         }
-        let mut subp_synci = [0u32; 32];
-        for ev in &job.spu_events {
-            if usize::from(ev.stream_idx) < 32 {
-                subp_synci[usize::from(ev.stream_idx)] = 0x3FFF_FFFF;
-            }
-        }
+        let mut subp_synci = initial_subp_synci;
 
-        // Emit SPU PES packs whose PTS falls inside [vobu_s_ptm, vobu_e_ptm) first
-        // so they arrive at `scr_base <= ev_pts` right after `NV_PCK`.
-        for (spu_i, ev) in job.spu_events.iter().enumerate() {
-            if spu_emitted[spu_i] {
-                continue;
-            }
-            let ev_pts = u64::from(job.initial_ptm) + ev.pts_offset_ticks;
-            if ev_pts < vobu_e_ptm {
-                spu_emitted[spu_i] = true;
-                let mut spu_pos = 0usize;
-                let mut first_spu_pack = true;
-                while spu_pos < ev.packet.len() {
-                    let pack_lbn = (vob_bytes.len() / SECTOR_SIZE) as u32;
-                    if first_spu_pack && usize::from(ev.stream_idx) < 32 {
-                        subp_synci[usize::from(ev.stream_idx)] = pack_lbn - vobu_lbn;
+        let mut emit_subpictures =
+            |deadline: u64, vob_bytes: &mut Vec<u8>, clock: &mut ScrClock, pstd: &mut PstdModel| {
+                while let Some(&ev) = pending_cues.peek() {
+                    let ev_pts = u64::from(job.initial_ptm) + ev.pts_offset_ticks;
+                    if ev_pts > deadline || ev_pts >= vobu_e_ptm {
+                        break;
                     }
-                    let (scr_base, scr_ext) = clock.scr();
-                    let sub_id = [0x20 + (ev.stream_idx & 0x1F)];
-                    let written = write_pes_pack(
-                        &mut vob_bytes,
-                        PackHeader {
-                            scr_base,
-                            scr_ext,
-                            mux_rate: DVD_MUX_RATE,
-                            stuffing_len: 0,
-                        },
-                        0xBD,
-                        Some(&sub_id),
-                        first_spu_pack.then_some((ev_pts, None)),
-                        None,
-                        &ev.packet[spu_pos..],
-                    );
-                    pstd.push_spu(scr_base, ev_pts, written);
-                    spu_pos += written;
-                    first_spu_pack = false;
-                    clock.advance_pack();
+                    pending_cues.next();
+                    let mut spu_pos = 0usize;
+                    let mut first_spu_pack = true;
+                    while spu_pos < ev.packet.len() {
+                        let pack_lbn = (vob_bytes.len() / SECTOR_SIZE) as u32;
+                        if first_spu_pack
+                            && usize::from(ev.stream_idx) < 32
+                            && subp_synci[usize::from(ev.stream_idx)] == 0x3FFF_FFFF
+                        {
+                            subp_synci[usize::from(ev.stream_idx)] = pack_lbn - vobu_lbn;
+                        }
+                        let (scr_base, scr_ext) = clock.scr();
+                        let sub_id = [0x20 + (ev.stream_idx & 0x1F)];
+                        let written = write_pes_pack(
+                            vob_bytes,
+                            PackHeader {
+                                scr_base,
+                                scr_ext,
+                                mux_rate: DVD_MUX_RATE,
+                                stuffing_len: 0,
+                            },
+                            0xBD,
+                            Some(&sub_id),
+                            first_spu_pack.then_some((ev_pts, None)),
+                            None,
+                            &ev.packet[spu_pos..],
+                        );
+                        pstd.push_spu(scr_base, ev_pts, written);
+                        spu_pos += written;
+                        first_spu_pack = false;
+                        clock.advance_pack();
+                    }
                 }
-            }
-        }
+            };
 
         // Earliest-PTS-first audio interleaver: always picks the audio track with the smallest
         // `cursor_pts` so no track's `pace_audio` ever advances `clock` past another track's PTS.
         let emit_due_audio = |vob_bytes: &mut Vec<u8>,
                               clock: &mut ScrClock,
                               pstd: &mut PstdModel,
-                              audio_cursors: &mut [(usize, u64)],
+                              audio_cursors: &mut [AudioCursor],
                               audio_synci: &mut [u16; 8],
-                              flush_all_in_vobu: bool| {
+                              flush_all_in_vobu: bool,
+                              video_deadline: u64| {
             // Leave the tail of the audio for interleaving with the next VOBU's video.
             // Forcing all of it into this VOBU can delay the next I-picture past its DTS.
             let audio_limit = if flush_all_in_vobu && gop_end < job.video_info.gops.len() {
@@ -399,8 +432,15 @@ pub fn mux_vob_with_progress(
                 // Pick the track with the earliest pending PTS inside this VOBU
                 let mut best: Option<(usize, u64)> = None;
                 for (track_idx, track) in job.audio_tracks.iter().enumerate() {
-                    let (cursor_frame, cursor_pts) = audio_cursors[track_idx];
-                    if cursor_frame >= track.info.frames.len() || cursor_pts >= audio_limit {
+                    let AudioCursor {
+                        frame: cursor_frame,
+                        pts: cursor_pts,
+                        offset,
+                    } = audio_cursors[track_idx];
+                    if cursor_frame >= track.info.frames.len()
+                        || cursor_pts >= audio_limit
+                        || cursor_pts > video_deadline
+                    {
                         continue;
                     }
                     let next_frame_len = track.info.frames[cursor_frame].len;
@@ -412,13 +452,17 @@ pub fn mux_vob_with_progress(
                         // A nearly full audio buffer can have room for just one small frame.
                         // Filling that slot immediately burns a whole sector per frame across
                         // commentary tracks. Wait for a full payload while the deadline permits.
-                        let mut batch_bytes = next_frame_len;
+                        let mut batch_bytes = next_frame_len - offset;
                         if cursor_pts > cur_scr + 2_880 {
-                            for frame in &track.info.frames[cursor_frame + 1..] {
-                                if batch_bytes + frame.len > 1950 {
-                                    break;
+                            if track.info.coding_mode == AudioCodingMode::Ac3 {
+                                batch_bytes = AC3_PACK_PAYLOAD;
+                            } else {
+                                for frame in &track.info.frames[cursor_frame + 1..] {
+                                    if batch_bytes + frame.len > 1950 {
+                                        break;
+                                    }
+                                    batch_bytes += frame.len;
                                 }
-                                batch_bytes += frame.len;
                             }
                         }
                         if space < batch_bytes {
@@ -434,7 +478,37 @@ pub fn mux_vob_with_progress(
                 };
 
                 let track = &job.audio_tracks[track_idx];
-                let (cursor_frame, cursor_pts) = &mut audio_cursors[track_idx];
+                let cursor = &mut audio_cursors[track_idx];
+                let pack_lbn = (vob_bytes.len() / SECTOR_SIZE) as u32;
+                let physical = audio_ids.get(track_idx).copied().unwrap_or(track_idx as u8);
+                if audio_synci[usize::from(physical)] == SYNCI_AUDIO_NONE {
+                    audio_synci[usize::from(physical)] = (pack_lbn - vobu_lbn) as u16;
+                }
+
+                if track.info.coding_mode == AudioCodingMode::Ac3 {
+                    let capacity = if flush_all_in_vobu {
+                        AC3_PACK_PAYLOAD
+                    } else {
+                        AC3_PACK_PAYLOAD.min(pstd.audio_space_available(track_idx, cur_scr))
+                    };
+                    emit_ac3_pack(
+                        track,
+                        physical,
+                        track_idx,
+                        cursor,
+                        cell_ends[usize::from(cell_id) - 1],
+                        capacity,
+                        vob_bytes,
+                        clock,
+                        pstd,
+                    );
+                    continue;
+                }
+                let AudioCursor {
+                    frame: cursor_frame,
+                    pts: cursor_pts,
+                    ..
+                } = cursor;
                 let first_frame_pts = *cursor_pts;
                 let max_bytes = if flush_all_in_vobu {
                     1950
@@ -467,18 +541,10 @@ pub fn mux_vob_with_progress(
                     break;
                 }
 
-                let pack_lbn = (vob_bytes.len() / SECTOR_SIZE) as u32;
-                let physical = audio_ids.get(track_idx).copied().unwrap_or(track_idx as u8);
-                if audio_synci[usize::from(physical)] == SYNCI_AUDIO_NONE {
-                    audio_synci[usize::from(physical)] = (pack_lbn - vobu_lbn) as u16;
-                }
-
                 pstd.pace_audio(track_idx, clock, payload.len());
                 let (scr_base, scr_ext) = clock.scr();
                 let (stream_id, sub_hdr): (u8, Option<Vec<u8>>) = match track.info.coding_mode {
-                    AudioCodingMode::Ac3 => {
-                        (0xBD, Some(vec![0x80 + physical, frame_count, 0x00, 0x01]))
-                    }
+                    AudioCodingMode::Ac3 => unreachable!("AC-3 packs are emitted above"),
                     AudioCodingMode::Dts => {
                         (0xBD, Some(vec![0x88 + physical, frame_count, 0x00, 0x01]))
                     }
@@ -556,8 +622,7 @@ pub fn mux_vob_with_progress(
             .first()
             .and_then(|g| g.pictures.iter().find(|p| p.coding_type == PictureType::I))
             .map_or(0, |p| p.offset + p.byte_len);
-        let mut first_video_pack = true;
-        let mut first_ref_ea = 0u32;
+        let mut pictures = Vec::new();
         let mut display_clock = vobu_s_ptm;
         for gop in &job.video_info.gops[gop_start..gop_end] {
             // temporal_reference counts pictures in display order within the GOP.
@@ -584,56 +649,71 @@ pub fn mux_vob_with_progress(
                             vobu_s_ptm.saturating_sub(u64::from(pic.duration_ticks))
                         })
                     };
-                let mut pos = if i == 0 { gop.start_offset } else { pic.offset };
-                let end = gop
-                    .pictures
-                    .get(i + 1)
-                    .map_or(gop.end_offset, |next| next.offset);
-                while pos < end {
-                    emit_due_audio(
-                        &mut vob_bytes,
-                        &mut clock,
-                        &mut pstd,
-                        &mut audio_cursors,
-                        &mut audio_synci,
-                        false,
-                    );
-                    // An unusually long sequence header may itself span multiple PES packets.
-                    let header_space = 2048 - 14 - 9 - 10 - usize::from(first_video_pack) * 3;
-                    let preamble = pos < pic.offset && pic.offset - pos + 4 > header_space;
-                    let limit = if preamble { pic.offset } else { end };
-                    let stamps = (!preamble && pos <= pic.offset)
-                        .then_some((pts, (pts != dts).then_some(dts)));
-                    if let Some(wake) =
-                        pstd.video_wait_until(clock.scr().0, (limit - pos).min(2025))
-                    {
-                        clock.advance_to_at_least(wake);
-                        continue;
-                    }
-                    let (scr_base, scr_ext) = clock.scr();
-                    let written = write_pes_pack(
-                        &mut vob_bytes,
-                        PackHeader {
-                            scr_base,
-                            scr_ext,
-                            mux_rate: DVD_MUX_RATE,
-                            stuffing_len: 0,
-                        },
-                        0xE0,
-                        None,
-                        stamps,
-                        first_video_pack.then_some((true, 232)),
-                        &job.video_data[pos..limit],
-                    );
-                    if pos < first_iframe_end {
-                        first_ref_ea = (vob_bytes.len() / SECTOR_SIZE) as u32 - 1 - vobu_lbn;
-                    }
-                    pstd.push_video(scr_base, dts, written);
-                    clock.advance_pack();
-                    first_video_pack = false;
-                    pos += written;
+                pictures.push(VideoUnit {
+                    start: if i == 0 { gop.start_offset } else { pic.offset },
+                    picture: pic.offset,
+                    end: gop
+                        .pictures
+                        .get(i + 1)
+                        .map_or(gop.end_offset, |next| next.offset),
+                    pts,
+                    dts,
+                });
+            }
+        }
+        let mut first_ref_ea = 0;
+        let mut unit = 0;
+        let mut pos = pictures.first().map_or(0, |u| u.start);
+        let mut first_video_pack = true;
+        while unit < pictures.len() {
+            let deadline = pictures[unit].dts;
+            emit_subpictures(deadline, &mut vob_bytes, &mut clock, &mut pstd);
+            let (end, stamps) = video_pack_extent(&pictures[unit..], pos, first_video_pack);
+            let needed = end - pos;
+            let blocked = pstd.video_wait_until(clock.scr().0, needed).is_some();
+            emit_due_audio(
+                &mut vob_bytes,
+                &mut clock,
+                &mut pstd,
+                &mut audio_cursors,
+                &mut audio_synci,
+                false,
+                if blocked { u64::MAX } else { deadline },
+            );
+            if let Some(wake) = pstd.video_wait_until(clock.scr().0, needed) {
+                clock.advance_to_at_least(wake);
+                continue;
+            }
+            let (scr_base, scr_ext) = clock.scr();
+            let written = write_pes_pack(
+                &mut vob_bytes,
+                PackHeader {
+                    scr_base,
+                    scr_ext,
+                    mux_rate: DVD_MUX_RATE,
+                    stuffing_len: 0,
+                },
+                0xe0,
+                None,
+                stamps,
+                first_video_pack.then_some((true, 232)),
+                &job.video_data[pos..end],
+            );
+            debug_assert_eq!(written, needed);
+            if pos < first_iframe_end {
+                first_ref_ea = (vob_bytes.len() / SECTOR_SIZE) as u32 - 1 - vobu_lbn;
+            }
+            // One pack can contain the tail of a picture and the start of another.
+            while pos < end {
+                let next = end.min(pictures[unit].end);
+                pstd.push_video(scr_base, pictures[unit].dts, next - pos);
+                pos = next;
+                if pos == pictures[unit].end {
+                    unit += 1;
                 }
             }
+            clock.advance_pack();
+            first_video_pack = false;
         }
 
         // A held still can occupy many NAV intervals without a new coded
@@ -648,6 +728,8 @@ pub fn mux_vob_with_progress(
             previous_anchor_pts = None;
         }
 
+        emit_subpictures(vobu_e_ptm, &mut vob_bytes, &mut clock, &mut pstd);
+
         // Flush any remaining audio frames belonging to this VOBU
         emit_due_audio(
             &mut vob_bytes,
@@ -656,6 +738,7 @@ pub fn mux_vob_with_progress(
             &mut audio_cursors,
             &mut audio_synci,
             true,
+            u64::MAX,
         );
 
         let last_sector = (vob_bytes.len() / SECTOR_SIZE) as u32 - 1;
@@ -877,6 +960,118 @@ fn group_gops_into_vobus(
         out.push((cell_id, start, i));
     }
     out
+}
+
+struct VideoUnit {
+    start: usize,
+    picture: usize,
+    end: usize,
+    pts: u64,
+    dts: u64,
+}
+
+// H.222.0 associates PES timestamps with the first picture start in the packet.
+// Keep whole four-byte start codes together even when several pictures fit.
+fn video_pack_extent(
+    units: &[VideoUnit],
+    pos: usize,
+    first: bool,
+) -> (usize, Option<(u64, Option<u64>)>) {
+    let capacity = SECTOR_SIZE - 14 - 9 - 3 * usize::from(first);
+    let mut end = units.last().unwrap().end.min(pos + capacity);
+    let mut stamps = None;
+    for u in units.iter().skip_while(|u| u.picture < pos) {
+        if u.picture >= end {
+            break;
+        }
+        if stamps.is_none() {
+            let dts = (u.pts != u.dts).then_some(u.dts);
+            let stamped_end = end.min(pos + capacity - if dts.is_some() { 10 } else { 5 });
+            if u.picture + 4 > stamped_end {
+                end = u.picture;
+                break;
+            }
+            end = stamped_end;
+            stamps = Some((u.pts, dts));
+        } else if u.picture + 4 > end {
+            end = u.picture;
+            break;
+        }
+    }
+    (end, stamps)
+}
+
+#[derive(Clone, Copy)]
+struct AudioCursor {
+    frame: usize,
+    pts: u64,
+    /// Bytes already emitted from this AC-3 syncframe.
+    offset: usize,
+}
+
+// Pack header, PES header with PTS and DVD private-stream audio header.
+const AC3_PACK_PAYLOAD: usize = SECTOR_SIZE - 14 - 9 - 5 - 4;
+
+#[allow(clippy::too_many_arguments)]
+fn emit_ac3_pack(
+    track: &MuxAudioTrack<'_>,
+    physical: u8,
+    track_idx: usize,
+    cursor: &mut AudioCursor,
+    limit: u64,
+    capacity: usize,
+    out: &mut Vec<u8>,
+    clock: &mut ScrClock,
+    pstd: &mut PstdModel,
+) {
+    let AudioCursor {
+        frame: frame_idx,
+        pts,
+        offset,
+    } = cursor;
+    let mut payload = Vec::with_capacity(capacity);
+    let mut arrivals = Vec::new();
+    let mut first_start = None;
+    let mut starts = 0u8;
+    while *frame_idx < track.info.frames.len() && *pts < limit && payload.len() < capacity {
+        let frame = &track.info.frames[*frame_idx];
+        if *offset == 0 {
+            first_start.get_or_insert((payload.len() as u16 + 1, *pts));
+            starts += 1;
+        }
+        let n = (frame.len - *offset).min(capacity - payload.len());
+        let start = frame.offset + *offset;
+        payload.extend_from_slice(&track.data[start..start + n]);
+        arrivals.push((*pts, n));
+        *offset += n;
+        if *offset == frame.len {
+            *offset = 0;
+            *frame_idx += 1;
+            *pts += u64::from(frame.duration_ticks);
+        }
+    }
+    pstd.pace_audio(track_idx, clock, payload.len());
+    let (scr_base, scr_ext) = clock.scr();
+    let pointer = first_start.map_or(0, |(pointer, _)| pointer).to_be_bytes();
+    let header = [0x80 + physical, starts, pointer[0], pointer[1]];
+    write_pes_pack(
+        out,
+        PackHeader {
+            scr_base,
+            scr_ext,
+            mux_rate: DVD_MUX_RATE,
+            stuffing_len: 0,
+        },
+        0xbd,
+        Some(&header),
+        first_start.map(|(_, pts)| (pts, None)),
+        None,
+        &payload,
+    );
+    for (deadline, bytes) in arrivals {
+        pstd.push_audio(track_idx, scr_base, deadline, bytes);
+    }
+    clock.advance_pack();
 }
 
 /// Writes a single 2048-byte MPEG-2 Program Stream Pack containing a PES packet + optional padding.

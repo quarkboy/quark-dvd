@@ -10,7 +10,8 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
 
 ## Workspace Architecture
 
-### Core Rust Crates (Zero External Dependencies, `unsafe_code = "forbid"`)
+### Core Rust Crates (`unsafe_code = "forbid"`)
+- **`crates/quark-audio`** — Streams prepared 48 kHz integer PCM WAV into AC-3 or MP2 using the OxideAV Rust codecs. Studio exposes Audio Encoder alongside MPEG-2 Encoder.
 - **`crates/quark-mpeg2`** — Pure-Rust ISO/IEC 13818-2 MP@ML MPEG-2 software encoder & decoder:
   - 2-pass VBR rate control, strict 224 KiB VBV compliance, Viterbi Trellis RDO quantization, per-picture Auto-VLC (Table B.14 / B.15), adaptive B-frame placement, interlaced Field-MC + Field-DCT, 3:2 soft telecine pulldown, custom & preset 8×8 quantization matrices, LumGain AQ, forced chapter I-frames, and VBR rate zones.
   - Constant-memory streaming ingest (native `.y4m`, VapourSynth `.vpy` via `vspipe`, and `.mp4`/`.mkv`/`.mov`/`.avi`/`.avs` via streaming `ffmpeg` pipe with zero temporary disk files).
@@ -18,13 +19,13 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
 - **`crates/quark-spec`** — Bit-exact binary parsers and serializers for `VIDEO_TS.IFO`, `VTS_xx_0.IFO`, `PGC`, `NV_PCK`/`PCI`/`DSI`, `SPU` subpictures, and 64-bit DVD-VM instructions.
 - **`crates/quark-es`** — Elementary stream analyzers & subtitle encoders (`.m2v`, `.ac3`, `.dts`, `.lpcm`, `.mp2`, `.sup`, `.sst`, `.son`, `.png`/`.bmp` → SPU).
 - **`crates/quark-mux`** — DVD-Video Program Stream (`.VOB`) muxer, demuxer, multi-angle interleaver, and Button-Over-Video (BOV) injector.
-- **`crates/quark-vm`** — DVD-VM assembler/compiler (`QVM` / DVD-Script), disassembler, and interactive player simulator.
+- **`crates/quark-vm`** — DVD-VM assembler/compiler (`QVM` / DVD-Script), disassembler, and interactive player simulator. [QVM syntax reference](crates/quark-vm/qvm-syntax.html).
 - **`crates/quark-ifo`** — Disc/IFO compiler, `CellTimes.txt` GOP chapter snapper, and `Get VTS Sectors` repair utility.
 - **`crates/quark-fs`** — UDF 1.02 / ISO 9660 bridge `.iso` mastering engine, DVD-9 ECC-aligned layer-break planner, and DDP 2.00 / `.mds` exporter.
 - **`crates/quark-verify`** — Standalone DVD-Video compliance verifier and P-STD hardware buffer simulator.
 - **`crates/quark-project`** — `.quark.json` project schema and full disc build orchestrator.
 - **`crates/quark-fixtures`** — Synthetic, copyright-free NTSC/PAL DVD-Video fixture generator for deterministic testing.
-- **`crates/quark-studio-bridge`** — Zero-dependency JSON IPC bridge for the desktop frontend.
+- **`crates/quark-studio-bridge`** — Rust JSON IPC bridge for the desktop frontend.
 - **`crates/quark-cli`** — Cross-platform `quark` CLI (`encode-video`, `decode-video`, `build`, `inspect`, `verify`, `probe`, `mux`, `demux`, `build-iso`, `export-ddp`, `vm-sim`, etc.).
 
 ### Desktop Studio
@@ -49,6 +50,15 @@ quark encode-video input.mov -o output.m2v \
   --standard film --aspect 16:9 --bitrate 4000 \
   --stab 4 --despot 18 --degrain 300 --sharpen 0.35 --deband 12 --limiter
 ```
+
+### Encode a DVD soundtrack
+
+```bash
+quark encode-audio surround.wav -o feature.ac3
+quark encode-audio stereo.wav -o alternate.mp2 --bitrate 256
+```
+
+Supply 48 kHz, 16-, 24-, or 32-bit integer PCM. AC-3 defaults to 96 kb/s for mono, 192 for stereo, and 448 for 5.1. A 5.1 WAV must specify its speakers in a WAVE extensible channel mask. MP2 defaults to 128 kb/s for mono and 256 for stereo. For an NTSC title with MP2, include an AC-3 or LPCM track. Choose a new output filename for each encode.
 
 ### Run Quark Studio (Desktop App)
 ```bash

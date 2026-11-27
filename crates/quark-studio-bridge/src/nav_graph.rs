@@ -186,6 +186,10 @@ fn write_pgc_node(a: &mut ArrayWriter<'_>, node: &PgcNode<'_>) {
         no.field("label", node.label.as_str());
         no.field("subtitle", node.subtitle.as_str());
         no.field("cells", node.cells);
+        if let Some(cell) = node.pgc.cell_playback.first() {
+            no.field("firstSector", cell.first_sector);
+            no.field("lastSector", cell.last_sector);
+        }
         no.field("duration", node.duration.as_str());
         no.field("pre", &pre);
         no.field("post", &post);

@@ -1,6 +1,6 @@
 //! MPEG-2 encoder bridge, quant matrix presets, external tool detection, and Line-21 CC tools.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
@@ -70,6 +70,7 @@ pub struct StudioEncodeRequest {
     pub aspect: String,
     pub target_bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
+    pub strict_mux_reserve_kbps: Option<u32>,
     pub gop_size: usize,
     pub b_frames: usize,
     pub closed_gop: bool,
@@ -205,6 +206,19 @@ impl FromJson for StudioEncodeRequest {
             aspect: v.get_str("aspect").unwrap_or("16:9").to_string(),
             target_bitrate_kbps: v.get_u64("targetBitrateKbps").unwrap_or(4500) as u32,
             max_bitrate_kbps: v.get_u64("maxBitrateKbps").unwrap_or(8500) as u32,
+            strict_mux_reserve_kbps: v
+                .get("strictMuxReserveKbps")
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .filter(|&n| n < u64::from(quark_mpeg2::encoder::DVD_TRANSPORT_KBPS))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| {
+                            "strictMuxReserveKbps must be a whole number from 0 to 10079"
+                                .to_string()
+                        })
+                })
+                .transpose()?,
             gop_size: v.get_u64("gopSize").unwrap_or(15) as usize,
             b_frames: v.get_u64("bFrames").unwrap_or(2) as usize,
             closed_gop: v.get_bool("closedGop").unwrap_or(false),
@@ -303,6 +317,7 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
             .max_bitrate_kbps
             .saturating_mul(1000)
             .clamp(500_000, 9_800_000),
+        strict_mux_reserve_kbps: req.strict_mux_reserve_kbps,
         gop_size: req.gop_size,
         b_frames: req.b_frames.min(2),
         closed_gop: req.closed_gop,
@@ -354,7 +369,13 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
         req.vspipe_path.as_deref(),
     )
     .map_err(|e| format!("open video input: {e}"))?;
-    let out_file = File::create(output_path).map_err(|e| format!("create output: {e}"))?;
+    let folder = output_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staged =
+        tempfile::NamedTempFile::new_in(folder).map_err(|e| format!("stage output: {e}"))?;
+    let out_file = staged.as_file();
     let mut writer = BufWriter::with_capacity(256 * 1024, out_file);
 
     let encoder = Mpeg2Encoder::new(cfg);
@@ -380,14 +401,17 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
             fs::read_to_string(scc_str).map_err(|e| format!("read .scc `{scc_str}`: {e}"))?;
         let track = quark_es::cc::parse_scc(&scc_text)
             .map_err(|e| format!("parse .scc `{scc_str}`: {e}"))?;
-        let raw_m2v = fs::read(output_path).map_err(|e| format!("read encoded .m2v: {e}"))?;
+        let raw_m2v = fs::read(staged.path()).map_err(|e| format!("read encoded .m2v: {e}"))?;
         let injected = quark_es::cc::inject_cc_into_mpeg2(&raw_m2v, &track)
             .map_err(|e| format!("inject Line-21 CC: {e}"))?;
-        fs::write(output_path, &injected).map_err(|e| format!("write CC .m2v: {e}"))?;
+        fs::write(staged.path(), &injected).map_err(|e| format!("write CC .m2v: {e}"))?;
         line21_cc_pairs = track.field1.len();
         final_bytes = injected.len();
     }
 
+    staged
+        .persist(output_path)
+        .map_err(|e| format!("publish encoded video: {e}"))?;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let fps = if elapsed_ms > 0.0 {
         f64::from(u32::try_from(stats.frames_encoded).unwrap_or(u32::MAX)) / (elapsed_ms / 1000.0)

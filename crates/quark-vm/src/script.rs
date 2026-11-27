@@ -25,9 +25,17 @@ enum PendingInst {
 
 /// Compiles a DVD-Script source string for a specific `VmDomain` into 64-bit `VmCommand`s.
 pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>> {
+    Ok(compile_script_mapped(source, domain)?
+        .into_iter()
+        .map(|(_, cmd)| cmd)
+        .collect())
+}
+
+/// Emits the one-based source line together with each on-disc instruction.
+pub fn compile_script_mapped(source: &str, domain: VmDomain) -> VmResult<Vec<(usize, VmCommand)>> {
     let mut aliases: HashMap<String, Reg> = HashMap::new();
     let mut labels: HashMap<String, u8> = HashMap::new();
-    let mut pending: Vec<PendingInst> = Vec::new();
+    let mut pending = Vec::new();
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
@@ -60,7 +68,10 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
                     line: line_no,
                     message: "dvd_command requires exactly 16 hexadecimal digits".into(),
                 })?;
-            pending.push(PendingInst::Encoded(VmCommand(value.to_be_bytes())));
+            pending.push((
+                line_no,
+                PendingInst::Encoded(VmCommand(value.to_be_bytes())),
+            ));
             continue;
         }
 
@@ -110,16 +121,19 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
 
         // Handle `goto <label>` (resolved in pass 2)
         if let Some(target) = action.strip_prefix("goto ") {
-            pending.push(PendingInst::GotoLabel {
-                label: target.trim().to_string(),
-                cond,
+            pending.push((
                 line_no,
-            });
+                PendingInst::GotoLabel {
+                    label: target.trim().to_string(),
+                    cond,
+                    line_no,
+                },
+            ));
             continue;
         }
 
         let inst = parse_action(action, cond, domain, &aliases, line_no)?;
-        pending.push(PendingInst::Ready(inst));
+        pending.push((line_no, PendingInst::Ready(inst)));
     }
 
     if pending.len() > MAX_PGC_COMMANDS {
@@ -133,11 +147,11 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
     }
 
     let mut out = Vec::with_capacity(pending.len());
-    for item in pending {
+    for (source_line, item) in pending {
         let inst = match item {
             PendingInst::Ready(i) => i,
             PendingInst::Encoded(command) => {
-                out.push(command);
+                out.push((source_line, command));
                 continue;
             }
             PendingInst::GotoLabel {
@@ -155,7 +169,13 @@ pub fn compile_script(source: &str, domain: VmDomain) -> VmResult<Vec<VmCommand>
                 }
             }
         };
-        out.push(encode(inst)?);
+        out.push((
+            source_line,
+            encode(inst).map_err(|e| VmError::CompileError {
+                line: source_line,
+                message: e.to_string(),
+            })?,
+        ));
     }
     Ok(out)
 }

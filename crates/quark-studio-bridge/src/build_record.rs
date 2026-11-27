@@ -42,7 +42,7 @@ fn file_state(path: &Path) -> Option<(u64, u128)> {
 
 pub(crate) fn revision(project: &QuarkProject) -> (String, u64) {
     let mut stamp = Stamp::new();
-    stamp.add(project.to_json_pretty().as_bytes());
+    stamp.add(project.disc_inputs_json().as_bytes());
     let mut paths = BTreeSet::new();
     let mut streams = Vec::new();
     for title in &project.titles {
