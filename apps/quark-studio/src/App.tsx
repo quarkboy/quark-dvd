@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_PROJECT,
-  quark,
+  type ImportDiscResult,
   type ProjectTitle,
   type NavGraphNode,
   type PreflightFinding,
   type QuarkProject,
   type ProjectTemplateInfo,
   getDefaultPaths,
-  importDisc,
   listTemplates,
   loadProjectFile,
   loadTemplate,
@@ -16,9 +15,12 @@ import {
 } from "./api/quark";
 import { FileBrowserProvider, useFileBrowser } from "./state/FileBrowserContext";
 import { ProjectProvider, useProject } from "./state/ProjectContext";
-import { ErrorBanner, Modal } from "./ui/primitives";
+import { Modal } from "./ui/primitives";
+import { ImportDiscDialog } from "./components/ImportDiscDialog";
 import { ProjectOutline } from "./components/ProjectOutline";
 import { SceneMenuDialog } from "./components/SceneMenuDialog";
+import { StudioTopBar } from "./components/StudioTopBar";
+import { TemplatesDialog } from "./components/TemplatesDialog";
 import { useDiscBuild } from "./state/useDiscBuild";
 import { BuildTestView } from "./views/BuildTestView";
 import {
@@ -321,16 +323,6 @@ function StudioShell() {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [templates, setTemplates] = useState<ProjectTemplateInfo[]>([]);
   const [importOpen, setImportOpen] = useState(false);
-  const [importSource, setImportSource] = useState("");
-  const [importTargetDir, setImportTargetDir] = useState("");
-  const [importTargetCustom, setImportTargetCustom] = useState(false);
-  const [destination, setDestination] = useState<{
-    path: string;
-    occupied: boolean;
-    projectPath: string | null;
-  } | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
   const [documentsDir, setDocumentsDir] = useState("");
 
   const [revisionCheck, setRevisionCheck] = useState<RevisionCheck | null>(null);
@@ -402,86 +394,24 @@ function StudioShell() {
     setSceneTitle(null);
   };
 
-  useEffect(() => {
-    if (!importOpen || !importTargetDir.trim()) return;
-    let live = true;
-    const path = importTargetDir.trim();
-    const timer = window.setTimeout(() => {
-      quark
-        .importDestination(path)
-        .then((info) => {
-          if (live) setDestination({ path, ...info });
-        })
-        .catch(() => {
-          if (live) setDestination(null);
-        });
-    }, 160);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [importOpen, importTargetDir]);
-  const destinationHere = destination?.path === importTargetDir.trim() ? destination : null;
-  const changeImportSource = (path: string) => {
-    setImportSource(path);
-    setImportError(null);
-    if (importTargetCustom || !documentsDir) return;
-    const pieces = path.trim().split(/[\\/]/).filter(Boolean);
-    if (pieces.at(-1)?.toUpperCase() === "VIDEO_TS") pieces.pop();
-    const slug =
-      (pieces.at(-1) || "Imported disc").replace(/\.(iso|img)$/i, "").replace(/[<>:"|?*]/g, "_") ||
-      "Imported disc";
-    const sep = documentsDir.includes("\\") ? "\\" : "/";
-    setImportTargetDir([documentsDir, "QuarkDVD", slug].join(sep));
+  const handleImportedDisc = (source: string, res: ImportDiscResult) => {
+    setProjectPath(res.projectPath);
+    replaceProject(res.project, res.projectPath);
+    setDiscPath(source);
+    setDiscPathDraft(source);
+    setImportOpen(false);
+    setActiveTab("flow");
+    setStatusMsg(
+      `Imported ${res.menusImported} menu(s), ${res.titlesImported} title(s), ${res.assetsExtracted} asset(s) -> ${res.projectPath}`
+    );
   };
-  const handleOpenImportModal = () => {
-    setImportError(null);
-    setDestination(null);
-    setImportTargetCustom(false);
-    setImportTargetDir("");
-    setImportSource("");
-    setImportOpen(true);
-  };
-  async function openExistingImport(path: string) {
-    try {
-      const existing = await loadProjectFile(path);
-      replaceProject(existing, path);
-      setProjectPath(path);
-      setImportOpen(false);
-      setActiveTab("flow");
-      setStatusMsg(`Opened ${path}`);
-    } catch (err) {
-      setImportError(String(err));
-    }
-  }
 
-  const handleRunImport = async () => {
-    if (!importSource.trim() || !importTargetDir.trim()) {
-      setImportError(
-        "Select both a source .ISO / VIDEO_TS folder and a destination project folder."
-      );
-      return;
-    }
-    setImporting(true);
-    setImportError(null);
-    setStatusMsg(`Importing ${importSource}…`);
-    try {
-      const res = await importDisc(importSource.trim(), importTargetDir.trim());
-      setProjectPath(res.projectPath);
-      replaceProject(res.project, res.projectPath);
-      setDiscPath(importSource.trim());
-      setDiscPathDraft(importSource.trim());
-      setImportOpen(false);
-      setActiveTab("flow");
-      setStatusMsg(
-        `Imported ${res.menusImported} menu(s), ${res.titlesImported} title(s), ${res.assetsExtracted} asset(s) -> ${res.projectPath}`
-      );
-    } catch (e) {
-      setImportError(String(e));
-      setStatusMsg(`Import failed: ${String(e)}`);
-    } finally {
-      setImporting(false);
-    }
+  const handleOpenExistingImport = (path: string, existing: QuarkProject) => {
+    replaceProject(existing, path);
+    setProjectPath(path);
+    setImportOpen(false);
+    setActiveTab("flow");
+    setStatusMsg(`Opened ${path}`);
   };
 
   const handleOpenTemplates = async () => {
@@ -654,90 +584,24 @@ function StudioShell() {
   };
   return (
     <div className="studio-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="#fff"
-              strokeWidth="2.5"
-            >
-              <circle cx="12" cy="12" r="9" />
-              <circle cx="12" cy="12" r="2.5" fill="#fff" />
-            </svg>
-          </span>
-          <span>QUARK DVD STUDIO</span>
-        </div>
-
-        <div className="topbar-divider" />
-
-        <div className="menu-actions">
-          <button className="menu-btn" onClick={() => guardReplacement(handleNewProject)}>
-            New
-          </button>
-          <button className="menu-btn" onClick={() => guardReplacement(handleOpenTemplates)}>
-            Templates…
-          </button>
-          <button className="menu-btn" onClick={() => guardReplacement(handleOpenImportModal)}>
-            Import Disc…
-          </button>
-          <button className="menu-btn" onClick={() => guardReplacement(handleLoadProject)}>
-            Open…
-          </button>
-          <button
-            className="menu-btn"
-            onClick={handleSaveProject}
-            title={projectPath || "Choose save location"}
-          >
-            Save{dirty ? " •" : ""}
-          </button>
-          <button className="menu-btn" disabled={!undoLabel} onClick={undo}>
-            {undoLabel ? `Undo ${undoLabel}` : "Undo"}
-          </button>
-          <button className="menu-btn" onClick={handleSaveProjectAs}>
-            Save As…
-          </button>
-          <button className="menu-btn" onClick={() => setActiveTab("build")}>
-            Build…
-          </button>
-        </div>
-
-        <div className="path-bar">
-          <div className="path-pill">
-            <span className="path-pill-label">Reference disc</span>
-            <input
-              value={discPathDraft}
-              onChange={(e) => setDiscPathDraft(e.target.value)}
-              onBlur={() => commitDiscPath(discPathDraft)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  commitDiscPath(discPathDraft);
-                }
-              }}
-              placeholder="/path/to/VIDEO_TS or disc.iso"
-            />
-            <button
-              className="secondary"
-              style={{ padding: "3px 8px", fontSize: 11 }}
-              title="Open a DVD-Video .ISO or .IMG disc image"
-              onClick={handleOpenIso}
-            >
-              ISO…
-            </button>
-            <button
-              className="secondary"
-              style={{ padding: "3px 8px", fontSize: 11 }}
-              title="Open a VIDEO_TS disc folder"
-              onClick={handleOpenVideoTsFolder}
-            >
-              Folder…
-            </button>
-          </div>
-        </div>
-      </header>
+      <StudioTopBar
+        dirty={dirty}
+        projectPath={projectPath}
+        undoLabel={undoLabel}
+        discPathDraft={discPathDraft}
+        onNew={() => guardReplacement(handleNewProject)}
+        onOpenTemplates={() => guardReplacement(handleOpenTemplates)}
+        onOpenImport={() => guardReplacement(() => setImportOpen(true))}
+        onLoadProject={() => guardReplacement(handleLoadProject)}
+        onSave={handleSaveProject}
+        onSaveAs={handleSaveProjectAs}
+        onUndo={undo}
+        onOpenBuild={() => setActiveTab("build")}
+        onDiscPathDraftChange={setDiscPathDraft}
+        onCommitDiscPath={commitDiscPath}
+        onOpenIso={handleOpenIso}
+        onOpenFolder={handleOpenVideoTsFolder}
+      />
 
       <div className={"studio-body" + (wide && outlinePinned ? " has-outline" : "")}>
         <aside className="sidebar">
@@ -1093,187 +957,21 @@ function StudioShell() {
       </footer>
 
       {templatesOpen && (
-        <Modal title="Project Templates" onClose={() => setTemplatesOpen(false)} width={620}>
-          <div style={{ display: "grid", gap: 8 }}>
-            {templates.length === 0 ? (
-              <div style={{ color: "var(--muted)", fontSize: 12 }}>No bundled templates found.</div>
-            ) : (
-              templates.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  className="inset-panel"
-                  style={{
-                    textAlign: "left",
-                    cursor: "pointer",
-                    display: "grid",
-                    gap: 4,
-                    color: "var(--text)",
-                  }}
-                  onClick={() => void handleSelectTemplate(tpl)}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
-                    <span className="badge ok">
-                      {tpl.standard} · {tpl.aspect}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4 }}>
-                    {tpl.description}
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </Modal>
+        <TemplatesDialog
+          templates={templates}
+          onSelect={(tpl) => void handleSelectTemplate(tpl)}
+          onClose={() => setTemplatesOpen(false)}
+        />
       )}
 
       {importOpen && (
-        <Modal
-          title="Import DVD-Video Disc into Project"
-          onClose={() => !importing && setImportOpen(false)}
-          width={640}
-        >
-          <div style={{ display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>
-              Demuxes all MPEG-2 video (<code>.m2v</code>), audio (<code>.ac3</code>/
-              <code>.dts</code>/<code>.mp2</code>), and subtitles (<code>.sup</code>) into a clean{" "}
-              <code>assets/</code> folder, decompiles IFO VM scripts &amp; menu buttons, and saves
-              an editable <code>project.quark.json</code>.
-            </div>
-
-            <div style={{ display: "grid", gap: 6 }}>
-              <label style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
-                Source .ISO Image or VIDEO_TS Folder
-              </label>
-              <div style={{ display: "flex", gap: 6 }}>
-                <input
-                  className="mono"
-                  style={{ flex: 1 }}
-                  value={importSource}
-                  onChange={(e) => changeImportSource(e.target.value)}
-                  placeholder="Select a .iso file or VIDEO_TS folder…"
-                  disabled={importing}
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={importing}
-                  onClick={() =>
-                    void pick({
-                      title: "Select Source DVD-Video .ISO Image",
-                      mode: "file",
-                      initialPath: importSource,
-                      filters: [{ name: "DVD-Video Disc Image", extensions: ["iso", "img"] }],
-                    }).then((p) => p && changeImportSource(p))
-                  }
-                >
-                  ISO…
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={importing}
-                  onClick={() =>
-                    void pick({
-                      title: "Select Source VIDEO_TS Folder",
-                      mode: "dir",
-                      initialPath: importSource,
-                    }).then((p) => p && changeImportSource(p))
-                  }
-                >
-                  Folder…
-                </button>
-              </div>
-            </div>
-
-            <div style={{ display: "grid", gap: 6 }}>
-              <label style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
-                Destination Project Folder
-              </label>
-              <div style={{ display: "flex", gap: 6 }}>
-                <input
-                  className="mono"
-                  style={{ flex: 1 }}
-                  value={importTargetDir}
-                  onChange={(e) => {
-                    setImportTargetCustom(true);
-                    setImportTargetDir(e.target.value);
-                    setImportError(null);
-                  }}
-                  placeholder="Destination folder for project.quark.json and assets/"
-                  disabled={importing}
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={importing}
-                  onClick={() =>
-                    void pick({
-                      title: "Select Destination Project Folder",
-                      mode: "dir",
-                      initialPath: importTargetDir || documentsDir,
-                    }).then((p) => {
-                      if (p) {
-                        setImportTargetCustom(true);
-                        setImportTargetDir(p);
-                        setImportError(null);
-                      }
-                    })
-                  }
-                >
-                  Browse…
-                </button>
-              </div>
-            </div>
-
-            {destinationHere?.occupied && (
-              <div className="inset-panel" role="status">
-                <p>
-                  This folder already contains a project or import assets. Choose a new folder for a
-                  fresh import.
-                </p>
-                {destinationHere.projectPath && (
-                  <button onClick={() => void openExistingImport(destinationHere.projectPath!)}>
-                    Open existing project
-                  </button>
-                )}
-              </div>
-            )}
-            <ErrorBanner message={importError} />
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button
-                type="button"
-                className="secondary"
-                disabled={importing}
-                onClick={() => setImportOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="primary"
-                disabled={
-                  importing ||
-                  destinationHere?.occupied ||
-                  !importSource.trim() ||
-                  !importTargetDir.trim()
-                }
-                onClick={() => void handleRunImport()}
-              >
-                {importing ? "Importing & Demuxing…" : "Import Disc"}
-              </button>
-            </div>
-          </div>
-        </Modal>
+        <ImportDiscDialog
+          documentsDir={documentsDir}
+          onClose={() => setImportOpen(false)}
+          onImported={handleImportedDisc}
+          onOpenExisting={handleOpenExistingImport}
+          onStatus={setStatusMsg}
+        />
       )}
     </div>
   );
