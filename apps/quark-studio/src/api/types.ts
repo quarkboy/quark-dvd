@@ -623,6 +623,10 @@ export interface Mpeg2EncodeRequest {
   aqStrength: number;
   twoPass: boolean;
   trellis: boolean;
+  psyTrellis?: number;
+  mbtree?: boolean;
+  jointBiMe?: boolean;
+  spectralCqm?: boolean;
   intraVlc: "auto" | "b14" | "b15";
   adaptiveBFrames: boolean;
   adaptiveMatrix: boolean;

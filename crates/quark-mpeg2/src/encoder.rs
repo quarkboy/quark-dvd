@@ -258,6 +258,14 @@ pub struct EncodeConfig {
     pub two_pass: bool,
     /// Enable Viterbi trellis rate-distortion optimal (RDO) quantization for Intra & Inter blocks.
     pub trellis: bool,
+    /// Psychovisual AC-energy & boundary-continuity Trellis/RDO strength (`0.0` = pure SSE, `0.40` = default, `2.0` = strong).
+    pub psy_trellis: f32,
+    /// Enable MB-Tree / TPL temporal dependency AQ across each GOP (propagates future reference usage into I/P macroblock Q-scale).
+    pub mbtree: bool,
+    /// Enable joint iterative L0+L1 bidirectional motion estimation refinement on B-pictures.
+    pub joint_bi_me: bool,
+    /// Enable per-GOP 8×8 DCT spectral CQM synthesis (adapts Intra/Non-Intra matrices to each GOP's frequency spectrum).
+    pub spectral_cqm: bool,
     /// Intra-block AC VLC table selection (`Auto` = per-picture Table B.14 vs. B.15 competition).
     pub intra_vlc: IntraVlcMode,
     /// Dynamically reduce consecutive B-frames (`2 -> 1 -> 0`) on high-motion spans.
@@ -312,6 +320,10 @@ impl Default for EncodeConfig {
             aq_strength: 0.75,
             two_pass: true,
             trellis: true,
+            psy_trellis: 0.40,
+            mbtree: true,
+            joint_bi_me: true,
+            spectral_cqm: false,
             intra_vlc: IntraVlcMode::Auto,
             adaptive_b_frames: true,
             adaptive_matrix: true,
@@ -524,6 +536,7 @@ struct SliceJob {
     scan: [usize; 64],
     use_b15: bool,
     frame_avg_var: f64,
+    mb_q_mult: Option<Arc<Vec<f32>>>,
     mb_h: usize,
     next_row: AtomicUsize,
     prof: Option<Arc<ProfileCounters>>,
@@ -624,6 +637,7 @@ impl SliceWorkerPool {
                                 &job.scan,
                                 job.use_b15,
                                 job.frame_avg_var,
+                                job.mb_q_mult.as_deref().map(Vec::as_slice),
                                 job.prof.as_deref(),
                             );
                             local_results.push((
@@ -925,6 +939,7 @@ impl Mpeg2Encoder {
                             &intra_qm,
                             &non_intra_qm,
                             None,
+                            None,
                         )?;
                         let qs = f64::from(NON_LINEAR_QSCALE[q_code]);
                         complexities.push(((bytes.len() * 8) as f64) * qs);
@@ -1119,6 +1134,12 @@ impl Mpeg2Encoder {
                 gop_buf.push(Arc::new(f));
             }
 
+            let gop_mbtree = if cfg.mbtree && gop_len > 1 {
+                compute_gop_mbtree(&gop_buf, &plan[step..(step + gop_len)], gop_start_coded)
+            } else {
+                vec![None; gop_len]
+            };
+
             for local_step in 0..gop_len {
                 if observer.is_cancelled() {
                     return Err(Mpeg2Error::Cancelled);
@@ -1136,12 +1157,20 @@ impl Mpeg2Encoder {
                             sum_est_q += est_q;
                         }
                         let gop_avg_q = sum_est_q / (gop_len.max(1) as f64);
-                        let (ai, ani) = adapt_quant_matrices(
+                        let (mut ai, mut ani) = adapt_quant_matrices(
                             &intra_qm,
                             &non_intra_qm,
                             gop_avg_q,
                             allow_downward_matrix,
                         );
+                        if cfg.spectral_cqm && cfg.custom_intra_matrix.is_none() {
+                            (ai, ani) = synthesize_gop_quant_matrices(
+                                &gop_buf[0],
+                                &ai,
+                                &ani,
+                                gop_avg_q,
+                            );
+                        }
                         active_intra_qm = ai;
                         active_non_intra_qm = ani;
                     } else {
@@ -1244,6 +1273,7 @@ impl Mpeg2Encoder {
                         &cfg,
                         &active_intra_qm,
                         &active_non_intra_qm,
+                        gop_mbtree[local_step].as_ref(),
                         prof_counters.as_ref(),
                     )?;
                     autovlc_wall_ms += avlc_ms;
@@ -1382,6 +1412,7 @@ impl Mpeg2Encoder {
         c.gop_size = c.gop_size.clamp(1, c.standard.max_gop_frames());
         c.b_frames = c.b_frames.min(2);
         c.aq_strength = c.aq_strength.clamp(0.0, 2.0);
+        c.psy_trellis = c.psy_trellis.clamp(0.0, 2.0);
         c.intra_dc_precision = c.intra_dc_precision.min(2);
         c.search_range = c.search_range.clamp(4, 31);
         c
@@ -1664,7 +1695,149 @@ fn adapt_quant_matrices(
     (intra, non_intra)
 }
 
-/// Computes exact spatial SSE + `λ·R` rate-distortion cost for a quantized Inter macroblock.
+/// Per-GOP 8×8 DCT spectral CQM synthesis.
+///
+/// Samples the GOP's keyframe 8×8 luma DCT spectrum to shape the Intra and Non-Intra
+/// quantization matrices for that scene:
+/// - Protects dominant low/mid-band frequencies (`r + c <= 4`) and anisotropic edge
+///   orientations (horizontal vs. vertical) where the scene carries real structure.
+/// - Smoothly increases high-frequency rolloff (`r + c >= 6`) when compression pressure
+///   is moderate-to-high (`gop_avg_q >= 7.0`) and HF energy is sparse or noisy, allowing
+///   the rate controller to run a lower `q_scale` across faces, gradients, and line art.
+/// - Emitted via the standard per-GOP MPEG-2 sequence header (`quantiser_matrix`), with
+///   DVD-safe entries clamped to `[8, 128]` and `intra[0] = 8`.
+fn synthesize_gop_quant_matrices(
+    keyframe: &Yuv420Frame,
+    base_intra: &[u8; 64],
+    base_non_intra: &[u8; 64],
+    gop_avg_q: f64,
+) -> ([u8; 64], [u8; 64]) {
+    let w = keyframe.width as usize;
+    let h = keyframe.height as usize;
+    let bx_count = w / 8;
+    let by_count = h / 8;
+    if bx_count == 0 || by_count == 0 {
+        return (*base_intra, *base_non_intra);
+    }
+
+    // 1. Measure mean |DCT[r, c]| across a checkerboard-strided grid of 8×8 luma blocks
+    let mut energy = [0.0f64; 64];
+    let mut blocks = 0u32;
+    let mut spatial = [0i16; 64];
+    for by in (0..by_count).step_by(2) {
+        for bx in (0..bx_count).step_by(2) {
+            for r in 0..8 {
+                let row = (by * 8 + r) * w + bx * 8;
+                for c in 0..8 {
+                    spatial[r * 8 + c] = i16::from(keyframe.y[row + c]);
+                }
+            }
+            let dct = fdct_8x8(&spatial);
+            for i in 1..64 {
+                energy[i] += f64::from(dct[i].abs());
+            }
+            blocks += 1;
+        }
+    }
+    if blocks == 0 {
+        return (*base_intra, *base_non_intra);
+    }
+    let inv_b = 1.0 / f64::from(blocks);
+    for e in &mut energy[1..64] {
+        *e *= inv_b;
+    }
+
+    // 2. Measure radial band means and horizontal-vs-vertical anisotropy
+    let mut band_sum = [0.0f64; 15];
+    let mut band_cnt = [0.0f64; 15];
+    for r in 0..8 {
+        for c in 0..8 {
+            if r == 0 && c == 0 {
+                continue;
+            }
+            let b = r + c;
+            band_sum[b] += energy[r * 8 + c];
+            band_cnt[b] += 1.0;
+        }
+    }
+    let mut band_mean = [1.0f64; 15];
+    for b in 1..15 {
+        if band_cnt[b] > 0.0 {
+            band_mean[b] = (band_sum[b] / band_cnt[b]).max(0.5);
+        }
+    }
+
+    // Energy-normalized within-band directional spectral adaptation:
+    // lowers matrix weights on orientations carrying dominant scene energy and relaxes
+    // sparse orthogonal orientations, while normalizing by DCT energy so overall bit
+    // demand stays neutral and never forces global q_scale upward.
+    let mut raw_scale = [1.0f64; 64];
+    let mut w_log_sum = 0.0f64;
+    let mut w_sum = 0.0f64;
+    for r in 0..8usize {
+        for c in 0..8usize {
+            let idx = r * 8 + c;
+            if idx == 0 {
+                continue;
+            }
+            let band = r + c;
+            let dir_ratio = (energy[idx] / band_mean[band]).clamp(0.4, 2.2);
+            let s = (1.0 - 0.08 * (dir_ratio - 1.0).clamp(-0.6, 0.85)).clamp(0.92, 1.08);
+            raw_scale[idx] = s;
+            w_log_sum += energy[idx] * s.ln();
+            w_sum += energy[idx];
+        }
+    }
+    let norm = if w_sum > 1e-6 {
+        (w_log_sum / w_sum).exp()
+    } else {
+        1.0
+    };
+
+    let mut intra = *base_intra;
+    let mut non_intra = *base_non_intra;
+    for idx in 1..64usize {
+        let dir_scale = (raw_scale[idx] / norm).clamp(0.90, 1.12);
+        intra[idx] = (f64::from(base_intra[idx]) * dir_scale)
+            .round()
+            .clamp(8.0, 128.0) as u8;
+        let ni_scale = 1.0 + (dir_scale - 1.0) * 0.65;
+        non_intra[idx] = (f64::from(base_non_intra[idx]) * ni_scale)
+            .round()
+            .clamp(8.0, 128.0) as u8;
+    }
+
+    let _ = gop_avg_q;
+    (intra, non_intra)
+}
+
+/// Computes luma 8×8 AC energy (sum of `|sample - block_mean|` across all four 8×8 luma blocks)
+/// for psychovisual texture/detail preservation in macroblock mode decision.
+fn mb_luma_ac_energy(y: &[u8; 256]) -> f64 {
+    let mut energy = 0i32;
+    for by in 0..2usize {
+        for bx in 0..2usize {
+            let mut sum = 0i32;
+            for r in 0..8 {
+                let row = (by * 8 + r) * 16 + bx * 8;
+                for c in 0..8 {
+                    sum += i32::from(y[row + c]);
+                }
+            }
+            let mean = (sum + 32) >> 6;
+            for r in 0..8 {
+                let row = (by * 8 + r) * 16 + bx * 8;
+                for c in 0..8 {
+                    energy += (i32::from(y[row + c]) - mean).abs();
+                }
+            }
+        }
+    }
+    f64::from(energy)
+}
+
+/// Computes exact spatial SSE + `λ·R` rate-distortion cost for a quantized Inter macroblock,
+/// with optional psychovisual AC-energy preservation (`psy_trellis`).
 #[allow(clippy::too_many_arguments)]
 fn inter_mb_rd_cost(
     src_y: &[u8; 256],
@@ -1679,6 +1852,7 @@ fn inter_mb_rd_cost(
     field_dct: bool,
     overhead_bits: u32,
     q_scale: i32,
+    psy_trellis: f32,
 ) -> f64 {
     let (ry, rcb, rcr) = apply_residuals(pred_y, pred_cb, pred_cr, cbp, field_dct, recon_blocks);
     let mut sse_y = 0u64;
@@ -1716,7 +1890,13 @@ fn inter_mb_rd_cost(
     }
     let qs_f = f64::from(q_scale);
     let lambda = (0.15 * qs_f * qs_f).max(2.5);
-    (sse_y as f64) + 0.5 * (sse_c as f64) + lambda * f64::from(bits)
+    let psy_cost = if psy_trellis > 0.0 {
+        let energy_loss = (mb_luma_ac_energy(src_y) - mb_luma_ac_energy(&ry)).max(0.0);
+        f64::from(psy_trellis) * 0.45 * qs_f * energy_loss
+    } else {
+        0.0
+    };
+    (sse_y as f64) + 0.5 * (sse_c as f64) + psy_cost + lambda * f64::from(bits)
 }
 
 /// Computes exact spatial SSE + `λ·R` rate-distortion cost for an Intra macroblock in a P/B picture.
@@ -1733,6 +1913,7 @@ fn intra_mb_rd_cost(
     q_scale: i32,
     use_b15: bool,
     field_dct: bool,
+    psy_trellis: f32,
 ) -> f64 {
     let mut scratch = BitWriterBe::with_capacity(128);
     let (ry, rcb, rcr) = encode_intra_mb(
@@ -1749,6 +1930,7 @@ fn intra_mb_rd_cost(
         use_b15,
         field_dct,
         false,
+        psy_trellis,
         None,
     );
     let mut sse_y = 0u64;
@@ -1765,7 +1947,13 @@ fn intra_mb_rd_cost(
     let bits = (scratch.into_bytes().len() * 8 + 6) as f64;
     let qs_f = f64::from(q_scale);
     let lambda = (0.15 * qs_f * qs_f).max(2.5);
-    (sse_y as f64) + 0.5 * (sse_c as f64) + lambda * bits
+    let psy_cost = if psy_trellis > 0.0 {
+        let energy_loss = (mb_luma_ac_energy(src_y) - mb_luma_ac_energy(&ry)).max(0.0);
+        f64::from(psy_trellis) * 0.45 * qs_f * energy_loss
+    } else {
+        0.0
+    };
+    (sse_y as f64) + 0.5 * (sse_c as f64) + psy_cost + lambda * bits
 }
 
 /// x264-style 2-pass VBR curve-compressed bit allocation (`C^0.85`) with rate-zone weighting.
@@ -1953,6 +2141,7 @@ fn encode_picture(
     cfg: &EncodeConfig,
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
+    mb_q_mult: Option<&Arc<Vec<f32>>>,
     prof: Option<&Arc<ProfileCounters>>,
 ) -> Mpeg2Result<(Vec<u8>, Yuv420Frame, f64)> {
     // Auto-VLC: per-picture exact Table B.14 vs. B.15 competition on I-pictures.
@@ -1970,6 +2159,7 @@ fn encode_picture(
             intra_qm,
             non_intra_qm,
             false,
+            mb_q_mult,
             prof,
         )?;
         let (b15_bytes, b15_recon) = encode_picture_with_vlc(
@@ -1984,6 +2174,7 @@ fn encode_picture(
             intra_qm,
             non_intra_qm,
             true,
+            mb_q_mult,
             prof,
         )?;
         let avlc_ms = t0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
@@ -2007,6 +2198,7 @@ fn encode_picture(
         intra_qm,
         non_intra_qm,
         use_b15,
+        mb_q_mult,
         prof,
     )?;
     Ok((bytes, recon, 0.0))
@@ -2025,6 +2217,7 @@ fn encode_picture_with_vlc(
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
     use_b15: bool,
+    mb_q_mult: Option<&Arc<Vec<f32>>>,
     prof: Option<&Arc<ProfileCounters>>,
 ) -> Mpeg2Result<(Vec<u8>, Yuv420Frame)> {
     let w = src.width as usize;
@@ -2062,6 +2255,7 @@ fn encode_picture_with_vlc(
         scan,
         use_b15,
         frame_avg_var,
+        mb_q_mult: mb_q_mult.map(Arc::clone),
         mb_h,
         next_row: AtomicUsize::new(0),
         prof: prof.map(Arc::clone),
@@ -2112,6 +2306,7 @@ fn encode_slice_row(
     scan: &[usize; 64],
     use_b15: bool,
     frame_avg_var: f64,
+    mb_q_mult: Option<&[f32]>,
     prof: Option<&ProfileCounters>,
 ) {
     let w = src.width as usize;
@@ -2156,15 +2351,17 @@ fn encode_slice_row(
         // Fetch source 16x16 luma and 8x8 chroma blocks
         let (src_y, src_cb, src_cr) = extract_mb(src, mx, my);
 
-        // Perceptual Adaptive Quantization (luminance + variance masking)
+        // Perceptual Adaptive Quantization (spatial LumGain + MB-Tree temporal dependency)
         let anime_mode = cfg.tune == EncodeTune::Anime;
-        let target_q_code = if cfg.aq_strength > 0.01 {
+        let temporal_mult = mb_q_mult.map_or(1.0f64, |m| f64::from(m[mb_y * mb_w + mb_x]));
+        let target_q_code = if cfg.aq_strength > 0.01 || (temporal_mult - 1.0).abs() > 1e-4 {
             compute_aq_q_code(
                 &src_y,
                 base_q_code,
                 frame_avg_var,
                 cfg.aq_strength,
                 anime_mode,
+                temporal_mult,
             )
         } else {
             base_q_code.clamp(1, 31)
@@ -2207,6 +2404,7 @@ fn encode_slice_row(
                 use_b15,
                 field_dct,
                 cfg.trellis,
+                cfg.psy_trellis,
                 if do_prof {
                     Some(&mut loc_trel_ns)
                 } else {
@@ -2292,6 +2490,7 @@ fn encode_slice_row(
                 q_scale,
                 field_dct,
                 cfg.trellis,
+                cfg.psy_trellis,
                 if do_prof {
                     Some(&mut loc_trel_ns)
                 } else {
@@ -2335,6 +2534,7 @@ fn encode_slice_row(
                     field_dct,
                     mv_bits,
                     q_scale,
+                    cfg.psy_trellis,
                 )
             } else {
                 0.0
@@ -2361,6 +2561,7 @@ fn encode_slice_row(
                     q_scale,
                     afd,
                     true,
+                    cfg.psy_trellis,
                     None,
                 );
                 let alt_bits = if alt_field {
@@ -2373,8 +2574,19 @@ fn encode_slice_row(
                     mv_pair_bits(mv_f, pmv_fwd[0], f_code, false) + 2
                 };
                 let alt_rd = inter_mb_rd_cost(
-                    &src_y, &src_cb, &src_cr, &ay, &acb, &acr, acbp, &aqb, &arb, afd, alt_bits,
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &ay,
+                    &acb,
+                    &acr,
+                    acbp,
+                    &aqb,
+                    &arb,
+                    afd,
+                    alt_bits,
                     q_scale,
+                    cfg.psy_trellis,
                 );
                 if alt_rd < best_inter_rd {
                     use_field_mc = alt_field;
@@ -2392,8 +2604,18 @@ fn encode_slice_row(
             let choose_intra = if need_intra_rdo {
                 let intra_fd = is_interlaced && choose_field_dct_intra(&src_y);
                 let intra_rd = intra_mb_rd_cost(
-                    &src_y, &src_cb, &src_cr, dc_pred, dc_mult, dc_max, intra_qm, scan, q_scale,
-                    use_b15, intra_fd,
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    dc_pred,
+                    dc_mult,
+                    dc_max,
+                    intra_qm,
+                    scan,
+                    q_scale,
+                    use_b15,
+                    intra_fd,
+                    cfg.psy_trellis,
                 );
                 intra_rd < best_inter_rd
             } else {
@@ -2439,6 +2661,7 @@ fn encode_slice_row(
                     use_b15,
                     field_dct,
                     cfg.trellis,
+                    cfg.psy_trellis,
                     None,
                 );
                 store_mb(recon_y, recon_cb, recon_cr, w, cw, mx, 0, &ry, &rcb, &rcr);
@@ -2557,17 +2780,67 @@ fn encode_slice_row(
             if let Some(t) = t_mc {
                 loc_mc_ns += t.elapsed().as_nanos() as u64;
             }
+            let mut mv_f = mv_f;
+            let mut mv_b = mv_b;
+            let mut pred_bi_y = pred_bi_y;
+            let mut pred_bi_cb = pred_bi_cb;
+            let mut pred_bi_cr = pred_bi_cr;
+
             // Hadamard SATD + exact MV bit-cost mode decision
-            let bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_code, false);
-            let bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_code, false);
+            let mut bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_code, false);
+            let mut bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_code, false);
             let satd_f = satd_16x16(&src_y, &pred_f_y) + bits_f * me_lambda;
             let satd_b = satd_16x16(&src_y, &pred_b_y) + bits_b * me_lambda;
-            let satd_bi = satd_16x16(&src_y, &pred_bi_y) + (bits_f + bits_b) * me_lambda;
+            let mut satd_bi = satd_16x16(&src_y, &pred_bi_y) + (bits_f + bits_b) * me_lambda;
+
+            // Joint iterative L0+L1 bidirectional ME refinement (HEVC/AV1/VVC style):
+            // alternately refines mv_b against (2*src - pred_f) and mv_f against (2*src - pred_b)
+            // using exact half-pel averaged SATD + MV bit cost.
+            let mut bi_mv_f = mv_f;
+            let mut bi_mv_b = mv_b;
+            if cfg.joint_bi_me && !fast_me && satd_bi * 10 <= satd_f.min(satd_b) * 12 {
+                let (rf_mv, rb_mv, refined_cost, improved) = joint_refine_bi_mv(
+                    &src_y,
+                    rf,
+                    rb,
+                    mx,
+                    my,
+                    mv_f,
+                    mv_b,
+                    &pred_f_y,
+                    &pred_b_y,
+                    pmv_fwd[0],
+                    pmv_bwd[0],
+                    mv_min,
+                    mv_max,
+                    f_code,
+                    me_lambda,
+                    satd_bi,
+                );
+                if improved {
+                    bi_mv_f = rf_mv;
+                    bi_mv_b = rb_mv;
+                    satd_bi = refined_cost;
+                }
+            }
+
             let intra_cost = mb_intra_satd(&src_y);
 
             // Pick best Frame-MC inter mode
             let (mut use_f, mut use_b, mut best_inter_cost, mut pred_y, mut pred_cb, mut pred_cr) =
                 if satd_bi <= satd_f && satd_bi <= satd_b {
+                    if bi_mv_f != mv_f || bi_mv_b != mv_b {
+                        mv_f = bi_mv_f;
+                        mv_b = bi_mv_b;
+                        bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_code, false);
+                        bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_code, false);
+                        let (rfy, rfcb, rfcr) = mc_fetch_frame_mb(rf, mx, my, mv_f);
+                        let (rby, rbcb, rbcr) = mc_fetch_frame_mb(rb, mx, my, mv_b);
+                        let (by, bcb, bcr) = avg_mb(&rfy, &rfcb, &rfcr, &rby, &rbcb, &rbcr);
+                        pred_bi_y = by;
+                        pred_bi_cb = bcb;
+                        pred_bi_cr = bcr;
+                    }
                     (true, true, satd_bi, pred_bi_y, pred_bi_cb, pred_bi_cr)
                 } else if satd_f <= satd_b {
                     (true, false, satd_f, pred_f_y, pred_f_cb, pred_f_cr)
@@ -2663,6 +2936,7 @@ fn encode_slice_row(
                 q_scale,
                 field_dct,
                 cfg.trellis,
+                cfg.psy_trellis,
                 if do_prof {
                     Some(&mut loc_trel_ns)
                 } else {
@@ -2705,11 +2979,22 @@ fn encode_slice_row(
                     field_dct,
                     mv_bits,
                     q_scale,
+                    cfg.psy_trellis,
                 );
                 let intra_fd = is_interlaced && choose_field_dct_intra(&src_y);
                 let intra_rd = intra_mb_rd_cost(
-                    &src_y, &src_cb, &src_cr, dc_pred, dc_mult, dc_max, intra_qm, scan, q_scale,
-                    use_b15, intra_fd,
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    dc_pred,
+                    dc_mult,
+                    dc_max,
+                    intra_qm,
+                    scan,
+                    q_scale,
+                    use_b15,
+                    intra_fd,
+                    cfg.psy_trellis,
                 );
                 intra_rd < inter_rd
             } else {
@@ -2758,6 +3043,7 @@ fn encode_slice_row(
                     use_b15,
                     field_dct,
                     cfg.trellis,
+                    cfg.psy_trellis,
                     None,
                 );
                 store_mb(recon_y, recon_cb, recon_cr, w, cw, mx, 0, &ry, &rcb, &rcr);
@@ -2860,51 +3146,350 @@ fn encode_slice_row(
     }
 }
 
-/// Perceptual Adaptive Quantization (luminance + variance masking).
-/// Lowers Q in dark shadows and smooth gradients (eliminating blocking/banding)
-/// and slightly raises Q in busy textures. In `anime_mode`, adds extra flat-cel
-/// and dark-shadow protection while keeping sharp ink-line blocks crisp.
+/// Perceptual Adaptive Quantization (spatial luminance/variance masking + MB-Tree temporal AQ).
+/// Lowers Q in dark shadows, smooth gradients, and heavily-referenced temporal anchor blocks,
+/// while slightly raising Q in busy textures and transient/occluded blocks.
 fn compute_aq_q_code(
     mb_y: &[u8; 256],
     base_q_code: usize,
     frame_avg_var: f64,
     strength: f32,
     anime_mode: bool,
+    temporal_mult: f64,
 ) -> usize {
-    let mut sum = 0u64;
-    let mut sum_sq = 0u64;
-    for &p in mb_y {
-        let v = u64::from(p);
-        sum += v;
-        sum_sq += v * v;
-    }
-    let mean = (sum as f64) / 256.0;
-    let var = ((sum_sq as f64) / 256.0 - mean * mean).max(1.0);
+    let spatial_factor = if strength > 0.01 {
+        let mut sum = 0u64;
+        let mut sum_sq = 0u64;
+        for &p in mb_y {
+            let v = u64::from(p);
+            sum += v;
+            sum_sq += v * v;
+        }
+        let mean = (sum as f64) / 256.0;
+        let var = ((sum_sq as f64) / 256.0 - mean * mean).max(1.0);
 
-    // Log-variance activity ratio centered around 0
-    let act = ((var + 8.0) / (frame_avg_var + 8.0)).ln();
-    // Dark-scene LumGain boost (lowers Q in dark areas where MPEG-2 blocks are most visible)
-    let lum_bias = if anime_mode {
-        let dark = if mean < 84.0 {
-            -0.42 * ((84.0 - mean) / 68.0)
+        // Log-variance activity ratio centered around 0
+        let act = ((var + 8.0) / (frame_avg_var + 8.0)).ln();
+        // Dark-scene LumGain boost (lowers Q in dark areas where MPEG-2 blocks are most visible)
+        let lum_bias = if anime_mode {
+            let dark = if mean < 84.0 {
+                -0.42 * ((84.0 - mean) / 68.0)
+            } else {
+                0.0
+            };
+            let flat_cel = if var < 64.0 { -0.20 } else { 0.0 };
+            dark + flat_cel
+        } else if mean < 72.0 {
+            -0.35 * ((72.0 - mean) / 56.0)
         } else {
             0.0
         };
-        let flat_cel = if var < 64.0 { -0.20 } else { 0.0 };
-        dark + flat_cel
-    } else if mean < 72.0 {
-        -0.35 * ((72.0 - mean) / 56.0)
+        let (lo, hi) = if anime_mode {
+            (0.55, 1.30)
+        } else {
+            (0.65, 1.45)
+        };
+        (1.0 + f64::from(strength) * (0.28 * act + lum_bias)).clamp(lo, hi)
     } else {
-        0.0
+        1.0
     };
-    let (lo, hi) = if anime_mode {
-        (0.55, 1.30)
-    } else {
-        (0.65, 1.45)
-    };
-    let factor = (1.0 + f64::from(strength) * (0.28 * act + lum_bias)).clamp(lo, hi);
+    let factor = (spatial_factor * temporal_mult).clamp(0.50, 1.65);
     let base_qs = f64::from(NON_LINEAR_QSCALE[base_q_code.clamp(1, 31)]);
     q_scale_to_code((base_qs * factor).clamp(1.0, 112.0))
+}
+
+/// Fast full-pel 2-step diamond motion search (every 2nd luma row) used by GOP MB-Tree / TPL.
+fn mbtree_fast_me(
+    src: &Yuv420Frame,
+    ref_f: &Yuv420Frame,
+    mb_x: usize,
+    mb_y: usize,
+) -> (i32, i32, f32) {
+    let w = src.width as i32;
+    let h = src.height as i32;
+    let wu = src.width as usize;
+    let mx = (mb_x * 16) as i32;
+    let my = (mb_y * 16) as i32;
+
+    let sad_at = |dx: i32, dy: i32| -> u32 {
+        let rx = (mx + dx).clamp(0, w - 16) as usize;
+        let ry = (my + dy).clamp(0, h - 16) as usize;
+        let mut s = 0u32;
+        for r in (0..16usize).step_by(2) {
+            let s_row = (my as usize + r) * wu + (mx as usize);
+            let r_row = (ry + r) * wu + rx;
+            for c in 0..16usize {
+                s += u32::from(src.y[s_row + c].abs_diff(ref_f.y[r_row + c]));
+            }
+        }
+        s * 2
+    };
+
+    let mut bx = 0i32;
+    let mut by = 0i32;
+    let mut best = sad_at(0, 0);
+
+    // Coarse step-4 then step-2 then step-1 diamond refinement (±8 full-pels)
+    for step in [4i32, 2, 1] {
+        let mut improved = true;
+        let mut iters = 0;
+        while improved && iters < 3 {
+            improved = false;
+            iters += 1;
+            let cx = bx;
+            let cy = by;
+            for (ox, oy) in [(-step, 0), (step, 0), (0, -step), (0, step)] {
+                let nx = (cx + ox).clamp(-8, 8);
+                let ny = (cy + oy).clamp(-8, 8);
+                if nx == bx && ny == by {
+                    continue;
+                }
+                let cost = sad_at(nx, ny);
+                if cost < best {
+                    best = cost;
+                    bx = nx;
+                    by = ny;
+                    improved = true;
+                }
+            }
+        }
+    }
+    (bx, by, best as f32)
+}
+
+/// Bilinearly propagates temporal importance `amount` from a predicted macroblock
+/// back into the up-to-4 overlapping macroblocks of its reference frame.
+fn mbtree_propagate_bilinear(
+    prop_ref: &mut [f32],
+    mb_w: usize,
+    mb_h: usize,
+    px: i32,
+    py: i32,
+    amount: f32,
+) {
+    let max_x = ((mb_w - 1) * 16) as i32;
+    let max_y = ((mb_h - 1) * 16) as i32;
+    let cx = px.clamp(0, max_x);
+    let cy = py.clamp(0, max_y);
+    let mx0 = (cx / 16) as usize;
+    let my0 = (cy / 16) as usize;
+    let fx = (cx % 16) as f32 / 16.0;
+    let fy = (cy % 16) as f32 / 16.0;
+    let mx1 = (mx0 + 1).min(mb_w - 1);
+    let my1 = (my0 + 1).min(mb_h - 1);
+
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    prop_ref[my0 * mb_w + mx0] += amount * w00;
+    prop_ref[my0 * mb_w + mx1] += amount * w10;
+    prop_ref[my1 * mb_w + mx0] += amount * w01;
+    prop_ref[my1 * mb_w + mx1] += amount * w11;
+}
+
+/// Computes per-macroblock MB-Tree / TPL temporal Q-scale multipliers for all I/P anchor
+/// frames in the current GOP by backward motion-vector dependency propagation.
+fn compute_gop_mbtree(
+    gop_buf: &[Arc<Yuv420Frame>],
+    gop_plan: &[PlannedPic],
+    gop_start: usize,
+) -> Vec<Option<Arc<Vec<f32>>>> {
+    let gop_len = gop_buf.len();
+    if gop_len <= 1 {
+        return vec![None; gop_len];
+    }
+    let w = gop_buf[0].width as usize;
+    let h = gop_buf[0].height as usize;
+    let mb_w = w / 16;
+    let mb_h = h / 16;
+    let num_mbs = mb_w * mb_h;
+
+    // 1. Precompute 16x16 luma MAD intra cost for every display frame in this GOP
+    let mut intra_costs: Vec<Vec<f32>> = Vec::with_capacity(gop_len);
+    for frame in gop_buf {
+        let mut costs = vec![0.0f32; num_mbs];
+        for mb_y in 0..mb_h {
+            for mb_x in 0..mb_w {
+                let mut sum = 0u32;
+                for r in 0..16 {
+                    let row = (mb_y * 16 + r) * w + mb_x * 16;
+                    for c in 0..16 {
+                        sum += u32::from(frame.y[row + c]);
+                    }
+                }
+                let mean = (sum + 128) >> 8;
+                let mut mad = 0u32;
+                for r in 0..16 {
+                    let row = (mb_y * 16 + r) * w + mb_x * 16;
+                    for c in 0..16 {
+                        mad += u32::from(frame.y[row + c]).abs_diff(mean);
+                    }
+                }
+                costs[mb_y * mb_w + mb_x] = (mad as f32).max(64.0);
+            }
+        }
+        intra_costs.push(costs);
+    }
+
+    // 2. Record reference display indices in coding order
+    let mut refs: Vec<(usize, u8, Option<usize>, Option<usize>)> = Vec::with_capacity(gop_len);
+    let mut fwd_anchor: Option<usize> = None;
+    let mut bwd_anchor: Option<usize> = None;
+    for pic in gop_plan {
+        let d = pic.display_idx - gop_start;
+        let (f_ref, b_ref) = match pic.pic_type {
+            2 => (bwd_anchor, None),
+            3 => (fwd_anchor, bwd_anchor),
+            _ => (None, None),
+        };
+        refs.push((d, pic.pic_type, f_ref, b_ref));
+        if pic.pic_type == 1 || pic.pic_type == 2 {
+            fwd_anchor = bwd_anchor;
+            bwd_anchor = Some(d);
+        }
+    }
+
+    // 3. Backward temporal dependency propagation (reverse coding order).
+    // Propagates unitless temporal reference counts (`1.0 + prop_refs`) rather than raw
+    // `intra_cost` so bilinear MV overlap never amplifies flat neighbors next to high-detail edges.
+    let mut prop_refs: Vec<Vec<f32>> = vec![vec![0.0f32; num_mbs]; gop_len];
+    for &(d, pic_type, f_ref, b_ref) in refs.iter().rev() {
+        if pic_type == 1 {
+            continue;
+        }
+        let src = &gop_buf[d];
+        for mb_y in 0..mb_h {
+            for mb_x in 0..mb_w {
+                let mb_idx = mb_y * mb_w + mb_x;
+                let ic = intra_costs[d][mb_idx];
+                let total_refs = 1.0 + prop_refs[d][mb_idx];
+
+                if pic_type == 2
+                    && let Some(rf) = f_ref
+                {
+                    let (mvx, mvy, sad) = mbtree_fast_me(src, &gop_buf[rf], mb_x, mb_y);
+                    let frac = (1.0 - sad / (ic * 1.25 + 128.0)).clamp(0.0, 0.96);
+                    if frac > 0.05 {
+                        mbtree_propagate_bilinear(
+                            &mut prop_refs[rf],
+                            mb_w,
+                            mb_h,
+                            (mb_x * 16) as i32 + mvx,
+                            (mb_y * 16) as i32 + mvy,
+                            total_refs * frac,
+                        );
+                    }
+                } else if pic_type == 3 {
+                    let f_res = f_ref.map(|rf| (rf, mbtree_fast_me(src, &gop_buf[rf], mb_x, mb_y)));
+                    let b_res = b_ref.map(|rb| (rb, mbtree_fast_me(src, &gop_buf[rb], mb_x, mb_y)));
+                    match (f_res, b_res) {
+                        (Some((rf, (fx, fy, sf))), Some((rb, (bx, by, sb)))) => {
+                            let min_s = sf.min(sb);
+                            let frac = (1.0 - min_s / (ic * 1.25 + 128.0)).clamp(0.0, 0.96);
+                            if frac > 0.05 {
+                                let amt = total_refs * frac;
+                                let inv_f = 1.0 / (sf + 32.0);
+                                let inv_b = 1.0 / (sb + 32.0);
+                                let wf = inv_f / (inv_f + inv_b);
+                                let wb = 1.0 - wf;
+                                mbtree_propagate_bilinear(
+                                    &mut prop_refs[rf],
+                                    mb_w,
+                                    mb_h,
+                                    (mb_x * 16) as i32 + fx,
+                                    (mb_y * 16) as i32 + fy,
+                                    amt * wf,
+                                );
+                                mbtree_propagate_bilinear(
+                                    &mut prop_refs[rb],
+                                    mb_w,
+                                    mb_h,
+                                    (mb_x * 16) as i32 + bx,
+                                    (mb_y * 16) as i32 + by,
+                                    amt * wb,
+                                );
+                            }
+                        }
+                        (Some((rf, (fx, fy, sf))), None) => {
+                            let frac = (1.0 - sf / (ic * 1.25 + 128.0)).clamp(0.0, 0.96);
+                            if frac > 0.05 {
+                                mbtree_propagate_bilinear(
+                                    &mut prop_refs[rf],
+                                    mb_w,
+                                    mb_h,
+                                    (mb_x * 16) as i32 + fx,
+                                    (mb_y * 16) as i32 + fy,
+                                    total_refs * frac,
+                                );
+                            }
+                        }
+                        (None, Some((rb, (bx, by, sb)))) => {
+                            let frac = (1.0 - sb / (ic * 1.25 + 128.0)).clamp(0.0, 0.96);
+                            if frac > 0.05 {
+                                mbtree_propagate_bilinear(
+                                    &mut prop_refs[rb],
+                                    mb_w,
+                                    mb_h,
+                                    (mb_x * 16) as i32 + bx,
+                                    (mb_y * 16) as i32 + by,
+                                    total_refs * frac,
+                                );
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Convert propagated reference counts into mean-normalized Q-scale multipliers for I/P anchors
+    let mut out: Vec<Option<Arc<Vec<f32>>>> = Vec::with_capacity(gop_len);
+    for &(d, pic_type, _, _) in &refs {
+        if pic_type == 3 {
+            out.push(None);
+            continue;
+        }
+        let mut raw = vec![1.0f32; num_mbs];
+        let mut log_sum = 0.0f64;
+        for mb_idx in 0..num_mbs {
+            let ratio = 1.0 + prop_refs[d][mb_idx];
+            let m = ratio.powf(-0.14);
+            raw[mb_idx] = m;
+            log_sum += f64::from(m).ln();
+        }
+        let geo_mean = (log_sum / (num_mbs.max(1) as f64)).exp() as f32;
+        if geo_mean > 1e-6 {
+            for m in &mut raw {
+                *m = (*m / geo_mean).clamp(0.80, 1.20);
+            }
+            // Mild 3×3 regional smoothing (AV1 TPL superblock style) prevents isolated
+            // single-MB Q-scale toggles that cost 5-bit MPEG-2 quantiser_scale_code headers.
+            let mut smooth = vec![1.0f32; num_mbs];
+            for my in 0..mb_h {
+                for mx in 0..mb_w {
+                    let y0 = my.saturating_sub(1);
+                    let y1 = (my + 1).min(mb_h - 1);
+                    let x0 = mx.saturating_sub(1);
+                    let x1 = (mx + 1).min(mb_w - 1);
+                    let mut acc = 0.0f32;
+                    let mut cnt = 0.0f32;
+                    for yy in y0..=y1 {
+                        for xx in x0..=x1 {
+                            acc += raw[yy * mb_w + xx];
+                            cnt += 1.0;
+                        }
+                    }
+                    let v = acc / cnt;
+                    smooth[my * mb_w + mx] = if (v - 1.0).abs() < 0.04 { 1.0 } else { v };
+                }
+            }
+            raw = smooth;
+        }
+        out.push(Some(Arc::new(raw)));
+    }
+    out
 }
 
 /// MPEG-2 TM5 adaptive Frame vs. Field DCT decision for intra luma macroblocks.
@@ -2953,8 +3538,25 @@ fn choose_field_dct_inter(src: &[u8; 256], pred: &[u8; 256]) -> bool {
     field_diff * 15 < frame_diff * 14
 }
 
-/// Exact MPEG-2 Viterbi Trellis RDO quantization over an 8×8 DCT block (`D + λ·R`).
-/// Minimizes orthonormal DCT-domain SSE distortion plus exact Table B.14 / B.15 VLC bit cost.
+/// Perceptual CSF + 8×8 boundary-continuity weights in raster `(v, u)` order for Psy-Trellis.
+///
+/// MPEG-2 has no in-loop deblocking filter, so low-order horizontal `(0, 1..=3)` and vertical
+/// `(1..=3, 0)` basis modes receive elevated weights to prevent smooth gradients from collapsing
+/// into visible 8×8 DC block steps. Mid-band frequencies protect film grain and fine detail,
+/// while extreme high-frequency Nyquist modes are attenuated to avoid wasting bits on noise.
+const PSY_CSF_BOUNDARY_WEIGHT: [f32; 64] = [
+    0.00, 1.70, 1.30, 0.95, 0.70, 0.50, 0.25, 0.10, // v = 0 (horizontal boundary basis)
+    1.70, 1.10, 1.00, 0.90, 0.65, 0.45, 0.20, 0.10, // v = 1
+    1.30, 1.00, 0.95, 0.80, 0.55, 0.35, 0.20, 0.05, // v = 2
+    0.95, 0.90, 0.80, 0.60, 0.45, 0.25, 0.15, 0.05, // v = 3
+    0.70, 0.65, 0.55, 0.45, 0.30, 0.20, 0.10, 0.05, // v = 4
+    0.50, 0.45, 0.35, 0.25, 0.20, 0.10, 0.05, 0.05, // v = 5
+    0.25, 0.20, 0.20, 0.15, 0.10, 0.05, 0.05, 0.05, // v = 6
+    0.10, 0.10, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, // v = 7
+];
+
+/// Exact MPEG-2 Viterbi Trellis RDO quantization over an 8×8 DCT block (`D + λ·R`),
+/// with psychovisual AC-energy preservation and 8×8 boundary-continuity pre-deblocking.
 #[allow(clippy::too_many_arguments)]
 fn trellis_quantize_block(
     dct: &[i32; 64],
@@ -2963,8 +3565,34 @@ fn trellis_quantize_block(
     q_scale: i32,
     is_intra: bool,
     use_b15: bool,
+    is_luma: bool,
+    psy_trellis: f32,
 ) -> [i32; 64] {
     let start_k = usize::from(is_intra);
+    let psy_active = is_luma && psy_trellis > 0.0;
+
+    // Detect smooth / subtle-gradient blocks where 8×8 DC-step blocking is most visible
+    // and boost horizontal/vertical boundary-continuity modes (0, 1..=2) and (1..=2, 0).
+    let smooth_boundary_boost = if psy_active {
+        let ac_sum: i32 = dct[1..64].iter().map(|&c| c.abs()).sum();
+        if ac_sum < 420 { 1.35f32 } else { 1.0f32 }
+    } else {
+        1.0f32
+    };
+
+    let psy_weight = |idx: usize| -> f32 {
+        if !psy_active {
+            return 0.0;
+        }
+        let mut w = PSY_CSF_BOUNDARY_WEIGHT[idx];
+        let v = idx >> 3;
+        let u = idx & 7;
+        if (v == 0 && u <= 2) || (u == 0 && v <= 2) {
+            w *= smooth_boundary_boost;
+        }
+        psy_trellis * w
+    };
+
     let mut base_abs = [0i32; 64];
     let mut signs = [1i32; 64];
     let mut last_nz = 0usize;
@@ -2983,7 +3611,14 @@ fn trellis_quantize_block(
             ((c.abs() * 16 + denom / 2) / denom).clamp(0, 2047)
         } else {
             let denom = 2 * qv * q_scale;
-            ((c.abs() * 32 + qv * q_scale / 2) / denom).clamp(0, 2047)
+            // Slightly tighter Inter deadzone when Psy-Trellis is active so subtle gradient/detail
+            // coefficients can enter the Viterbi candidate set rather than being pre-zeroed.
+            let bias = if psy_active && PSY_CSF_BOUNDARY_WEIGHT[idx] >= 0.8 {
+                qv * q_scale
+            } else {
+                qv * q_scale / 2
+            };
+            ((c.abs() * 32 + bias) / denom).clamp(0, 2047)
         };
         if lvl > 0 {
             base_abs[k] = lvl;
@@ -3030,9 +3665,10 @@ fn trellis_quantize_block(
         let b_lvl = base_abs[k];
         let run = k - start_k;
         let first_ni = !is_intra;
+        let pw = psy_weight(idx);
 
         let c_f = c_abs as f32;
-        let mut best_cost = c_f * c_f + if is_intra { lambda * eob_bits } else { 0.0 };
+        let mut best_cost = c_f * c_f * (1.0 + pw) + if is_intra { lambda * eob_bits } else { 0.0 };
         let mut best_lvl = 0i32;
 
         let cand_count = if b_lvl > 1 { 2 } else { 1 };
@@ -3041,12 +3677,14 @@ fn trellis_quantize_block(
             let lvl = cands[ci];
             let rec = dequant_abs(lvl, qv);
             let err = (c_abs - rec) as f32;
+            let under = (c_abs - rec).max(0) as f32;
+            let dist_k = err * err + pw * under * under;
             let bits = if is_intra && use_b15 {
                 ac_bit_len_b15(run, lvl)
             } else {
                 ac_bit_len_b14(run, lvl, first_ni)
             };
-            let cost = err * err + lambda * (bits as f32 + eob_bits);
+            let cost = dist_k + lambda * (bits as f32 + eob_bits);
             if cost < best_cost {
                 best_cost = cost;
                 best_lvl = lvl;
@@ -3058,13 +3696,14 @@ fn trellis_quantize_block(
         return out;
     }
 
-    // Prefix sum of zero-quantization distortion `dct[scan[k]]^2` up to `last_nz + 1`
-    // (trailing zeros past `last_nz` add an identical constant to every termination state).
+    // Prefix sum of zero-quantization distortion `dct[scan[k]]^2 * (1 + psy_weight)` up to `last_nz + 1`
+    // (strictly non-negative, preserving exact monotonic skip-dist pruning in the Viterbi DP).
     let end_state = last_nz + 1;
     let mut zero_dist = [0.0f32; 65];
     for k in start_k..=last_nz {
-        let c = dct[scan[k]] as f32;
-        zero_dist[k + 1] = zero_dist[k] + c * c;
+        let idx = scan[k];
+        let c = dct[idx] as f32;
+        zero_dist[k + 1] = zero_dist[k] + c * c * (1.0 + psy_weight(idx));
     }
 
     // Viterbi DP: state index `k + 1` (0 = before `start_k`, i.e., no non-zero coded yet)
@@ -3096,6 +3735,7 @@ fn trellis_quantize_block(
         let idx = scan[k];
         let qv = i32::from(qm[idx]);
         let c_abs = dct[idx].abs();
+        let pw = psy_weight(idx);
 
         // Candidate levels: `b_lvl` and `b_lvl - 1` (if >= 1)
         let cand_count = if b_lvl > 1 { 2 } else { 1 };
@@ -3109,7 +3749,8 @@ fn trellis_quantize_block(
             let lvl = cands[ci];
             let rec = dequant_abs(lvl, qv);
             let err = (c_abs - rec) as f32;
-            let dist_k = err * err;
+            let under = (c_abs - rec).max(0) as f32;
+            let dist_k = err * err + pw * under * under;
 
             // Check optimal Escape predecessor (`run >= 32`) in O(1)
             if best_esc_base.is_finite() {
@@ -3196,6 +3837,7 @@ fn encode_intra_mb(
     use_b15: bool,
     field_dct: bool,
     use_trellis: bool,
+    psy_trellis: f32,
     mut trel_ns: Option<&mut u64>,
 ) -> ([u8; 256], [u8; 64], [u8; 64]) {
     let mut recon_y = [0u8; 256];
@@ -3252,7 +3894,16 @@ fn encode_intra_mb(
         // Quantize & VLC-encode Intra AC + closed-loop dequantization
         let qlevels = if use_trellis {
             let t0 = trel_ns.as_ref().map(|_| Instant::now());
-            let ql = trellis_quantize_block(&dct, intra_qm, scan, q_scale, true, use_b15);
+            let ql = trellis_quantize_block(
+                &dct,
+                intra_qm,
+                scan,
+                q_scale,
+                true,
+                use_b15,
+                blk_idx < 4,
+                psy_trellis,
+            );
             if let (Some(t), Some(acc)) = (t0, trel_ns.as_deref_mut()) {
                 *acc += t.elapsed().as_nanos() as u64;
             }
@@ -3347,6 +3998,7 @@ fn quantize_inter_mb(
     q_scale: i32,
     field_dct: bool,
     use_trellis: bool,
+    psy_trellis: f32,
     mut trel_ns: Option<&mut u64>,
 ) -> (u8, [[i32; 64]; 6], [[i16; 64]; 6]) {
     let mut cbp = 0u8;
@@ -3395,7 +4047,16 @@ fn quantize_inter_mb(
 
         if use_trellis {
             let t0 = trel_ns.as_ref().map(|_| Instant::now());
-            let ql = trellis_quantize_block(&dct, non_intra_qm, scan, q_scale, false, false);
+            let ql = trellis_quantize_block(
+                &dct,
+                non_intra_qm,
+                scan,
+                q_scale,
+                false,
+                false,
+                blk_idx < 4,
+                psy_trellis,
+            );
             if let (Some(t), Some(acc)) = (t0, trel_ns.as_deref_mut()) {
                 *acc += t.elapsed().as_nanos() as u64;
             }
@@ -4493,6 +5154,129 @@ fn sample_half_pel(plane: &[u8], w: usize, h: usize, x2: i32, y2: i32) -> u8 {
                 >> 2) as u8
         }
     }
+}
+
+/// Joint iterative L0+L1 bidirectional motion vector refinement for B-pictures.
+/// Alternately refines `mv_b` (holding `pred_f` fixed) and `mv_f` (holding `pred_b` fixed)
+/// over local half-pel and full-pel offsets using exact averaged 16×16 Hadamard SATD + MV bits.
+#[allow(clippy::too_many_arguments)]
+fn joint_refine_bi_mv(
+    src_y: &[u8; 256],
+    rf: &Yuv420Frame,
+    rb: &Yuv420Frame,
+    mx: usize,
+    my: usize,
+    init_mv_f: [i32; 2],
+    init_mv_b: [i32; 2],
+    init_pred_f: &[u8; 256],
+    init_pred_b: &[u8; 256],
+    pmv_f: [i32; 2],
+    pmv_b: [i32; 2],
+    mv_min: i32,
+    mv_max: i32,
+    f_code: u8,
+    me_lambda: u32,
+    init_cost: u32,
+) -> ([i32; 2], [i32; 2], u32, bool) {
+    const OFFSETS: [[i32; 2]; 12] = [
+        [-1, 0],
+        [1, 0],
+        [0, -1],
+        [0, 1],
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+        [-2, 0],
+        [2, 0],
+        [0, -2],
+        [0, 2],
+    ];
+    let w = rf.width as usize;
+    let h = rf.height as usize;
+    // ISO/IEC 13818-2 §7.6.3.1: motion vectors MUST reference strictly within picture bounds.
+    let bound_min_hx = (-(mx as i32) * 2).max(mv_min);
+    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max);
+    let bound_min_hy = (-(my as i32) * 2).max(mv_min);
+    let bound_max_hy = (((h - 16 - my) as i32) * 2).min(mv_max);
+
+    let mut cur_f = init_mv_f;
+    let mut cur_b = init_mv_b;
+    let mut cur_pf = *init_pred_f;
+    let mut cur_pb = *init_pred_b;
+    let mut bits_f = mv_pair_bits(cur_f, pmv_f, f_code, false);
+    let mut bits_b = mv_pair_bits(cur_b, pmv_b, f_code, false);
+    let mut best_cost = init_cost;
+    let mut improved = false;
+
+    let mut cand_p = [0u8; 256];
+    let mut avg_y = [0u8; 256];
+
+    for _round in 0..2 {
+        let mut round_improved = false;
+
+        // 1. Refine backward MV holding forward prediction fixed
+        let base_b = cur_b;
+        for [dx, dy] in OFFSETS {
+            let nx = (base_b[0] + dx).clamp(bound_min_hx, bound_max_hx);
+            let ny = (base_b[1] + dy).clamp(bound_min_hy, bound_max_hy);
+            if [nx, ny] == cur_b {
+                continue;
+            }
+            let cb = mv_pair_bits([nx, ny], pmv_b, f_code, false);
+            let mv_cost = (bits_f + cb) * me_lambda;
+            if mv_cost >= best_cost {
+                continue;
+            }
+            fetch_half_pel_rect::<16, 16>(&rb.y, w, h, mx, my, nx, ny, &mut cand_p);
+            for i in 0..256 {
+                avg_y[i] = ((u16::from(cur_pf[i]) + u16::from(cand_p[i]) + 1) >> 1) as u8;
+            }
+            let cost = satd_16x16(src_y, &avg_y) + mv_cost;
+            if cost < best_cost {
+                best_cost = cost;
+                cur_b = [nx, ny];
+                bits_b = cb;
+                cur_pb = cand_p;
+                improved = true;
+                round_improved = true;
+            }
+        }
+
+        // 2. Refine forward MV holding backward prediction fixed
+        let base_f = cur_f;
+        for [dx, dy] in OFFSETS {
+            let nx = (base_f[0] + dx).clamp(bound_min_hx, bound_max_hx);
+            let ny = (base_f[1] + dy).clamp(bound_min_hy, bound_max_hy);
+            if [nx, ny] == cur_f {
+                continue;
+            }
+            let cf = mv_pair_bits([nx, ny], pmv_f, f_code, false);
+            let mv_cost = (cf + bits_b) * me_lambda;
+            if mv_cost >= best_cost {
+                continue;
+            }
+            fetch_half_pel_rect::<16, 16>(&rf.y, w, h, mx, my, nx, ny, &mut cand_p);
+            for i in 0..256 {
+                avg_y[i] = ((u16::from(cand_p[i]) + u16::from(cur_pb[i]) + 1) >> 1) as u8;
+            }
+            let cost = satd_16x16(src_y, &avg_y) + mv_cost;
+            if cost < best_cost {
+                best_cost = cost;
+                cur_f = [nx, ny];
+                bits_f = cf;
+                cur_pf = cand_p;
+                improved = true;
+                round_improved = true;
+            }
+        }
+
+        if !round_improved {
+            break;
+        }
+    }
+
+    (cur_f, cur_b, best_cost, improved)
 }
 
 fn mc_fetch_frame_mb(

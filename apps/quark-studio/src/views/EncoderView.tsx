@@ -77,6 +77,10 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [aqStrength, setAqStrength] = useState(0.75);
   const [twoPass, setTwoPass] = useState(true);
   const [trellis, setTrellis] = useState(true);
+  const [psyTrellis, setPsyTrellis] = useState(0.4);
+  const [mbtree, setMbtree] = useState(true);
+  const [jointBiMe, setJointBiMe] = useState(true);
+  const [spectralCqm, setSpectralCqm] = useState(false);
   const [intraVlc, setIntraVlc] = useState<"auto" | "b14" | "b15">("auto");
   const [adaptiveBFrames, setAdaptiveBFrames] = useState(true);
   const [adaptiveMatrix, setAdaptiveMatrix] = useState(true);
@@ -209,6 +213,10 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         aqStrength,
         twoPass,
         trellis,
+        psyTrellis,
+        mbtree,
+        jointBiMe,
+        spectralCqm,
         intraVlc,
         adaptiveBFrames,
         adaptiveMatrix,
@@ -795,11 +803,56 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
               <input
                 type="checkbox"
+                checked={mbtree}
+                onChange={(e) => setMbtree(e.target.checked)}
+              />
+              <span>MB-Tree / TPL Temporal AQ</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={jointBiMe}
+                onChange={(e) => setJointBiMe(e.target.checked)}
+              />
+              <span>Joint Iterative B-Frame ME</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={spectralCqm}
+                onChange={(e) => setSpectralCqm(e.target.checked)}
+              />
+              <span>Per-GOP Spectral CQM</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
                 checked={profile}
                 onChange={(e) => setProfile(e.target.checked)}
               />
               <span>Collect Stage Profiler</span>
             </label>
+          </div>
+
+          <div style={{ display: "grid", gap: 4 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+              <span style={{ color: "var(--muted)" }}>
+                Psy-Trellis &amp; Boundary Pre-Deblocking
+              </span>
+              <span className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                {psyTrellis.toFixed(2)}{" "}
+                {psyTrellis === 0 ? "(Pure SSE)" : psyTrellis >= 0.8 ? "(Strong)" : "(Balanced)"}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1.5}
+              step={0.05}
+              disabled={!trellis}
+              value={psyTrellis}
+              onChange={(e) => setPsyTrellis(Number(e.target.value))}
+            />
           </div>
         </div>
 

@@ -163,7 +163,7 @@ fn print_usage() {
          \tquark mux-angles -o <OUT.VOB> <ANGLE1.m2v> <ANGLE2.m2v> [...]\n\
          \tquark export-ddp <DISC.ISO> -o <DDP_DIR> --layer0 <SECTORS> [--otp|--ptp] [--volume <ID>] [--mds <OUT.mds>]\n\
          \tquark encode-audio <INPUT.wav> -o <OUTPUT.ac3|OUTPUT.mp2> [--bitrate <KBPS>]\n\
-         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--strict-buffer <RESERVED_KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
+         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--strict-buffer <RESERVED_KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--psy-trellis <0..2>] [--no-mbtree] [--no-joint-bi-me] [--spectral-cqm] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
          \tquark decode-video <IN.m2v|.VOB> -o <OUT.y4m> [--frames N]\n\
          \tquark gen-fixture <OUT_DIR> [--standard ntsc|pal]",
         env!("CARGO_PKG_VERSION")
@@ -1955,6 +1955,24 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
             }
             "--no-trellis" => {
                 cfg.trellis = false;
+                i += 1;
+            }
+            "--psy-trellis" => {
+                if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<f32>().ok()) {
+                    cfg.psy_trellis = v.clamp(0.0, 2.0);
+                }
+                i += 2;
+            }
+            "--no-mbtree" => {
+                cfg.mbtree = false;
+                i += 1;
+            }
+            "--no-joint-bi-me" => {
+                cfg.joint_bi_me = false;
+                i += 1;
+            }
+            "--spectral-cqm" => {
+                cfg.spectral_cqm = true;
                 i += 1;
             }
             "--no-adaptive-matrix" => {
