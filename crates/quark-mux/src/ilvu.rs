@@ -1,6 +1,6 @@
 //! Multi-Angle Interleaved Video Units (`ILVU`) and Seamless Branching.
 //!
-//! Reference: `docs/Data Search Information (DSI) Packet Layout.html` (`SML_PBI`, `SML_AGLI`, `#ilvu`).
+//! Reference: DVD-Video Book Part 3 DSI Packet Layout (`SML_PBI`, `SML_AGLI`, ILVU).
 
 use std::collections::HashMap;
 

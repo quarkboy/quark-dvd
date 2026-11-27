@@ -788,10 +788,10 @@ pub struct DecodedSpu {
     pub pixels: Vec<u8>,
 }
 
-fn spu_error(message: impl ToString) -> EsError {
+fn spu_error(message: impl Into<String>) -> EsError {
     EsError::InvalidStream {
         kind: "SPU",
-        message: message.to_string(),
+        message: message.into(),
     }
 }
 
@@ -852,7 +852,9 @@ fn decode_snapshot(packet: &[u8], elapsed: Option<u64>) -> EsResult<Option<Decod
             return Err(spu_error("overlapping DCSQ headers"));
         }
         let mut r = quark_spec::io::Reader::new(&packet[pos + 4..end]);
-        for cmd in quark_spec::spu::parse_dcsq_commands(&mut r).map_err(spu_error)? {
+        for cmd in
+            quark_spec::spu::parse_dcsq_commands(&mut r).map_err(|e| spu_error(e.to_string()))?
+        {
             match cmd {
                 SpuCommand::ForceStartDisplay | SpuCommand::StartDisplay => {
                     image.forced = cmd == SpuCommand::ForceStartDisplay;
@@ -926,7 +928,7 @@ fn decode_snapshot(packet: &[u8], elapsed: Option<u64>) -> EsResult<Option<Decod
             &packet[start..ends[field]],
             usize::from(image.width),
         )
-        .map_err(spu_error)?;
+        .map_err(|e| spu_error(e.to_string()))?;
         image.pixels.extend(line);
         offsets[field] += used;
     }
@@ -992,10 +994,11 @@ impl DecodedSpu {
     /// BT.601 limited-range conversion from on-disc Y, Cr, Cb palette words.
     pub fn highlight_png(&self, clut: &[u32; 16], highlight: Option<ButtonHighlight>) -> Vec<u8> {
         let rgb = clut.map(|word| {
-            let y = ((word >> 16) & 255) as i32 - 16;
-            let cr = ((word >> 8) & 255) as i32 - 128;
-            let cb = (word & 255) as i32 - 128;
-            let channel = |v: i32| ((298 * y + v + 128) >> 8).clamp(0, 255) as u8;
+            let y = ((word >> 16) & 255).cast_signed() - 16;
+            let cr = ((word >> 8) & 255).cast_signed() - 128;
+            let cb = (word & 255).cast_signed() - 128;
+            let channel =
+                |v: i32| u8::try_from(((298 * y + v + 128) >> 8).clamp(0, 255)).unwrap_or(0);
             [
                 channel(409 * cr),
                 channel(-100 * cb - 208 * cr),

@@ -48,8 +48,8 @@ pub fn get_default_paths_json() -> String {
 
 /// Saves a UTF-8 project file (e.g. `.quark.json`) to disk, creating parent folders as needed.
 pub fn save_text_file(path: &Path, content: &str) -> Result<(), String> {
-    ensure_parent_dir(path)?;
     use std::io::Write;
+    ensure_parent_dir(path)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

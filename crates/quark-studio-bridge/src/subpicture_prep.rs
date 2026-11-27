@@ -52,7 +52,7 @@ pub(crate) fn prepare(req: &JsonValue) -> Result<String, String> {
                 }
                 let duration = stop
                     .checked_sub(pts)
-                    .filter(|d| (1024..=67108863).contains(d))
+                    .filter(|d| (1024..=67_108_863).contains(d))
                     .ok_or("Duration must fit the DVD display clock (12 ms to 745 s)")?;
                 end = stop;
                 Some(duration as u32)
@@ -136,9 +136,13 @@ pub(crate) fn prepare(req: &JsonValue) -> Result<String, String> {
         staged.write_all(&bytes).map_err(|e| e.to_string())?;
         staged.as_file().sync_all().map_err(|e| e.to_string())?;
         if req.get_bool("update") == Some(true) {
-            staged.persist(path).map_err(|e| format!("Update prepared asset: {}", e.error))?;
+            staged
+                .persist(path)
+                .map_err(|e| format!("Update prepared asset: {}", e.error))?;
         } else {
-            staged.persist_noclobber(path).map_err(|e| format!("Save prepared asset (choose a new filename): {}", e.error))?;
+            staged
+                .persist_noclobber(path)
+                .map_err(|e| format!("Save prepared asset (choose a new filename): {}", e.error))?;
         }
         w.object(|o| {
             o.field("bytes", bytes.len());
@@ -153,7 +157,7 @@ pub(crate) fn prepare(req: &JsonValue) -> Result<String, String> {
         for (v, n) in clut.iter_mut().zip(entries) {
             *v = n
                 .as_u64()
-                .filter(|x| *x <= 0xffffff)
+                .filter(|x| *x <= 0x00ff_ffff)
                 .ok_or("Invalid palette word")? as u32;
         }
         let t = req.get_u64("ticks").ok_or("Invalid preview time")?;
@@ -223,7 +227,7 @@ pub(crate) fn read_source(req: &JsonValue) -> Result<String, String> {
                         c.field("alpha", hex(s.contrast).as_str());
                     });
                 }
-            })
+            });
         });
     } else {
         w.object(|o| o.field("content", text.as_str()));

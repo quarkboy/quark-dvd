@@ -19,7 +19,7 @@ This directory contains ready-to-use, 100% copyright-free prepared elementary st
 1. **`01_feature_film_ntsc/project.quark.json`** — Classic NTSC 16:9 Feature Film: Motion Root Menu, 4-Chapter Scene Selection Menu, Audio & Subtitle Setup Menu, 3 AC-3 audio tracks, 2 `.sup` subtitle tracks, Bonus Featurette.
 2. **`02_feature_film_pal/project.quark.json`** — European PAL (720×576 25fps 16:9) Cinema Release with Cinema Yellow Title `PGC_CLUT`.
 3. **`03_tv_series_boxset_ntsc/project.quark.json`** — 3-Episode TV Series Disc with GPRM[0] **Play All** automatic chaining vs. individual Episode Selection.
-4. **`04_advanced_showcase_ntsc/project.quark.json`** — Archive Showcase + Phase 5 outputs (`multi_angle_ilvu.vob`, `bov_title.vob`, DDP 2.00 replication master, and `.mds` layer-break descriptor).
+4. **`04_advanced_showcase_ntsc/project.quark.json`** — Archive Showcase + advanced mastering outputs (`multi_angle_ilvu.vob`, `bov_title.vob`, DDP 2.00 replication master, and `.mds` layer-break descriptor).
 
 ## Regenerating Everything
 ```bash

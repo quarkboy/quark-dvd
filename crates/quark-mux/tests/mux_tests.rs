@@ -609,7 +609,9 @@ fn evangelion_subtitle_bursts_follow_video_deadlines_and_first_synci() {
     let mut order = Vec::new();
     for (lbn, sector) in out
         .vob_bytes
-        .chunks_exact(2048)
+        .as_chunks::<2048>()
+        .0
+        .iter()
         .enumerate()
         .take(nav.dsi.vobu_ea as usize + 1)
     {
@@ -657,7 +659,13 @@ fn split_ac3_frames_keep_their_bytes_and_access_unit_pointers() {
     .unwrap();
     let mut consumed = 0;
     let mut split = false;
-    for s in out.vob_bytes.chunks_exact(2048).filter(|s| s[17] == 0xbd) {
+    for s in out
+        .vob_bytes
+        .as_chunks::<2048>()
+        .0
+        .iter()
+        .filter(|s| s[17] == 0xbd)
+    {
         let h = 23 + usize::from(s[22]);
         assert_eq!(s[h], 0x80);
         let payload = &s[h + 4..20 + usize::from(u16::from_be_bytes([s[18], s[19]]))];
@@ -690,21 +698,21 @@ fn split_ac3_frames_keep_their_bytes_and_access_unit_pointers() {
 }
 
 #[test]
-fn evangelion_dual_448k_audio_keeps_reordered_video_on_time() {
-    // Only the sizes and decode order from the VTS 2 burst are reproduced.
+fn dual_448k_audio_keeps_reordered_video_on_time() {
+    // Only the sizes and decode order from the high-bitrate VTS burst are reproduced.
     let video = reordered_video_with_picture_sizes(&[
         &[
-            108048, 6208, 7216, 30144, 9176, 7480, 38064, 2864, 20896, 39056, 5664, 4960,
+            108_048, 6208, 7216, 30144, 9176, 7480, 38064, 2864, 20896, 39056, 5664, 4960,
         ],
         &[62080, 19368, 21832],
         &[
-            50584, 10256, 7944, 88720, 4408, 19008, 106544, 21752, 33856, 70968, 37176, 23016,
+            50584, 10256, 7944, 88720, 4408, 19008, 106_544, 21752, 33856, 70968, 37176, 23016,
         ],
         &[
-            130760, 37000, 45088, 61352, 15016, 40464, 20728, 9768, 9208, 17312, 8944, 8760,
+            130_760, 37000, 45088, 61352, 15016, 40464, 20728, 9768, 9208, 17312, 8944, 8760,
         ],
         &[
-            117368, 11312, 6560, 31432, 14744, 11136, 38424, 10264, 12520, 37912, 10112, 9872,
+            117_368, 11312, 6560, 31432, 14744, 11136, 38424, 10264, 12520, 37912, 10112, 9872,
         ],
     ]);
     let mut frame = build_synthetic_ac3_stream(1);
@@ -786,7 +794,7 @@ fn dense_video_pes_stamps_the_first_picture_start_and_preserves_cell_boundaries(
     let mut pos = 0;
     let mut multiple = false;
     let mut mixed_tail = false;
-    for sector in out.vob_bytes.chunks_exact(2048) {
+    for sector in out.vob_bytes.as_chunks::<2048>().0 {
         if NavPack::is_nav_pack(sector) {
             let nav = NavPack::parse(sector).unwrap();
             if nav.dsi.vobu_c_idn == 2 {

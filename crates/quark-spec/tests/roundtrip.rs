@@ -161,7 +161,7 @@ fn nav_pack_2048_byte_roundtrip() {
     let raw = nav.serialize();
     assert_eq!(raw.len(), SECTOR_SIZE);
     assert!(NavPack::is_nav_pack(&raw));
-    // Verify exact sector offsets per docs/Data Search Information (DSI) Packet Layout.html
+    // Verify exact DSI packet sector offsets per DVD-Video Book Part 3 §4.4.2
     assert_eq!(
         &raw[0x400..0x407],
         &[0x00, 0x00, 0x01, 0xBF, 0x03, 0xFA, 0x01]

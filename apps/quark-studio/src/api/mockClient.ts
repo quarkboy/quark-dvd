@@ -333,4 +333,10 @@ export const mockClient: QuarkClient = {
     field2: false,
     totalBytes: 512,
   }),
+
+  saveTextFile: async () => {},
+
+  readSubpictureSource: async () => ({ content: JSON.stringify({ version: 1, cues: [] }) }),
+
+  prepareSubpictures: async <T = { bytes: number }>() => ({ bytes: 0 } as T),
 };

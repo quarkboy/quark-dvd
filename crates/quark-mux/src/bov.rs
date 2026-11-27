@@ -1,6 +1,6 @@
 //! Buttons Over Video (BOV) time-segmented `HLI` injection.
 //!
-//! Reference: `docs/nav_notes.txt` (lines 180-209) and `docs/Presentation Control Information (PCI) Packet Layout.html`.
+//! Reference: DVD-Video Book Part 3 PCI Packet Layout (`HLI` / Button-Over-Video).
 
 use quark_spec::SECTOR_SIZE;
 use quark_spec::vob::{Hli, NavPack};

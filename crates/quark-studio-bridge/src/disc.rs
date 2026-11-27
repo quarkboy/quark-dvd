@@ -1,10 +1,12 @@
 //! Disc verification, inspection, project building, and DVD-9 layer-break planning.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use quark_fs::DiscSource;
 use quark_json::{Fixed, JsonWriter};
 use quark_spec::ifo::{VmgIfo, VtsIfo};
+use quark_spec::types::AudioCodingMode;
 use quark_verify::{RULES, Severity, verify_video_ts};
 
 use crate::util::DVD5_MAX_SECTORS;
@@ -187,7 +189,9 @@ pub(crate) fn preflight_project_json(
                 a.elem_object(|o| {
                     o.field("title", t.title);
                     o.field("track", t.label);
+                    #[allow(clippy::cast_precision_loss)]
                     o.field("picture", Fixed(t.picture as f64 / 90000.0, 3));
+                    #[allow(clippy::cast_precision_loss)]
                     o.field("sound", Fixed(t.sound as f64 / 90000.0, 3));
                 });
             }
@@ -206,22 +210,21 @@ pub(crate) fn preflight_project_json(
                                     "language",
                                     t.title.audio_tracks[t.index].language.as_str(),
                                 );
-                                use quark_spec::types::AudioCodingMode::*;
                                 let codec = match t.attr.coding_mode {
-                                    Ac3 => "AC-3",
-                                    Mpeg1 => "MPEG audio",
-                                    Mpeg2Ext => "MPEG-2 audio",
-                                    Lpcm => "LPCM",
-                                    Dts => "DTS",
-                                    Unknown(_) => "Unknown audio",
+                                    AudioCodingMode::Ac3 => "AC-3",
+                                    AudioCodingMode::Mpeg1 => "MPEG audio",
+                                    AudioCodingMode::Mpeg2Ext => "MPEG-2 audio",
+                                    AudioCodingMode::Lpcm => "LPCM",
+                                    AudioCodingMode::Dts => "DTS",
+                                    AudioCodingMode::Unknown(_) => "Unknown audio",
                                 };
                                 let mut format =
                                     format!("{codec} · {} kHz", t.attr.sample_rate_khz);
-                                if t.attr.coding_mode == Lpcm
+                                if t.attr.coding_mode == AudioCodingMode::Lpcm
                                     && let Some(bits) =
                                         [16, 20, 24].get(t.attr.quantization as usize)
                                 {
-                                    format.push_str(&format!(" · {bits}-bit"));
+                                    let _ = write!(format, " · {bits}-bit");
                                 }
                                 o.field("format", format.as_str());
                             });

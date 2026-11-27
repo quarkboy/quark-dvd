@@ -1,7 +1,7 @@
 //! DVD-Video structural, VOB/NV_PCK, HLI menu, button-accessibility, and deep VM verifier.
 //!
-//! Incorporates DVD-Video Book Part 3 compliance rules alongside battle-tested hardware-player
-//! verification checks inspired by PgcEdit's verifier (`pgcedit/lib/verifier.tcl`).
+//! Incorporates DVD-Video Book Part 3 compliance rules alongside hardware-player
+//! navigation, button-accessibility, and P-STD buffer compliance checks.
 
 pub mod report;
 pub mod rules;

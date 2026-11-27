@@ -1,14 +1,13 @@
-//! Zero-dependency JSON IPC bridge for `quark-studio` (Tauri v2 desktop frontend).
+//! JSON IPC bridge for `quark-studio` (Tauri v2 desktop frontend).
 //!
 //! Organized by Studio feature (`disc`, `assets`, `menus`, `nav_graph`, `vm`, `encoder`,
-//! `fs_browser`, `dispatch`) so the Tauri v2 `src-tauri` shell stays a thin wrapper around
-//! tested Rust core logic.
+//! `import`, `fs_browser`, `debug_navigation`, `subpicture_prep`, `dispatch`, etc.) so the
+//! Tauri v2 `src-tauri` shell stays a thin wrapper around tested Rust core logic.
 
 pub mod assets;
 mod build_job;
 mod build_record;
 mod chapter_preview;
-mod track_preflight;
 mod chapter_times;
 mod debug_navigation;
 pub mod disc;
@@ -23,6 +22,7 @@ mod overlay;
 mod scene_art;
 mod source_debug;
 mod subpicture_prep;
+mod track_preflight;
 pub mod util;
 pub mod vm;
 

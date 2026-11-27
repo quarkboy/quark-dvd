@@ -672,7 +672,9 @@ fn scrambled_cell_does_not_publish_a_partial_editable_project() {
     let vob = folder.join("VIDEO_TS/VTS_01_1.VOB");
     let mut data = fs::read(&vob).unwrap();
     let sector = data
-        .chunks_exact_mut(2048)
+        .as_chunks_mut::<2048>()
+        .0
+        .iter_mut()
         .skip(second_cell)
         .find(|s| s[17] == 0xe0)
         .unwrap();

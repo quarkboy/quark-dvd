@@ -466,7 +466,7 @@ pre {
   }
 }
 
-/* ===== Shared UI Primitives (Phase 4) ===== */
+/* ===== Shared UI Primitives ===== */
 .inset-panel {
   padding: 10px 12px;
   background: var(--bg-0);

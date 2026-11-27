@@ -236,7 +236,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [closedGop, setClosedGop] = useState(true);
   const [tune, setTune] = useState<"standard" | "anime">("standard");
   const [interlace, setInterlace] = useState<"progressive" | "tff" | "bff">("progressive");
-  const [matrixPreset, setMatrixPreset] = useState("hcmpeg");
+  const [matrixPreset, setMatrixPreset] = useState("hc-mpeg");
   const [useCustomMatrix, setUseCustomMatrix] = useState(false);
   const [customIntra, setCustomIntra] = useState<number[]>([...DEFAULT_INTRA]);
   const [customNonIntra, setCustomNonIntra] = useState<number[]>([...DEFAULT_NON_INTRA]);
@@ -301,7 +301,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     setUseCustomMatrix(false);
     if (kind === "standard") {
       setTune("standard");
-      setMatrixPreset("hcmpeg");
+      setMatrixPreset("hc-mpeg");
       setTargetBitrateKbps(4500);
       setMaxBitrateKbps(8500);
       setAqStrength(0.75);
@@ -310,7 +310,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
       setTrellis(true);
       setAdaptiveBFrames(true);
       setAdaptiveMatrix(true);
-      syncCustomFromPreset("hcmpeg");
+      syncCustomFromPreset("hc-mpeg");
     } else if (kind === "anime") {
       setTune("anime");
       setMatrixPreset("anime");
@@ -1354,7 +1354,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               {(presets.length > 0
                 ? presets
                 : [
-                    { id: "hcmpeg", label: "HC-MPEG (Default)", description: "", intra: DEFAULT_INTRA, nonIntra: DEFAULT_NON_INTRA },
+                    { id: "hc-mpeg", label: "Quark Balanced (Default)", description: "", intra: DEFAULT_INTRA, nonIntra: DEFAULT_NON_INTRA },
                     { id: "default", label: "MPEG-2 Standard", description: "", intra: DEFAULT_INTRA, nonIntra: Array(64).fill(16) },
                   ]
               ).map((p) => (

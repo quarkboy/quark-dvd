@@ -36,7 +36,7 @@ impl Frame {
                 for (x, &v) in row.iter().enumerate() {
                     if v & 15 != 0 {
                         plane[offset + x] =
-                            (self.clut[usize::from(v >> 4)] & 0xffffff) << 4 | u32::from(v & 15);
+                            (self.clut[usize::from(v >> 4)] & 0x00ff_ffff) << 4 | u32::from(v & 15);
                     }
                 }
             }
@@ -310,15 +310,15 @@ pub(crate) fn proof(req: &JsonValue) -> Result<String, String> {
                 .count(),
         );
     }
-    report(&frame, plane, diff, req.get_bool("mask") == Some(true))
+    Ok(report(
+        &frame,
+        &plane,
+        diff,
+        req.get_bool("mask") == Some(true),
+    ))
 }
 
-fn report(
-    frame: &Frame,
-    plane: Vec<u32>,
-    diff: Option<usize>,
-    mask: bool,
-) -> Result<String, String> {
+fn report(frame: &Frame, plane: &[u32], diff: Option<usize>, mask: bool) -> String {
     let mut w = JsonWriter::new();
     w.object(|o| {
         o.field("stream", frame.stream);
@@ -360,7 +360,7 @@ fn report(
             );
         }
     });
-    Ok(w.finish())
+    w.finish()
 }
 
 /// Compare a prepared title track with its physical SPU stream in the authored title PGC.
@@ -450,5 +450,5 @@ pub(crate) fn title_proof(req: &JsonValue) -> Result<String, String> {
                 .count(),
         );
     }
-    report(&frame, plane, diff, false)
+    Ok(report(&frame, &plane, diff, false))
 }

@@ -85,7 +85,7 @@ fn shared_slot_conflicts_name_every_assignment_and_duration_cache_tracks_revisio
     p.titles[1].audio_tracks[0].language = "en".into();
     fs::write(&audio, build_synthetic_ac3_stream(6)).unwrap();
     let report = check(&p);
-    assert!(report.get_array("audioConflicts").unwrap().is_empty());
+    assert_eq!(report.get_array("audioConflicts").unwrap(), []);
     assert!(!has_tail(&report));
 }
 

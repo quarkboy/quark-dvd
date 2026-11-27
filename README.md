@@ -16,6 +16,7 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
   - 2-pass VBR rate control, strict 224 KiB VBV compliance, Viterbi Trellis RDO quantization, per-picture Auto-VLC (Table B.14 / B.15), adaptive B-frame placement, interlaced Field-MC + Field-DCT, 3:2 soft telecine pulldown, custom & preset 8×8 quantization matrices, LumGain AQ, forced chapter I-frames, and VBR rate zones.
   - Constant-memory streaming ingest (native `.y4m`, VapourSynth `.vpy` via `vspipe`, and `.mp4`/`.mkv`/`.mov`/`.avi`/`.avs` via streaming `ffmpeg` pipe with zero temporary disk files).
   - Pure-Rust AviSynth-inspired streaming cleanup filters (`Stab` stabilization, `DeSpot`, `MDegrain1` motion-compensated degraining, `LSF` halo-free limited sharpening, `f3kdb`-style debanding, and BT.601 Levels/Limiter/ChromaShift).
+- **`crates/quark-json`** — Zero-dependency RFC 8259 JSON parser, streaming writer, and serialization traits shared across project I/O, CLI, and Studio IPC.
 - **`crates/quark-spec`** — Bit-exact binary parsers and serializers for `VIDEO_TS.IFO`, `VTS_xx_0.IFO`, `PGC`, `NV_PCK`/`PCI`/`DSI`, `SPU` subpictures, and 64-bit DVD-VM instructions.
 - **`crates/quark-es`** — Elementary stream analyzers & subtitle encoders (`.m2v`, `.ac3`, `.dts`, `.lpcm`, `.mp2`, `.sup`, `.sst`, `.son`, `.png`/`.bmp` → SPU).
 - **`crates/quark-mux`** — DVD-Video Program Stream (`.VOB`) muxer, demuxer, multi-angle interleaver, and Button-Over-Video (BOV) injector.
@@ -29,7 +30,7 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
 - **`crates/quark-cli`** — Cross-platform `quark` CLI (`encode-video`, `decode-video`, `build`, `inspect`, `verify`, `probe`, `mux`, `demux`, `build-iso`, `export-ddp`, `vm-sim`, etc.).
 
 ### Desktop Studio
-- **`apps/quark-studio`** — Tauri v2 + React + TypeScript desktop authoring studio featuring a Navigation Graph, Asset Library, **MPEG-2 Encoder** (with interactive 8×8 custom quantization matrix editor, cleanup filter pipeline, and runtime tool setup), Menu & SPU Designer, Titles & Build timeline, VM Debugger, and P-STD Verifier.
+- **`apps/quark-studio`** — Tauri v2 + React + TypeScript desktop authoring studio featuring a live Navigation Graph, Asset Library, **MPEG-2 Encoder** (interactive 8×8 custom quantization matrix editor, variable open/closed GOPs, cleanup filter pipeline, Line-21 CC tools, and runtime tool setup), **Audio Encoder** (AC-3 / MP2), **Subpicture Preparation** (`.srt`/`.sst`/`.son`/`.qspu.json` → `.sup` with CLUT proofing), Menu & SPU Designer, Titles & Chapters timeline, **Import Disc** (`.iso` / `VIDEO_TS` → editable project + demuxed assets), bundled **Templates**, Build & Test, VM Debugger, and P-STD Verifier.
 
 ## Quick Start
 
@@ -69,7 +70,7 @@ npm run tauri dev
 
 ### Optional Runtime Tools (for non-`.y4m` video inputs)
 - **FFmpeg** (for `.mp4`, `.mkv`, `.mov`, `.avi`, `.avs`, etc. streaming pipe):
-  - Linux: `sudo apt install ffmpeg`
+  - Linux: install `ffmpeg` via your distro package manager (e.g. `sudo dnf install ffmpeg` or `sudo apt install ffmpeg`)
   - macOS: `brew install ffmpeg`
   - Windows: `winget install Gyan.FFmpeg`
 - **VapourSynth (`vspipe`)**: optional, for `.vpy` script ingest.

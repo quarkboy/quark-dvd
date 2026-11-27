@@ -91,4 +91,7 @@ export interface QuarkClient {
   encodeMpeg2Video(req: Mpeg2EncodeRequest): Promise<Mpeg2EncodeReport>;
   injectLine21Cc(m2vPath: string, sccPath: string, outputPath: string): Promise<InjectCcReport>;
   extractLine21Cc(m2vPath: string, outputSccPath: string): Promise<ExtractCcReport>;
+  saveTextFile(path: string, content: string): Promise<void>;
+  readSubpictureSource(path: string, standard: "NTSC" | "PAL"): Promise<{ cues?: unknown[]; content?: string }>;
+  prepareSubpictures<T = { bytes: number }>(payload: Record<string, unknown>): Promise<T>;
 }

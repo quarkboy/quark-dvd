@@ -1,6 +1,6 @@
 //! Complete 64-bit DVD-Video Virtual Machine Instruction Set Architecture (ISA) codec.
 //!
-//! Directly implements `docs/Virtual Machine Instruction Set.html`.
+//! Implements the 64-bit DVD-Video Virtual Machine Instruction Set (DVD-Video Book Part 3 §4.6).
 
 use std::fmt;
 

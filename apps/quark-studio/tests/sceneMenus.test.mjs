@@ -275,7 +275,7 @@ test("parallel menu buttons retain their names and chapter operands in the route
   assert.match(route.commands[2].label, /ptt=3/);
 });
 
-test("Love Hina's raw return command resolves to its numbered VMGM PGC, independent of comments", async () => {
+test("opaque raw return command resolves to its numbered VMGM PGC, independent of comments", async () => {
   const {buildProjectNavGraph} = await vite.ssrLoadModule("/src/domain/projectNavGraph.ts");
   const p = structuredClone(DEFAULT_PROJECT);
   p.menus = [makeDefaultMenu({domain:"VMGM", menuId:0}), makeDefaultMenu({domain:"VMGM", menuId:2})];

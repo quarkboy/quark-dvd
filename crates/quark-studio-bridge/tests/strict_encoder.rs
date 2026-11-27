@@ -36,7 +36,7 @@ fn strict_encoder_shapes_a_burst_and_muxes_with_two_audio_tracks() {
     let mut frame = Yuv420Frame::new_blank(352, 240);
     let mut rng = 1_u32;
     for y in &mut frame.y {
-        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         *y = 16 + ((rng >> 24) as u8 % 220);
     }
     let frames = vec![frame; 16];

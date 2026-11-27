@@ -110,7 +110,7 @@ impl VmCommand {
 
     /// `JumpSS VTSM (vts, vts_title, menu_id)`. Legal in `FP_PGC` and `VMGM`.
     /// `menu_id`: 2=Title, 3=Root, 4=Subpicture, 5=Audio, 6=Angle, 7=PTT.
-    /// Layout per `docs/Virtual Machine Instruction Set.html`:
+    /// 64-bit DVD-Video VM instruction layout (DVD-Video Book Part 3 §4.6):
     /// byte 3 = `ttn` (vts_title), byte 4 = `vts`, byte 5 = `0x80 | menu_id`.
     pub fn jump_ss_vtsm(vts: u8, vts_title: u8, menu_id: u8) -> Self {
         Self([

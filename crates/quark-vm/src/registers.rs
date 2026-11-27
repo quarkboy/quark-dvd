@@ -14,7 +14,7 @@ pub struct Registers {
 impl Default for Registers {
     fn default() -> Self {
         let mut sprm = [0u16; 24];
-        // Exact default values per docs/System Parameter Registers (SPRM).html
+        // Exact default values per DVD-Video Book Part 3 System Parameter Registers (SPRM 0..23)
         sprm[0] = u16::from_be_bytes(*b"en"); // preferred menu language
         sprm[1] = 15; // ASTN: none
         sprm[2] = 62; // SPSTN: none

@@ -1,8 +1,8 @@
 //! DVD-Video Virtual Machine (VM): complete 64-bit ISA codec, DVD-Script compiler,
 //! and deterministic interactive VM simulator/debugger.
 //!
-//! Specification reference: `docs/Virtual Machine Instruction Set.html`,
-//! `docs/System Parameter Registers (SPRM).html`, and `docs/Virtual Machine Jumps and Calls.html`.
+//! Specification reference: DVD-Video Book Part 3 (Virtual Machine Instruction Set,
+//! System Parameter Registers, and Domain Jump/Call legality) and `crates/quark-vm/qvm-syntax.html`.
 
 pub mod decompile;
 pub mod isa;

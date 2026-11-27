@@ -239,7 +239,7 @@ mod tests {
     use super::annotated;
     use quark_spec::SECTOR_SIZE;
 
-    fn sector(payload: &[u8], pts: Option<u64>) -> std::io::Result<[u8; SECTOR_SIZE]> {
+    fn sector(payload: &[u8], pts: Option<u64>) -> [u8; SECTOR_SIZE] {
         let mut b = [0; SECTOR_SIZE];
         b[..4].copy_from_slice(&[0, 0, 1, 0xba]);
         b[14..18].copy_from_slice(&[0, 0, 1, 0xe0]);
@@ -250,15 +250,15 @@ mod tests {
         if let Some(t) = pts {
             b[21] = 0x80;
             b[23..28].copy_from_slice(&[
-                0x21 | ((t >> 29) as u8 & 14),
+                0x21 | ((t >> 29) as u8 & 0x0e),
                 (t >> 22) as u8,
-                1 | ((t >> 14) as u8 & 254),
+                1 | ((t >> 14) as u8 & 0xfe),
                 (t >> 7) as u8,
                 1 | ((t << 1) as u8),
             ]);
         }
         b[23 + opt..23 + opt + payload.len()].copy_from_slice(payload);
-        Ok(b)
+        b
     }
 
     #[test]
@@ -271,7 +271,7 @@ mod tests {
             sector(&[0x55, 0x55, 0, 0], Some(11600)),
             sector(&[1, 0, 0, 16, 0x55, 0, 0, 1, 0, 0, 24], None),
         ];
-        let ranges: Vec<_> = annotated(input.into_iter())
+        let ranges: Vec<_> = annotated(input.into_iter().map(Ok))
             .map(|(_, parts)| {
                 parts
                     .iter()

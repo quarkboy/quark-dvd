@@ -1,6 +1,6 @@
 //! Multi-Mode 16:9 Widescreen + 4:3 Letterbox / Pan & Scan Menu Authoring.
 //!
-//! Reference: `docs/Presentation Control Information (PCI) Packet Layout.html` (`#btn_md`).
+//! Reference: DVD-Video Book Part 3 PCI Packet Layout (`HLI_GI` / `btn_md`).
 
 use quark_spec::vob::{ButtonInfo, Hli, HliGi};
 

@@ -48,3 +48,6 @@ export const encodeAudio = quark.encodeAudio;
 export const encodeMpeg2Video = quark.encodeMpeg2Video;
 export const injectLine21Cc = quark.injectLine21Cc;
 export const extractLine21Cc = quark.extractLine21Cc;
+export const saveTextFile = quark.saveTextFile;
+export const readSubpictureSource = quark.readSubpictureSource;
+export const prepareSubpictures = quark.prepareSubpictures;

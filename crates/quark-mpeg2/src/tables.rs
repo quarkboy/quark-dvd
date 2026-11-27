@@ -93,13 +93,13 @@ impl QuantMatrixPreset {
     /// Parses a preset from its string ID (accepts common aliases).
     pub fn from_id(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "hc-mpeg" | "hcmpeg" | "default" | "balanced" => Some(Self::HcMpeg),
-            "mpeg-default" | "mpeg" | "standard" => Some(Self::MpegDefault),
+            "hc-mpeg" | "hcmpeg" | "balanced" => Some(Self::HcMpeg),
+            "mpeg-default" | "mpeg" | "mpegstd" | "standard" | "default" => Some(Self::MpegDefault),
             "hc" | "general" => Some(Self::Hc),
             "fox1" | "fox" => Some(Self::Fox1),
             "avamat6" | "avamat" => Some(Self::Avamat6),
             "qlb" => Some(Self::Qlb),
-            "anime" | "cel" => Some(Self::Anime),
+            "anime" | "cel" | "cg" => Some(Self::Anime),
             _ => None,
         }
     }

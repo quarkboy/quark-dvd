@@ -106,7 +106,7 @@ fn vm_isa_encode_decode_roundtrip() {
         assert_eq!(decoded, inst, "roundtrip mismatch for {inst:?} ({raw})");
     }
 
-    // Verify JumpSS VTSM exact byte layout per docs/Virtual Machine Instruction Set.html line 46:
+    // Verify JumpSS VTSM exact 8-byte layout per DVD-Video VM ISA:
     // byte 3 = ttn, byte 4 = vts, byte 5 = 0x80 | menu_id
     let jss = encode(Instruction::JumpCall {
         op: JumpCallOp::JumpSsVtsm {

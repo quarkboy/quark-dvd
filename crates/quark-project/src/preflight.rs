@@ -268,7 +268,13 @@ pub fn check_project(
                 findings.push(row);
             }
         }
-        if menu.video_path.trim().is_empty() && (!menu.background_image_path.trim().is_empty() || menu.buttons.iter().any(|b| !b.image_path.is_empty() && Path::new(&b.image_path).is_file())) {
+        if menu.video_path.trim().is_empty()
+            && (!menu.background_image_path.trim().is_empty()
+                || menu
+                    .buttons
+                    .iter()
+                    .any(|b| !b.image_path.is_empty() && Path::new(&b.image_path).is_file()))
+        {
             findings.push(Finding::new(
                 "menu",
                 &menu.id,

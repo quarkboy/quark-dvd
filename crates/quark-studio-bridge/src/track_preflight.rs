@@ -135,15 +135,14 @@ pub(crate) fn check<'a>(
                     } else {
                         "Audio ends before the picture."
                     };
-                    findings.push(make_finding(
-                        "warning",
-                        format!(
-                            "{} is {:.3} s; picture is {:.3} s. {effect}",
-                            track.label,
-                            measured.ticks as f64 / 90000.0,
-                            video.ticks as f64 / 90000.0
-                        ),
-                    ));
+                    #[allow(clippy::cast_precision_loss)]
+                    let message = format!(
+                        "{} is {:.3} s; picture is {:.3} s. {effect}",
+                        track.label,
+                        measured.ticks as f64 / 90000.0,
+                        video.ticks as f64 / 90000.0
+                    );
+                    findings.push(make_finding("warning", message));
                 }
             }
         }

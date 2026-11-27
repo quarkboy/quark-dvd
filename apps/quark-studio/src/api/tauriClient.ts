@@ -217,4 +217,14 @@ export const tauriClient: QuarkClient = {
 
   extractLine21Cc: (m2vPath, outputSccPath) =>
     callBridge<ExtractCcReport>("extract_line21_cc", { m2vPath, outputSccPath }),
+
+  saveTextFile: async (path, content) => {
+    await callBridge("save_project_file", { path, content });
+  },
+
+  readSubpictureSource: (path, standard) =>
+    callBridge<{ cues?: unknown[]; content?: string }>("read_subpicture_source", { path, standard }),
+
+  prepareSubpictures: <T = { bytes: number }>(payload: Record<string, unknown>) =>
+    callBridge<T>("prepare_subpictures", payload),
 };

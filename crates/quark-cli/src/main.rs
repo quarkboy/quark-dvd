@@ -1,4 +1,5 @@
-//! `quark` CLI — inspect, verify, and generate synthetic DVD-Video structures.
+//! `quark` CLI — encode MPEG-2 video and AC-3/MP2 audio, mux/demux VOBs, inject Line-21 CC,
+//! build DVD-Video projects, master UDF 1.02/ISO 9660 images & DDP, inspect, verify, and simulate.
 
 mod args;
 
@@ -1896,23 +1897,13 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
             }
             "--matrix" => {
                 if let Some(m) = args.get(i + 1) {
-                    cfg.matrix = match m.to_ascii_lowercase().as_str() {
-                        "hcmpeg" | "mpeg" => quark_mpeg2::tables::QuantMatrixPreset::HcMpeg,
-                        "default" | "mpegstd" => {
-                            quark_mpeg2::tables::QuantMatrixPreset::MpegDefault
-                        }
-                        "hc" => quark_mpeg2::tables::QuantMatrixPreset::Hc,
-                        "fox1" | "fox" => quark_mpeg2::tables::QuantMatrixPreset::Fox1,
-                        "avamat6" => quark_mpeg2::tables::QuantMatrixPreset::Avamat6,
-                        "qlb" => quark_mpeg2::tables::QuantMatrixPreset::Qlb,
-                        "anime" | "cg" => quark_mpeg2::tables::QuantMatrixPreset::Anime,
-                        other => {
-                            eprintln!(
-                                "error: unknown matrix `{other}` (expected hcmpeg|default|hc|fox1|avamat6|qlb|anime)"
-                            );
-                            return ExitCode::FAILURE;
-                        }
+                    let Some(preset) = quark_mpeg2::tables::QuantMatrixPreset::from_id(m) else {
+                        eprintln!(
+                            "error: unknown matrix `{m}` (expected hc-mpeg|mpeg-default|hc|fox1|avamat6|qlb|anime)"
+                        );
+                        return ExitCode::FAILURE;
                     };
+                    cfg.matrix = preset;
                 }
                 i += 2;
             }
