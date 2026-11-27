@@ -112,7 +112,12 @@ export function normalizeProject(raw: unknown): QuarkProject {
   const parsed = (raw && typeof raw === "object" ? raw : {}) as Partial<QuarkProject> &
     Record<string, unknown>;
 
-  if (parsed.schemaVersion === 2 && parsed.settings && Array.isArray(parsed.menus) && Array.isArray(parsed.titles)) {
+  if (
+    parsed.schemaVersion === 2 &&
+    parsed.settings &&
+    Array.isArray(parsed.menus) &&
+    Array.isArray(parsed.titles)
+  ) {
     const base = structuredClone(DEFAULT_PROJECT);
     return {
       schemaVersion: 2,
@@ -141,7 +146,9 @@ export function normalizeProject(raw: unknown): QuarkProject {
           ...def,
           ...t,
           audioTracks: Array.isArray(t.audioTracks) ? t.audioTracks.map((a) => ({ ...a })) : [],
-          subtitleTracks: Array.isArray(t.subtitleTracks) ? t.subtitleTracks.map((s) => ({ ...s })) : [],
+          subtitleTracks: Array.isArray(t.subtitleTracks)
+            ? t.subtitleTracks.map((s) => ({ ...s }))
+            : [],
           chapters:
             Array.isArray(t.chapters) && t.chapters.length > 0
               ? t.chapters.map((c) => ({ ...c }))
@@ -155,7 +162,8 @@ export function normalizeProject(raw: unknown): QuarkProject {
   // Migrate legacy v1 project JSON transparently
   const migrated = structuredClone(DEFAULT_PROJECT);
   if (typeof parsed.volumeId === "string") migrated.settings.volumeId = parsed.volumeId;
-  if (parsed.standard === "PAL" || parsed.standard === "NTSC") migrated.settings.standard = parsed.standard;
+  if (parsed.standard === "PAL" || parsed.standard === "NTSC")
+    migrated.settings.standard = parsed.standard;
   if (typeof parsed.outputDir === "string") migrated.settings.outputDir = parsed.outputDir;
   if (typeof parsed.isoPath === "string") migrated.settings.isoPath = parsed.isoPath;
   if (typeof parsed.videoPath === "string") migrated.titles[0].videoPath = parsed.videoPath;
@@ -163,7 +171,9 @@ export function normalizeProject(raw: unknown): QuarkProject {
     migrated.titles[0].audioTracks = [{ label: "Audio 1", language: "en", path: parsed.audioPath }];
   }
   if (typeof parsed.subpPath === "string" && parsed.subpPath) {
-    migrated.titles[0].subtitleTracks = [{ label: "Subp 1", language: "en", path: parsed.subpPath }];
+    migrated.titles[0].subtitleTracks = [
+      { label: "Subp 1", language: "en", path: parsed.subpPath },
+    ];
   }
   if (typeof parsed.menuVideoPath === "string") migrated.menus[0].videoPath = parsed.menuVideoPath;
   if (typeof parsed.menuBackgroundImage === "string") {

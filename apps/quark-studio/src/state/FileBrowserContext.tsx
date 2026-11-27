@@ -40,7 +40,12 @@ function inferFilters(title: string): DialogFilter[] | undefined {
   if (t.includes("subtitle") || t.includes(".sup") || t.includes(".sst") || t.includes(".son")) {
     return [{ name: "DVD Subtitles", extensions: ["sup", "sst", "son", "png", "bmp"] }];
   }
-  if (t.includes("image") || t.includes("background") || t.includes("overlay") || t.includes("button")) {
+  if (
+    t.includes("image") ||
+    t.includes("background") ||
+    t.includes("overlay") ||
+    t.includes("button")
+  ) {
     return [{ name: "Images", extensions: ["png", "jpg", "jpeg", "bmp", "webp", "svg"] }];
   }
   if (t.includes("m2v") || t.includes("mpeg-2") || t.includes("encoded")) {
@@ -50,7 +55,20 @@ function inferFilters(title: string): DialogFilter[] | undefined {
     return [
       {
         name: "Video / Script Sources",
-        extensions: ["mp4", "mkv", "mov", "avi", "m2ts", "ts", "y4m", "vpy", "m2v", "mpg", "mpeg", "vob"],
+        extensions: [
+          "mp4",
+          "mkv",
+          "mov",
+          "avi",
+          "m2ts",
+          "ts",
+          "y4m",
+          "vpy",
+          "m2v",
+          "mpg",
+          "mpeg",
+          "vob",
+        ],
       },
     ];
   }

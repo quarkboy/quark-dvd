@@ -23,23 +23,18 @@ import {
   ycbcrToCssHex,
 } from "../api/quark";
 
-function frameTimecode(frame: number | undefined,fps: number) {
+function frameTimecode(frame: number | undefined, fps: number) {
   if (frame === undefined) return "—";
-  const seconds = Math.floor(frame/fps);
-  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60,frame%fps]
-    .map(n => String(n).padStart(2,"0")).join(":");
+  const seconds = Math.floor(frame / fps);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % fps]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
 }
 
 const SUBTITLE_CLUT_PRESETS: Record<string, number[]> = {
   "Standard (White + Outline)": [...DEFAULT_PGC_CLUT],
-  "Cinema Yellow": [
-    0x00108080, 0x00d29210, 0x00eb8080, 0x00408080,
-    ...DEFAULT_PGC_CLUT.slice(4),
-  ],
-  "Broadcast Cyan": [
-    0x00108080, 0x00aa10a6, 0x00eb8080, 0x00296ef0,
-    ...DEFAULT_PGC_CLUT.slice(4),
-  ],
+  "Cinema Yellow": [0x00108080, 0x00d29210, 0x00eb8080, 0x00408080, ...DEFAULT_PGC_CLUT.slice(4)],
+  "Broadcast Cyan": [0x00108080, 0x00aa10a6, 0x00eb8080, 0x00296ef0, ...DEFAULT_PGC_CLUT.slice(4)],
 };
 
 export type TitleSection = "chapters" | "tracks" | "settings";
@@ -49,19 +44,38 @@ interface Props {
   setSelectedTitleId: (id: string) => void;
   previewGop: number;
   setPreviewGop: React.Dispatch<React.SetStateAction<number>>;
-  onTestEnd: (id:string)=>void;
+  onTestEnd: (id: string) => void;
   onSceneMenu: (title: ProjectTitle) => void;
   visible: boolean;
   section: TitleSection;
   setSection: (section: TitleSection) => void;
   project: QuarkProject;
-  onChangeProject: (project: QuarkProject, label?:string) => void;
-  onBrowse: (title: string, mode: "dir" | "file", initialPath: string, onPick: (p: string) => void) => void;
+  onChangeProject: (project: QuarkProject, label?: string) => void;
+  onBrowse: (
+    title: string,
+    mode: "dir" | "file",
+    initialPath: string,
+    onPick: (p: string) => void
+  ) => void;
   editFinding: PreflightFinding | null;
 }
 
-export function TimelineView({ visible, section, setSection, project, onChangeProject, onBrowse, editFinding, selectedTitleId, setSelectedTitleId, previewGop, setPreviewGop, onSceneMenu, onTestEnd }: Props) {
-  const [review,setReview] = useState<ChapterReview | null>(null);
+export function TimelineView({
+  visible,
+  section,
+  setSection,
+  project,
+  onChangeProject,
+  onBrowse,
+  editFinding,
+  selectedTitleId,
+  setSelectedTitleId,
+  previewGop,
+  setPreviewGop,
+  onSceneMenu,
+  onTestEnd,
+}: Props) {
+  const [review, setReview] = useState<ChapterReview | null>(null);
   const [probes, setProbes] = useState<Record<string, AssetProbe | string>>({});
   // Live MPEG-2 I-frame chapter scrubber & Title Subtitle CLUT preview state
   const [frameDataUrl, setFrameDataUrl] = useState<string>("");
@@ -75,20 +89,21 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
   const [subError, setSubError] = useState<string | null>(null);
   const [selectedClutIdx, setSelectedClutIdx] = useState<number>(1);
 
-  const activeTitle =
-    project.titles.find((t) => t.id === selectedTitleId) ?? project.titles[0];
-  const titleClut = activeTitle?.clut && activeTitle.clut.length === 16 ? activeTitle.clut : DEFAULT_PGC_CLUT;
-  const activeSubTrack = activeTitle?.subtitleTracks[selectedSubTrackIdx] ?? activeTitle?.subtitleTracks[0];
+  const activeTitle = project.titles.find((t) => t.id === selectedTitleId) ?? project.titles[0];
+  const titleClut =
+    activeTitle?.clut && activeTitle.clut.length === 16 ? activeTitle.clut : DEFAULT_PGC_CLUT;
+  const activeSubTrack =
+    activeTitle?.subtitleTracks[selectedSubTrackIdx] ?? activeTitle?.subtitleTracks[0];
   const frameWidth = 720;
   const frameHeight = project.settings.standard === "PAL" ? 576 : 480;
 
-  const [timeline,setTimeline] = useState<{path:string; index:ChapterTimeline} | null>(null);
-  const [indexError,setIndexError] = useState("");
+  const [timeline, setTimeline] = useState<{ path: string; index: ChapterTimeline } | null>(null);
+  const [indexError, setIndexError] = useState("");
   const source = activeTitle?.videoPath.trim() ?? "";
   const monitor = visible && section !== "settings";
   const index = timeline?.path === source ? timeline.index : null;
-  const lastGop = index ? index.starts.length-1 : undefined;
-  const [decoded,setDecoded] = useState<{path:string;gop:number} | null>(null);
+  const lastGop = index ? index.starts.length - 1 : undefined;
+  const [decoded, setDecoded] = useState<{ path: string; gop: number } | null>(null);
   const exactFrame = decoded?.path === source && decoded.gop === previewGop && !!frameDataUrl;
 
   useEffect(() => {
@@ -97,32 +112,59 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
     setIndexError("");
     // Give the first still priority over indexing the remainder of the feature.
     const timer = window.setTimeout(() => {
-      quark.chapterTimeline(source).then(index => {
-        if (live) setTimeline({path:source,index});
-      }).catch(err => { if (live) setIndexError(String(err)); });
-    },180);
-    return () => { live = false; window.clearTimeout(timer); };
-  },[monitor,source]);
+      quark
+        .chapterTimeline(source)
+        .then((index) => {
+          if (live) setTimeline({ path: source, index });
+        })
+        .catch((err) => {
+          if (live) setIndexError(String(err));
+        });
+    }, 180);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [monitor, source]);
 
   useEffect(() => {
-    setSelectedSubTrackIdx(0); setSubEventIdx(0);
-  },[activeTitle?.id]);
+    setSelectedSubTrackIdx(0);
+    setSubEventIdx(0);
+  }, [activeTitle?.id]);
 
   useEffect(() => {
     setFrameError(null);
     if (!monitor || !source) {
-      setFrameDataUrl(""); setFrameLoading(false); setDecoded(null); return;
+      setFrameDataUrl("");
+      setFrameLoading(false);
+      setDecoded(null);
+      return;
     }
     let live = true;
     setFrameLoading(true);
     const timer = window.setTimeout(() => {
-      decodeChapterStill(source,previewGop).then(url => {
-        if (live) { setFrameDataUrl(url); setDecoded({path:source,gop:previewGop}); }
-      }).catch(err => { if (live) { setFrameDataUrl(""); setFrameError(String(err)); } })
-      .finally(() => { if (live) setFrameLoading(false); });
-    },70);
-    return () => { live=false; window.clearTimeout(timer); };
-  },[monitor,source,previewGop]);
+      decodeChapterStill(source, previewGop)
+        .then((url) => {
+          if (live) {
+            setFrameDataUrl(url);
+            setDecoded({ path: source, gop: previewGop });
+          }
+        })
+        .catch((err) => {
+          if (live) {
+            setFrameDataUrl("");
+            setFrameError(String(err));
+          }
+        })
+        .finally(() => {
+          if (live) setFrameLoading(false);
+        });
+    }, 70);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [monitor, source, previewGop]);
 
   // Decode Subtitle SPU preview with live Title PGC_CLUT
   useEffect(() => {
@@ -174,7 +216,7 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
     setSelectedTitleId(t.id);
   };
 
-  const [removeId,setRemoveId]=useState("");
+  const [removeId, setRemoveId] = useState("");
 
   const runProbe = async (key: string, path: string) => {
     if (!path.trim()) return;
@@ -189,378 +231,608 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
   useEffect(() => {
     if (editFinding?.object !== "title" || activeTitle?.id !== editFinding.id) return;
     const node = document.querySelector<HTMLElement>(`[data-title-field="${editFinding.field}"]`);
-    node?.scrollIntoView({block:"center"});
+    node?.scrollIntoView({ block: "center" });
     node?.focus();
   }, [editFinding, activeTitle?.id]);
 
-
-  if (!activeTitle) return <section className="card"><h1>Titles &amp; Chapters</h1><button onClick={addTitle}>Add title</button></section>;
-  function proposeChapters(chapters:ProjectTitle["chapters"], move?: Parameters<typeof reviewChapterEdit>[3]) {
-    if (!activeTitle) return;
-    const proposal = reviewChapterEdit(project,activeTitle,chapters,move);
-    if (proposal.impacts.length || proposal.inspect.length || proposal.bankMenus.length) setReview(proposal);
-    else onChangeProject(commitChapterEdit(proposal,new Map()),"chapter edit");
-  }
-  return <div className="title-workspace">
-    {removeId && <RemoveObjectDialog project={project} removal={{kind:"title",id:removeId}} onCancel={()=>setRemoveId("")} onApply={p=>{setRemoveId("");onChangeProject(p,"delete title");setSelectedTitleId(p.titles[0].id);}}/>}
-    {review?.project === project && review.title === activeTitle && <ChapterEditDialog review={review}
-      onCancel={() => setReview(null)} onApply={(complete,choices) => {
-        onChangeProject(commitChapterEdit(complete,choices),"chapter edit"); setReview(null);
-      }} />}
-    <header className="workspace-heading"><h1>Titles &amp; Chapters</h1><span>{project.meta.name}</span></header>
-    <div className="title-toolbar"><label>Title
-      <select aria-label="Selected title" value={activeTitle.id} onChange={e => setSelectedTitleId(e.target.value)}>
-        {project.titles.map((t,i) => <option key={t.id} value={t.id}>{i+1} · {t.name} (VTS {t.vts})</option>)}
-      </select></label><button onClick={addTitle}>Add title</button>
-    </div>
-    <nav className="title-sections" aria-label="Title editor sections">
-      {([["chapters","Chapters"],["tracks","Audio & subtitles"],["settings","Title settings"]] as const).map(([id,label]) =>
-        <button key={id} aria-pressed={section===id} onClick={() => setSection(id)}>{label}</button>)}
-    </nav>
-    {section === "settings" && <section className="card build-panel"><h2>Title properties</h2>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 0.6fr 3fr", gap: 8 }}>
-              <label>
-                Title Name
-                <input
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.name}
-                  onChange={(e) => patchTitle(activeTitle.id, { name: e.target.value })}
-                />
-              </label>
-              <label>
-                VTS #
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.vts}
-                  onChange={(e) => patchTitle(activeTitle.id, { vts: Math.max(1, Number(e.target.value) || 1) })}
-                />
-              </label>
-              <div>
-                <div style={{ marginBottom: 3 }}>Video Stream (.m2v / .m1v)</div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <input
-                    style={{ flex: 1 }}
-                    data-title-field="video" value={activeTitle.videoPath}
-                    onChange={(e) => patchTitle(activeTitle.id, { videoPath: e.target.value })}
-                    placeholder="(optional — synthetic stream used if blank)"
-                  />
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      onBrowse("Select Title Video (.m2v)", "file", activeTitle.videoPath || project.settings.outputDir, (p) =>
-                        patchTitle(activeTitle.id, { videoPath: p })
-                      )
-                    }
-                  >
-                    Browse…
-                  </button>
-                  <button
-                    className="secondary"
-                    disabled={!activeTitle.videoPath.trim()}
-                    onClick={() => runProbe(`vid:${activeTitle.id}`, activeTitle.videoPath)}
-                  >
-                    Probe
-                  </button>
-                </div>
-                {probes[`vid:${activeTitle.id}`] && (
-                  <div className="badge ok" style={{ marginTop: 4 }}>
-                    {typeof probes[`vid:${activeTitle.id}`] === "string"
-                      ? String(probes[`vid:${activeTitle.id}`])
-                      : JSON.stringify(probes[`vid:${activeTitle.id}`])}
-                  </div>
-                )}
-              </div>
-            </div>
-            {/* Title Pre/Post Scripts */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <EditQvm owner={{kind:"title",id:activeTitle.id,slot:"preScript"}} label="Edit title entry QVM…"/>
-              <EditQvm owner={{kind:"title",id:activeTitle.id,slot:"postScript"}} label="Edit title end QVM…"/>
-            </div>
-      <TitleEndEditor key={JSON.stringify([activeTitle.id,activeTitle.postScript])} project={project} title={activeTitle} onChange={onChangeProject} onTest={onTestEnd}/>
-      {project.titles.length > 1 && <button className="secondary" onClick={() => setRemoveId(activeTitle.id)}>Delete title</button>}
-    </section>}
-    {section === "tracks" && <TitleTracks key={activeTitle.id+JSON.stringify(editFinding)}
-      title={activeTitle} assets={project.assets} onChange={patch => patchTitle(activeTitle.id,patch)}
-      onSubtitle={i => { setSelectedSubTrackIdx(i);setSubEventIdx(0); }}
-      initialIndex={editFinding?.id===activeTitle.id ? editFinding.trackIndex : undefined}
-      initialKind={editFinding?.id === activeTitle.id && editFinding.field === "subtitle" ? "subtitle" : undefined} />}
-    {section==="tracks" && activeSubTrack?.path.toLowerCase().endsWith(".sup") &&
-      <TitleOverlayProof key={[activeTitle.id,activeSubTrack.path,subPreview?.ptsMs,activeTitle.clut?.join(",")].join("|")}
-        project={project} title={activeTitle.id} track={activeTitle.subtitleTracks.indexOf(activeSubTrack)} start={subPreview?.ptsMs??0}/>}
-    {section !== "settings" && <div className="title-columns">
-      <section className="card build-panel title-controls">
-        {section === "chapters" ? <>
-              <div style={{ padding: 10, background: "var(--panel-alt)", borderRadius: 6, display: "grid", gap: 6 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <h2>Chapters ({activeTitle.chapters.length})</h2>
-                  <button className="secondary" onClick={() => onSceneMenu(activeTitle)}>Create scene menu…</button>
-                </div>
-                {activeTitle.chapters.map((ch, idx) => (
-                  <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 76px auto auto", gap: 4 }}>
-                    <input
-                      value={ch.name}
-                      onChange={(e) => {
-                        const next = [...activeTitle.chapters];
-                        next[idx] = { ...ch, name: e.target.value };
-                        patchTitle(activeTitle.id, { chapters: next });
-                      }}
-                    />
-                    <ChapterPosition key={JSON.stringify([activeTitle.id,idx,ch.gopIndex])} value={ch.gopIndex} last={lastGop}
-                      taken={gop => !activeTitle.navigationPath && activeTitle.chapters.some((c,i) => i !== idx && c.gopIndex === gop)}
-                      onMove={gopIndex => {
-                        const to = {...ch,gopIndex};
-                        const next = activeTitle.chapters.map((c,i) => i === idx ? to : c);
-                        if (!activeTitle.navigationPath) next.sort((a,b) => a.gopIndex-b.gopIndex);
-                        proposeChapters(next,{from:ch,to});
-                      }} />
-                    <button
-                      className={previewGop === ch.gopIndex ? "primary" : "secondary"}
-                      title="Decode & preview this chapter's exact I-frame"
-                      onClick={() => setPreviewGop(ch.gopIndex)}
-                    >
-                      View
-                    </button>
-                    <button
-                      className="secondary"
-                      aria-label={`Remove chapter ${idx+1}`} disabled={activeTitle.chapters.length <= 1}
-                      onClick={() =>
-                        proposeChapters(activeTitle.chapters.filter((_, i) => i !== idx))
-                      }
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-                <ChapterMarks key={JSON.stringify([activeTitle.id, activeTitle.videoPath, project.settings.standard])}
-                  title={activeTitle} standard={project.settings.standard} apply={proposeChapters} />
-              </div>
-        </> : <>
-              <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <strong>Title Subtitle Palette (PGC_CLUT)</strong>
-                  <select
-                    style={{ fontSize: 11 }}
-                    value=""
-                    onChange={(e) => {
-                      const preset = SUBTITLE_CLUT_PRESETS[e.target.value];
-                      if (preset) patchTitle(activeTitle.id, { clut: [...preset] });
-                    }}
-                  >
-                    <option value="">Apply Preset…</option>
-                    {Object.keys(SUBTITLE_CLUT_PRESETS).map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5 }}>
-                  {titleClut.map((entry, idx) => {
-                    const hex = ycbcrToCssHex(entry);
-                    const isSel = selectedClutIdx === idx;
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        title={`CLUT #${idx}: ${hex} (0x${entry.toString(16).padStart(8, "0")})`}
-                        onClick={() => setSelectedClutIdx(idx)}
-                        style={{
-                          height: 28,
-                          padding: 0,
-                          borderRadius: 4,
-                          background: hex,
-                          border: isSel ? "2px solid var(--accent)" : "1px solid var(--border-strong)",
-                          color: ((entry >> 16) & 0xff) > 140 ? "#000" : "#fff",
-                          fontSize: 10,
-                          fontWeight: 700,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {idx}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "auto 1fr auto",
-                    gap: 8,
-                    alignItems: "center",
-                    padding: 8,
-                    background: "var(--panel)",
-                    borderRadius: 6,
-                    border: "1px solid var(--border)",
-                  }}
-                >
-                  <input
-                    type="color"
-                    value={ycbcrToCssHex(titleClut[selectedClutIdx])}
-                    onChange={(e) => {
-                      const next = [...titleClut];
-                      next[selectedClutIdx] = cssHexToYcbcr(e.target.value);
-                      patchTitle(activeTitle.id, { clut: next });
-                    }}
-                    style={{ width: 38, height: 30, padding: 0, border: "none", background: "transparent", cursor: "pointer" }}
-                  />
-                  <div style={{ fontSize: 11 }}>
-                    <div>
-                      <strong>Entry #{selectedClutIdx}</strong> · {ycbcrToCssHex(titleClut[selectedClutIdx]).toUpperCase()}
-                    </div>
-                    <div style={{ color: "var(--muted)" }}>
-                      YCbCr 0x{titleClut[selectedClutIdx].toString(16).toUpperCase().padStart(8, "0")} (Y=
-                      {(titleClut[selectedClutIdx] >> 16) & 0xff}, Cr={(titleClut[selectedClutIdx] >> 8) & 0xff}, Cb=
-                      {titleClut[selectedClutIdx] & 0xff})
-                    </div>
-                  </div>
-                  <button
-                    className="secondary"
-                    style={{ fontSize: 11 }}
-                    onClick={() => patchTitle(activeTitle.id, { clut: [...DEFAULT_PGC_CLUT] })}
-                  >
-                    Reset
-                  </button>
-                </div>
-
-                <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.45 }}>
-                  Prepared DVD subtitle streams (<code>.sup</code>) index into this 16-color
-                  Title <code>PGC_CLUT</code> (baked into <code>VTS_xx_0.IFO</code> on build). Typically entry <strong>0</strong>{" "}
-                  is outline/shadow and entries <strong>1–3</strong> are text fill &amp; anti-aliasing.
-                </div>
-              </div>
-        </>}
+  if (!activeTitle)
+    return (
+      <section className="card">
+        <h1>Titles &amp; Chapters</h1>
+        <button onClick={addTitle}>Add title</button>
       </section>
-      <section className="card build-panel title-monitor">
-              <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                  <strong>
-                    {section === "tracks" ? "Subtitle preview" : "Chapter preview"}
-                  </strong>
-                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                    <button
-                      className="secondary"
-                      disabled={previewGop <= 0}
-                      onClick={() => setPreviewGop((g) => Math.max(0, g - 1))}
-                    >
-                      ◀ GOP
-                    </button>
-                    <input
-                      type="number"
-                      min={0}
-                      style={{ width: 64, textAlign: "center" }}
-                      value={previewGop}
-                      aria-label="Preview GOP" max={lastGop} title="0-based MPEG-2 GOP index"
-                      onChange={(e) => setPreviewGop(Math.min(lastGop ?? Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(e.target.value) || 0))))}
-                    />
-                    <button className="secondary" disabled={lastGop !== undefined && previewGop >= lastGop} onClick={() => setPreviewGop((g) => g + 1)}>
-                      GOP ▶
-                    </button>
-                  </div>
+    );
+  function proposeChapters(
+    chapters: ProjectTitle["chapters"],
+    move?: Parameters<typeof reviewChapterEdit>[3]
+  ) {
+    if (!activeTitle) return;
+    const proposal = reviewChapterEdit(project, activeTitle, chapters, move);
+    if (proposal.impacts.length || proposal.inspect.length || proposal.bankMenus.length)
+      setReview(proposal);
+    else onChangeProject(commitChapterEdit(proposal, new Map()), "chapter edit");
+  }
+  return (
+    <div className="title-workspace">
+      {removeId && (
+        <RemoveObjectDialog
+          project={project}
+          removal={{ kind: "title", id: removeId }}
+          onCancel={() => setRemoveId("")}
+          onApply={(p) => {
+            setRemoveId("");
+            onChangeProject(p, "delete title");
+            setSelectedTitleId(p.titles[0].id);
+          }}
+        />
+      )}
+      {review?.project === project && review.title === activeTitle && (
+        <ChapterEditDialog
+          review={review}
+          onCancel={() => setReview(null)}
+          onApply={(complete, choices) => {
+            onChangeProject(commitChapterEdit(complete, choices), "chapter edit");
+            setReview(null);
+          }}
+        />
+      )}
+      <header className="workspace-heading">
+        <h1>Titles &amp; Chapters</h1>
+        <span>{project.meta.name}</span>
+      </header>
+      <div className="title-toolbar">
+        <label>
+          Title
+          <select
+            aria-label="Selected title"
+            value={activeTitle.id}
+            onChange={(e) => setSelectedTitleId(e.target.value)}
+          >
+            {project.titles.map((t, i) => (
+              <option key={t.id} value={t.id}>
+                {i + 1} · {t.name} (VTS {t.vts})
+              </option>
+            ))}
+          </select>
+        </label>
+        <button onClick={addTitle}>Add title</button>
+      </div>
+      <nav className="title-sections" aria-label="Title editor sections">
+        {(
+          [
+            ["chapters", "Chapters"],
+            ["tracks", "Audio & subtitles"],
+            ["settings", "Title settings"],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} aria-pressed={section === id} onClick={() => setSection(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {section === "settings" && (
+        <section className="card build-panel">
+          <h2>Title properties</h2>
+          <div style={{ display: "grid", gridTemplateColumns: "2fr 0.6fr 3fr", gap: 8 }}>
+            <label>
+              Title Name
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                value={activeTitle.name}
+                onChange={(e) => patchTitle(activeTitle.id, { name: e.target.value })}
+              />
+            </label>
+            <label>
+              VTS #
+              <input
+                type="number"
+                min={1}
+                max={99}
+                style={{ width: "100%", marginTop: 3 }}
+                value={activeTitle.vts}
+                onChange={(e) =>
+                  patchTitle(activeTitle.id, { vts: Math.max(1, Number(e.target.value) || 1) })
+                }
+              />
+            </label>
+            <div>
+              <div style={{ marginBottom: 3 }}>Video Stream (.m2v / .m1v)</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  style={{ flex: 1 }}
+                  data-title-field="video"
+                  value={activeTitle.videoPath}
+                  onChange={(e) => patchTitle(activeTitle.id, { videoPath: e.target.value })}
+                  placeholder="(optional — synthetic stream used if blank)"
+                />
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    onBrowse(
+                      "Select Title Video (.m2v)",
+                      "file",
+                      activeTitle.videoPath || project.settings.outputDir,
+                      (p) => patchTitle(activeTitle.id, { videoPath: p })
+                    )
+                  }
+                >
+                  Browse…
+                </button>
+                <button
+                  className="secondary"
+                  disabled={!activeTitle.videoPath.trim()}
+                  onClick={() => runProbe(`vid:${activeTitle.id}`, activeTitle.videoPath)}
+                >
+                  Probe
+                </button>
+              </div>
+              {probes[`vid:${activeTitle.id}`] && (
+                <div className="badge ok" style={{ marginTop: 4 }}>
+                  {typeof probes[`vid:${activeTitle.id}`] === "string"
+                    ? String(probes[`vid:${activeTitle.id}`])
+                    : JSON.stringify(probes[`vid:${activeTitle.id}`])}
                 </div>
-
-                {/* Monitor viewport */}
+              )}
+            </div>
+          </div>
+          {/* Title Pre/Post Scripts */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <EditQvm
+              owner={{ kind: "title", id: activeTitle.id, slot: "preScript" }}
+              label="Edit title entry QVM…"
+            />
+            <EditQvm
+              owner={{ kind: "title", id: activeTitle.id, slot: "postScript" }}
+              label="Edit title end QVM…"
+            />
+          </div>
+          <TitleEndEditor
+            key={JSON.stringify([activeTitle.id, activeTitle.postScript])}
+            project={project}
+            title={activeTitle}
+            onChange={onChangeProject}
+            onTest={onTestEnd}
+          />
+          {project.titles.length > 1 && (
+            <button className="secondary" onClick={() => setRemoveId(activeTitle.id)}>
+              Delete title
+            </button>
+          )}
+        </section>
+      )}
+      {section === "tracks" && (
+        <TitleTracks
+          key={activeTitle.id + JSON.stringify(editFinding)}
+          title={activeTitle}
+          assets={project.assets}
+          onChange={(patch) => patchTitle(activeTitle.id, patch)}
+          onSubtitle={(i) => {
+            setSelectedSubTrackIdx(i);
+            setSubEventIdx(0);
+          }}
+          initialIndex={editFinding?.id === activeTitle.id ? editFinding.trackIndex : undefined}
+          initialKind={
+            editFinding?.id === activeTitle.id && editFinding.field === "subtitle"
+              ? "subtitle"
+              : undefined
+          }
+        />
+      )}
+      {section === "tracks" && activeSubTrack?.path.toLowerCase().endsWith(".sup") && (
+        <TitleOverlayProof
+          key={[
+            activeTitle.id,
+            activeSubTrack.path,
+            subPreview?.ptsMs,
+            activeTitle.clut?.join(","),
+          ].join("|")}
+          project={project}
+          title={activeTitle.id}
+          track={activeTitle.subtitleTracks.indexOf(activeSubTrack)}
+          start={subPreview?.ptsMs ?? 0}
+        />
+      )}
+      {section !== "settings" && (
+        <div className="title-columns">
+          <section className="card build-panel title-controls">
+            {section === "chapters" ? (
+              <>
                 <div
                   style={{
-                    position: "relative",
-                    width: "100%",
-                    aspectRatio: project.settings.aspect === "16:9" ? "16 / 9" : "4 / 3",
-                    background: "radial-gradient(circle at 50% 40%, #1d2738 0%, #0d121b 100%)",
+                    padding: 10,
+                    background: "var(--panel-alt)",
                     borderRadius: 6,
-                    overflow: "hidden",
-                    border: "1px solid var(--border-strong)",
+                    display: "grid",
+                    gap: 6,
                   }}
                 >
-                  {exactFrame ? (
-                    <img
-                      src={frameDataUrl}
-                      alt={`GOP ${previewGop} I-frame`}
-                      style={{ width: "100%", height: "100%", objectFit: "fill", display: "block" }}
-                    />
-                  ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                    }}
+                  >
+                    <h2>Chapters ({activeTitle.chapters.length})</h2>
+                    <button className="secondary" onClick={() => onSceneMenu(activeTitle)}>
+                      Create scene menu…
+                    </button>
+                  </div>
+                  {activeTitle.chapters.map((ch, idx) => (
                     <div
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        display: "grid",
-                        placeItems: "center",
-                        textAlign: "center",
-                        padding: 16,
-                        color: "var(--muted)",
+                      key={idx}
+                      style={{ display: "grid", gridTemplateColumns: "1fr 76px auto auto", gap: 4 }}
+                    >
+                      <input
+                        value={ch.name}
+                        onChange={(e) => {
+                          const next = [...activeTitle.chapters];
+                          next[idx] = { ...ch, name: e.target.value };
+                          patchTitle(activeTitle.id, { chapters: next });
+                        }}
+                      />
+                      <ChapterPosition
+                        key={JSON.stringify([activeTitle.id, idx, ch.gopIndex])}
+                        value={ch.gopIndex}
+                        last={lastGop}
+                        taken={(gop) =>
+                          !activeTitle.navigationPath &&
+                          activeTitle.chapters.some((c, i) => i !== idx && c.gopIndex === gop)
+                        }
+                        onMove={(gopIndex) => {
+                          const to = { ...ch, gopIndex };
+                          const next = activeTitle.chapters.map((c, i) => (i === idx ? to : c));
+                          if (!activeTitle.navigationPath)
+                            next.sort((a, b) => a.gopIndex - b.gopIndex);
+                          proposeChapters(next, { from: ch, to });
+                        }}
+                      />
+                      <button
+                        className={previewGop === ch.gopIndex ? "primary" : "secondary"}
+                        title="Decode & preview this chapter's exact I-frame"
+                        onClick={() => setPreviewGop(ch.gopIndex)}
+                      >
+                        View
+                      </button>
+                      <button
+                        className="secondary"
+                        aria-label={`Remove chapter ${idx + 1}`}
+                        disabled={activeTitle.chapters.length <= 1}
+                        onClick={() =>
+                          proposeChapters(activeTitle.chapters.filter((_, i) => i !== idx))
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  <ChapterMarks
+                    key={JSON.stringify([
+                      activeTitle.id,
+                      activeTitle.videoPath,
+                      project.settings.standard,
+                    ])}
+                    title={activeTitle}
+                    standard={project.settings.standard}
+                    apply={proposeChapters}
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <strong>Title Subtitle Palette (PGC_CLUT)</strong>
+                    <select
+                      style={{ fontSize: 11 }}
+                      value=""
+                      onChange={(e) => {
+                        const preset = SUBTITLE_CLUT_PRESETS[e.target.value];
+                        if (preset) patchTitle(activeTitle.id, { clut: [...preset] });
                       }}
                     >
+                      <option value="">Apply Preset…</option>
+                      {Object.keys(SUBTITLE_CLUT_PRESETS).map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5 }}>
+                    {titleClut.map((entry, idx) => {
+                      const hex = ycbcrToCssHex(entry);
+                      const isSel = selectedClutIdx === idx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          title={`CLUT #${idx}: ${hex} (0x${entry.toString(16).padStart(8, "0")})`}
+                          onClick={() => setSelectedClutIdx(idx)}
+                          style={{
+                            height: 28,
+                            padding: 0,
+                            borderRadius: 4,
+                            background: hex,
+                            border: isSel
+                              ? "2px solid var(--accent)"
+                              : "1px solid var(--border-strong)",
+                            color: ((entry >> 16) & 0xff) > 140 ? "#000" : "#fff",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {idx}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "auto 1fr auto",
+                      gap: 8,
+                      alignItems: "center",
+                      padding: 8,
+                      background: "var(--panel)",
+                      borderRadius: 6,
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <input
+                      type="color"
+                      value={ycbcrToCssHex(titleClut[selectedClutIdx])}
+                      onChange={(e) => {
+                        const next = [...titleClut];
+                        next[selectedClutIdx] = cssHexToYcbcr(e.target.value);
+                        patchTitle(activeTitle.id, { clut: next });
+                      }}
+                      style={{
+                        width: 38,
+                        height: 30,
+                        padding: 0,
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                    <div style={{ fontSize: 11 }}>
                       <div>
-                        <div style={{ fontSize: 13, color: "var(--text)", marginBottom: 4 }}>
-                          {frameLoading
-                            ? `Decoding MPEG-2 I-frame #${previewGop}…`
-                            : activeTitle.videoPath.trim()
-                              ? "I-Frame Monitor Ready"
-                              : "Select a Title .m2v Video Stream to Scrub Real I-Frames"}
-                        </div>
-                        <div style={{ fontSize: 11 }}>
-                          GOP #{previewGop} ·{" "}
-                          {activeTitle.chapters.find((c) => c.gopIndex === previewGop)?.name ?? "Non-chapter GOP"}
-                        </div>
+                        <strong>Entry #{selectedClutIdx}</strong> ·{" "}
+                        {ycbcrToCssHex(titleClut[selectedClutIdx]).toUpperCase()}
+                      </div>
+                      <div style={{ color: "var(--muted)" }}>
+                        YCbCr 0x
+                        {titleClut[selectedClutIdx].toString(16).toUpperCase().padStart(8, "0")} (Y=
+                        {(titleClut[selectedClutIdx] >> 16) & 0xff}, Cr=
+                        {(titleClut[selectedClutIdx] >> 8) & 0xff}, Cb=
+                        {titleClut[selectedClutIdx] & 0xff})
                       </div>
                     </div>
-                  )}
+                    <button
+                      className="secondary"
+                      style={{ fontSize: 11 }}
+                      onClick={() => patchTitle(activeTitle.id, { clut: [...DEFAULT_PGC_CLUT] })}
+                    >
+                      Reset
+                    </button>
+                  </div>
 
-                  {/* Action-safe (90%) & Title-safe (80%) broadcast guides */}
-                  <div
-                    style={{
-                      position: "absolute",
-                      inset: "5%",
-                      border: "1px dashed rgba(255,255,255,0.14)",
-                      pointerEvents: "none",
-                    }}
-                  />
-                  <div
-                    style={{
-                      position: "absolute",
-                      inset: "10%",
-                      border: "1px dashed rgba(94,174,255,0.18)",
-                      pointerEvents: "none",
-                    }}
-                  />
-
-                  {/* Live Decoded SPU Subtitle Overlay OR Live CLUT Sample Bar */}
-                  {section === "tracks" && showSubOverlay && subPreview && (
-                    <img
-                      src={subPreview.pngDataUrl}
-                      alt={`Subtitle event ${subPreview.eventIndex}`}
-                      style={{
-                        position: "absolute",
-                        left: `${(subPreview.x / frameWidth) * 100}%`,
-                        top: `${(subPreview.y / frameHeight) * 100}%`,
-                        width: `${(subPreview.width / frameWidth) * 100}%`,
-                        height: `${(subPreview.height / frameHeight) * 100}%`,
-                        pointerEvents: "none",
-                        imageRendering: "pixelated",
-                      }}
-                    />
-                  )}
+                  <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.45 }}>
+                    Prepared DVD subtitle streams (<code>.sup</code>) index into this 16-color Title{" "}
+                    <code>PGC_CLUT</code> (baked into <code>VTS_xx_0.IFO</code> on build). Typically
+                    entry <strong>0</strong> is outline/shadow and entries <strong>1–3</strong> are
+                    text fill &amp; anti-aliasing.
+                  </div>
                 </div>
-                {index && <div className="title-scrubber">
-                  <label>Source timecode <strong>{frameTimecode(index.starts[previewGop],index.fps)}</strong>
-                    <input type="range" aria-label="Scrub title" min={0} max={index.starts.length-1}
-                      value={Math.min(previewGop,index.starts.length-1)} onChange={e => setPreviewGop(Number(e.target.value))} />
+              </>
+            )}
+          </section>
+          <section className="card build-panel title-monitor">
+            <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 6,
+                }}
+              >
+                <strong>{section === "tracks" ? "Subtitle preview" : "Chapter preview"}</strong>
+                <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                  <button
+                    className="secondary"
+                    disabled={previewGop <= 0}
+                    onClick={() => setPreviewGop((g) => Math.max(0, g - 1))}
+                  >
+                    ◀ GOP
+                  </button>
+                  <input
+                    type="number"
+                    min={0}
+                    style={{ width: 64, textAlign: "center" }}
+                    value={previewGop}
+                    aria-label="Preview GOP"
+                    max={lastGop}
+                    title="0-based MPEG-2 GOP index"
+                    onChange={(e) =>
+                      setPreviewGop(
+                        Math.min(
+                          lastGop ?? Number.MAX_SAFE_INTEGER,
+                          Math.max(0, Math.trunc(Number(e.target.value) || 0))
+                        )
+                      )
+                    }
+                  />
+                  <button
+                    className="secondary"
+                    disabled={lastGop !== undefined && previewGop >= lastGop}
+                    onClick={() => setPreviewGop((g) => g + 1)}
+                  >
+                    GOP ▶
+                  </button>
+                </div>
+              </div>
+
+              {/* Monitor viewport */}
+              <div
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  aspectRatio: project.settings.aspect === "16:9" ? "16 / 9" : "4 / 3",
+                  background: "radial-gradient(circle at 50% 40%, #1d2738 0%, #0d121b 100%)",
+                  borderRadius: 6,
+                  overflow: "hidden",
+                  border: "1px solid var(--border-strong)",
+                }}
+              >
+                {exactFrame ? (
+                  <img
+                    src={frameDataUrl}
+                    alt={`GOP ${previewGop} I-frame`}
+                    style={{ width: "100%", height: "100%", objectFit: "fill", display: "block" }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      display: "grid",
+                      placeItems: "center",
+                      textAlign: "center",
+                      padding: 16,
+                      color: "var(--muted)",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 13, color: "var(--text)", marginBottom: 4 }}>
+                        {frameLoading
+                          ? `Decoding MPEG-2 I-frame #${previewGop}…`
+                          : activeTitle.videoPath.trim()
+                            ? "I-Frame Monitor Ready"
+                            : "Select a Title .m2v Video Stream to Scrub Real I-Frames"}
+                      </div>
+                      <div style={{ fontSize: 11 }}>
+                        GOP #{previewGop} ·{" "}
+                        {activeTitle.chapters.find((c) => c.gopIndex === previewGop)?.name ??
+                          "Non-chapter GOP"}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Action-safe (90%) & Title-safe (80%) broadcast guides */}
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: "5%",
+                    border: "1px dashed rgba(255,255,255,0.14)",
+                    pointerEvents: "none",
+                  }}
+                />
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: "10%",
+                    border: "1px dashed rgba(94,174,255,0.18)",
+                    pointerEvents: "none",
+                  }}
+                />
+
+                {/* Live Decoded SPU Subtitle Overlay OR Live CLUT Sample Bar */}
+                {section === "tracks" && showSubOverlay && subPreview && (
+                  <img
+                    src={subPreview.pngDataUrl}
+                    alt={`Subtitle event ${subPreview.eventIndex}`}
+                    style={{
+                      position: "absolute",
+                      left: `${(subPreview.x / frameWidth) * 100}%`,
+                      top: `${(subPreview.y / frameHeight) * 100}%`,
+                      width: `${(subPreview.width / frameWidth) * 100}%`,
+                      height: `${(subPreview.height / frameHeight) * 100}%`,
+                      pointerEvents: "none",
+                      imageRendering: "pixelated",
+                    }}
+                  />
+                )}
+              </div>
+              {index && (
+                <div className="title-scrubber">
+                  <label>
+                    Source timecode{" "}
+                    <strong>{frameTimecode(index.starts[previewGop], index.fps)}</strong>
+                    <input
+                      type="range"
+                      aria-label="Scrub title"
+                      min={0}
+                      max={index.starts.length - 1}
+                      value={Math.min(previewGop, index.starts.length - 1)}
+                      onChange={(e) => setPreviewGop(Number(e.target.value))}
+                    />
                   </label>
-                  <small>{index.starts.length.toLocaleString()} GOPs · {frameTimecode(index.totalFrames-1,index.fps)} last frame</small>
-                </div>}
-                {!index && source && <small role="status">{indexError || "Indexing title frames…"}</small>}
-                {section === "chapters" && <button className="primary" disabled={!exactFrame || activeTitle.chapters.some(c => c.gopIndex === previewGop)} onClick={() => {
-                  const chapters = [...activeTitle.chapters,{name:`Chapter at ${index ? frameTimecode(index.starts[previewGop],index.fps) : "GOP "+previewGop}`,gopIndex:previewGop}];
-                  if (!activeTitle.navigationPath) chapters.sort((a,b) => a.gopIndex-b.gopIndex);
-                  proposeChapters(chapters);
-                }}>Add chapter at preview</button>}
-                {/* Chapter quick-jump pills & subtitle event stepper */}
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                  {section === "tracks" && <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, cursor: "pointer" }}>
+                  <small>
+                    {index.starts.length.toLocaleString()} GOPs ·{" "}
+                    {frameTimecode(index.totalFrames - 1, index.fps)} last frame
+                  </small>
+                </div>
+              )}
+              {!index && source && (
+                <small role="status">{indexError || "Indexing title frames…"}</small>
+              )}
+              {section === "chapters" && (
+                <button
+                  className="primary"
+                  disabled={
+                    !exactFrame || activeTitle.chapters.some((c) => c.gopIndex === previewGop)
+                  }
+                  onClick={() => {
+                    const chapters = [
+                      ...activeTitle.chapters,
+                      {
+                        name: `Chapter at ${index ? frameTimecode(index.starts[previewGop], index.fps) : "GOP " + previewGop}`,
+                        gopIndex: previewGop,
+                      },
+                    ];
+                    if (!activeTitle.navigationPath)
+                      chapters.sort((a, b) => a.gopIndex - b.gopIndex);
+                    proposeChapters(chapters);
+                  }}
+                >
+                  Add chapter at preview
+                </button>
+              )}
+              {/* Chapter quick-jump pills & subtitle event stepper */}
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 6,
+                }}
+              >
+                {section === "tracks" && (
+                  <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 4,
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
                       <input
                         type="checkbox"
                         checked={showSubOverlay}
@@ -606,20 +878,23 @@ export function TimelineView({ visible, section, setSection, project, onChangePr
                         </button>
                       </>
                     )}
-                  </div>}
-                </div>
-                {frameError && <div className="badge err">{frameError}</div>}
-                {subError && <div className="badge warn">{subError}</div>}
-                {subPreview && (
-                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                    SPU #{subPreview.eventIndex + 1} · PTS {(subPreview.ptsMs / 1000).toFixed(2)}s ·{" "}
-                    {subPreview.width}×{subPreview.height} @ ({subPreview.x},{subPreview.y}) · CLUT [
-                    {subPreview.colors.join(",")}] · Alpha [{subPreview.contrast.join(",")}]
-                    {subPreview.forced ? " · FORCED" : ""}
                   </div>
                 )}
               </div>
-      </section>
-    </div>}
-  </div>;
+              {frameError && <div className="badge err">{frameError}</div>}
+              {subError && <div className="badge warn">{subError}</div>}
+              {subPreview && (
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                  SPU #{subPreview.eventIndex + 1} · PTS {(subPreview.ptsMs / 1000).toFixed(2)}s ·{" "}
+                  {subPreview.width}×{subPreview.height} @ ({subPreview.x},{subPreview.y}) · CLUT [
+                  {subPreview.colors.join(",")}] · Alpha [{subPreview.contrast.join(",")}]
+                  {subPreview.forced ? " · FORCED" : ""}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }

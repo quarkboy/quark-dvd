@@ -3,9 +3,14 @@ import { PstdAnalysis, VerifyReport, verifyDisc } from "../api/quark";
 
 function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [selected,setSelected]=useState("");
-  const timelines=analysis.timelines ?? [];
-  const timeline=timelines.find(t=>t.label===selected) ?? timelines.reduce<typeof timelines[number]|undefined>((best,t)=>!best || t.packs>best.packs?t:best,undefined);
+  const [selected, setSelected] = useState("");
+  const timelines = analysis.timelines ?? [];
+  const timeline =
+    timelines.find((t) => t.label === selected) ??
+    timelines.reduce<(typeof timelines)[number] | undefined>(
+      (best, t) => (!best || t.packs > best.packs ? t : best),
+      undefined
+    );
   const samples = timeline?.samples ?? analysis.samples;
   const w = 640;
   const h = 155;
@@ -18,7 +23,10 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
 
   const maxTime = samples.length > 1 ? Math.max(samples[samples.length - 1].timeSec, 0.1) : 1;
   const maxMbps = Math.max(11.5, analysis.peakMuxMbps * 1.12);
-  const maxBufPct = Math.max(110, ...samples.map((s) => Math.max(s.videoBufPct, s.audioBufPct, s.spuBufPct)) );
+  const maxBufPct = Math.max(
+    110,
+    ...samples.map((s) => Math.max(s.videoBufPct, s.audioBufPct, s.spuBufPct))
+  );
 
   const xOf = (t: number) => padL + (t / maxTime) * plotW;
   const yMbps = (v: number) => padT + plotH - (Math.min(v, maxMbps) / maxMbps) * plotH;
@@ -40,55 +48,169 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
 
   return (
     <div className="card" style={{ display: "grid", gap: 12 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 8,
+        }}
+      >
         <div>
           <h3 style={{ margin: 0 }}>Hardware Playback P-STD Buffer &amp; Bitrate Analysis</h3>
           <div className="mono" style={{ color: "var(--muted)", fontSize: 11, marginTop: 2 }}>
-            Simulated against DVD-Video Book Part 3 P-STD limits (232 KiB Video · 4 KiB Audio · 52 KiB SPU · 10.08 Mbps Mux)
+            Simulated against DVD-Video Book Part 3 P-STD limits (232 KiB Video · 4 KiB Audio · 52
+            KiB SPU · 10.08 Mbps Mux)
           </div>
         </div>
-        <span className={`badge ${analysis.underflowCount === 0 && analysis.overflowCount === 0 && analysis.peakMuxMbps <= 10.08 ? "ok" : "err"}`}>
+        <span
+          className={`badge ${analysis.underflowCount === 0 && analysis.overflowCount === 0 && analysis.peakMuxMbps <= 10.08 ? "ok" : "err"}`}
+        >
           {analysis.underflowCount} Underflow(s) · {analysis.overflowCount} Overflow(s)
         </span>
       </div>
 
       {/* KPI Strip */}
-      <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(120px, 1fr))", gap: 8, fontSize: 12 }}>
-        <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+      <div
+        className="mono"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(4, minmax(120px, 1fr))",
+          gap: 8,
+          fontSize: 12,
+        }}
+      >
+        <div
+          style={{
+            padding: "8px 10px",
+            background: "var(--bg-0)",
+            borderRadius: 6,
+            border: "1px solid var(--border)",
+          }}
+        >
           <div style={{ color: "var(--muted)", fontSize: 10.5 }}>PEAK 1s MUX BITRATE</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: analysis.peakMuxMbps > 10.08 ? "var(--err)" : "var(--accent)", marginTop: 2 }}>
-            {analysis.peakMuxMbps.toFixed(2)} <span style={{ fontSize: 11, fontWeight: 400 }}>/ 10.08 Mbps</span>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 700,
+              color: analysis.peakMuxMbps > 10.08 ? "var(--err)" : "var(--accent)",
+              marginTop: 2,
+            }}
+          >
+            {analysis.peakMuxMbps.toFixed(2)}{" "}
+            <span style={{ fontSize: 11, fontWeight: 400 }}>/ 10.08 Mbps</span>
           </div>
         </div>
-        <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+        <div
+          style={{
+            padding: "8px 10px",
+            background: "var(--bg-0)",
+            borderRadius: 6,
+            border: "1px solid var(--border)",
+          }}
+        >
           <div style={{ color: "var(--muted)", fontSize: 10.5 }}>PEAK VIDEO P-STD (232 KiB)</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: Number(vidPeakPct) > 100 ? "var(--err)" : "var(--ok)", marginTop: 2 }}>
-            {vidPeakPct}% <span style={{ fontSize: 11, fontWeight: 400 }}>({(analysis.peakVideoBufBytes / 1024).toFixed(1)} KiB)</span>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 700,
+              color: Number(vidPeakPct) > 100 ? "var(--err)" : "var(--ok)",
+              marginTop: 2,
+            }}
+          >
+            {vidPeakPct}%{" "}
+            <span style={{ fontSize: 11, fontWeight: 400 }}>
+              ({(analysis.peakVideoBufBytes / 1024).toFixed(1)} KiB)
+            </span>
           </div>
         </div>
-        <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+        <div
+          style={{
+            padding: "8px 10px",
+            background: "var(--bg-0)",
+            borderRadius: 6,
+            border: "1px solid var(--border)",
+          }}
+        >
           <div style={{ color: "var(--muted)", fontSize: 10.5 }}>PEAK AUDIO P-STD (4 KiB)</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: Number(audPeakPct) > 100 ? "var(--err)" : "#f59e0b", marginTop: 2 }}>
-            {audPeakPct}% <span style={{ fontSize: 11, fontWeight: 400 }}>({analysis.peakAudioBufBytes} B)</span>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 700,
+              color: Number(audPeakPct) > 100 ? "var(--err)" : "#f59e0b",
+              marginTop: 2,
+            }}
+          >
+            {audPeakPct}%{" "}
+            <span style={{ fontSize: 11, fontWeight: 400 }}>({analysis.peakAudioBufBytes} B)</span>
           </div>
         </div>
-        <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+        <div
+          style={{
+            padding: "8px 10px",
+            background: "var(--bg-0)",
+            borderRadius: 6,
+            border: "1px solid var(--border)",
+          }}
+        >
           <div style={{ color: "var(--muted)", fontSize: 10.5 }}>PEAK SPU P-STD (53.2 KB)</div>
-          <div style={{ fontSize: 15, fontWeight: 700, color: Number(spuPeakPct) > 100 ? "var(--err)" : "#c084fc", marginTop: 2 }}>
-            {spuPeakPct}% <span style={{ fontSize: 11, fontWeight: 400 }}>({(analysis.peakSpuBufBytes / 1024).toFixed(1)} KB)</span>
+          <div
+            style={{
+              fontSize: 15,
+              fontWeight: 700,
+              color: Number(spuPeakPct) > 100 ? "var(--err)" : "#c084fc",
+              marginTop: 2,
+            }}
+          >
+            {spuPeakPct}%{" "}
+            <span style={{ fontSize: 11, fontWeight: 400 }}>
+              ({(analysis.peakSpuBufBytes / 1024).toFixed(1)} KB)
+            </span>
           </div>
         </div>
       </div>
 
-      {timeline && <label>Graphed VOB set<select value={timeline.label} onChange={e=>{setSelected(e.target.value);setHoverIdx(null);}}>{timelines.map(t=><option key={t.label}>{t.label}</option>)}</select></label>}
+      {timeline && (
+        <label>
+          Graphed VOB set
+          <select
+            value={timeline.label}
+            onChange={(e) => {
+              setSelected(e.target.value);
+              setHoverIdx(null);
+            }}
+          >
+            {timelines.map((t) => (
+              <option key={t.label}>{t.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
       {samples.length >= 2 ? (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           {/* Chart 1: Sliding-Window Bitrate (Mbps) */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
-            <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 6 }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: 11,
+                marginBottom: 6,
+              }}
+            >
               <strong>1-Second Sliding Bitrate (Mbps)</strong>
               <span style={{ color: "var(--muted)" }}>
-                <span style={{ color: "#60a5fa" }}>■</span> Mux · <span style={{ color: "#22d3ee" }}>■</span> Video ·{" "}
+                <span style={{ color: "#60a5fa" }}>■</span> Mux ·{" "}
+                <span style={{ color: "#22d3ee" }}>■</span> Video ·{" "}
                 <span style={{ color: "#ef4444" }}>---</span> 10.08M
               </span>
             </div>
@@ -114,7 +236,14 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
                     strokeDasharray={tick > 10 ? "5 4" : undefined}
                     strokeWidth={tick > 10 ? 1.5 : 1}
                   />
-                  <text x={padL - 5} y={yMbps(tick) + 3} textAnchor="end" fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
+                  <text
+                    x={padL - 5}
+                    y={yMbps(tick) + 3}
+                    textAnchor="end"
+                    fill="#8b95a7"
+                    fontSize="9.5"
+                    fontFamily="monospace"
+                  >
                     {tick === 10.08 ? "10.1" : tick}
                   </text>
                 </g>
@@ -124,7 +253,12 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
                 fill="rgba(96,165,250,0.14)"
               />
               <polyline points={polyline(muxPts)} fill="none" stroke="#60a5fa" strokeWidth="2" />
-              <polyline points={polyline(vidMbpsPts)} fill="none" stroke="#22d3ee" strokeWidth="1.5" />
+              <polyline
+                points={polyline(vidMbpsPts)}
+                fill="none"
+                stroke="#22d3ee"
+                strokeWidth="1.5"
+              />
               {hovered && (
                 <line
                   x1={xOf(hovered.timeSec)}
@@ -135,20 +269,47 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
                   strokeDasharray="3 3"
                 />
               )}
-              <text x={padL} y={h - 4} fill="#8b95a7" fontSize="9.5" fontFamily="monospace">0.0s</text>
-              <text x={w - padR} y={h - 4} textAnchor="end" fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
-                {maxTime.toFixed(1)}s ({(timeline?.packs ?? analysis.totalPacks).toLocaleString()} packs)
+              <text x={padL} y={h - 4} fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
+                0.0s
+              </text>
+              <text
+                x={w - padR}
+                y={h - 4}
+                textAnchor="end"
+                fill="#8b95a7"
+                fontSize="9.5"
+                fontFamily="monospace"
+              >
+                {maxTime.toFixed(1)}s ({(timeline?.packs ?? analysis.totalPacks).toLocaleString()}{" "}
+                packs)
               </text>
             </svg>
           </div>
 
           {/* Chart 2: Hardware P-STD Buffer Occupancy (%) */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
-            <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginBottom: 6 }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+            }}
+          >
+            <div
+              className="mono"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: 11,
+                marginBottom: 6,
+              }}
+            >
               <strong>P-STD Buffer Occupancy (%)</strong>
               <span style={{ color: "var(--muted)" }}>
-                <span style={{ color: "#34d399" }}>■</span> Vid · <span style={{ color: "#f59e0b" }}>■</span> Aud ·{" "}
-                <span style={{ color: "#c084fc" }}>■</span> SPU · <span style={{ color: "#ef4444" }}>---</span> 100%
+                <span style={{ color: "#34d399" }}>■</span> Vid ·{" "}
+                <span style={{ color: "#f59e0b" }}>■</span> Aud ·{" "}
+                <span style={{ color: "#c084fc" }}>■</span> SPU ·{" "}
+                <span style={{ color: "#ef4444" }}>---</span> 100%
               </span>
             </div>
             <svg
@@ -173,14 +334,31 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
                     strokeDasharray={tick === 100 ? "5 4" : undefined}
                     strokeWidth={tick === 100 ? 1.5 : 1}
                   />
-                  <text x={padL - 5} y={yPct(tick) + 3} textAnchor="end" fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
+                  <text
+                    x={padL - 5}
+                    y={yPct(tick) + 3}
+                    textAnchor="end"
+                    fill="#8b95a7"
+                    fontSize="9.5"
+                    fontFamily="monospace"
+                  >
                     {tick}%
                   </text>
                 </g>
               ))}
               <polyline points={polyline(vidBufPts)} fill="none" stroke="#34d399" strokeWidth="2" />
-              <polyline points={polyline(audBufPts)} fill="none" stroke="#f59e0b" strokeWidth="1.6" />
-              <polyline points={polyline(spuBufPts)} fill="none" stroke="#c084fc" strokeWidth="1.5" />
+              <polyline
+                points={polyline(audBufPts)}
+                fill="none"
+                stroke="#f59e0b"
+                strokeWidth="1.6"
+              />
+              <polyline
+                points={polyline(spuBufPts)}
+                fill="none"
+                stroke="#c084fc"
+                strokeWidth="1.5"
+              />
               {hovered && (
                 <line
                   x1={xOf(hovered.timeSec)}
@@ -191,8 +369,17 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
                   strokeDasharray="3 3"
                 />
               )}
-              <text x={padL} y={h - 4} fill="#8b95a7" fontSize="9.5" fontFamily="monospace">0.0s</text>
-              <text x={w - padR} y={h - 4} textAnchor="end" fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
+              <text x={padL} y={h - 4} fill="#8b95a7" fontSize="9.5" fontFamily="monospace">
+                0.0s
+              </text>
+              <text
+                x={w - padR}
+                y={h - 4}
+                textAnchor="end"
+                fill="#8b95a7"
+                fontSize="9.5"
+                fontFamily="monospace"
+              >
                 {maxTime.toFixed(1)}s
               </text>
             </svg>
@@ -205,10 +392,22 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
       )}
 
       {hovered && (
-        <div className="mono" style={{ fontSize: 11.5, color: "var(--text-dim)", padding: "6px 10px", background: "var(--panel-alt)", borderRadius: 6 }}>
-          <strong>t = {hovered.timeSec.toFixed(2)}s</strong> · Mux <strong>{hovered.muxMbps.toFixed(2)} Mbps</strong> · Video{" "}
-          <strong>{hovered.videoMbps.toFixed(2)} Mbps</strong> · Buffers: Video <strong>{hovered.videoBufPct.toFixed(1)}%</strong> · Audio{" "}
-          <strong>{hovered.audioBufPct.toFixed(1)}%</strong> · SPU <strong>{hovered.spuBufPct.toFixed(1)}%</strong>
+        <div
+          className="mono"
+          style={{
+            fontSize: 11.5,
+            color: "var(--text-dim)",
+            padding: "6px 10px",
+            background: "var(--panel-alt)",
+            borderRadius: 6,
+          }}
+        >
+          <strong>t = {hovered.timeSec.toFixed(2)}s</strong> · Mux{" "}
+          <strong>{hovered.muxMbps.toFixed(2)} Mbps</strong> · Video{" "}
+          <strong>{hovered.videoMbps.toFixed(2)} Mbps</strong> · Buffers: Video{" "}
+          <strong>{hovered.videoBufPct.toFixed(1)}%</strong> · Audio{" "}
+          <strong>{hovered.audioBufPct.toFixed(1)}%</strong> · SPU{" "}
+          <strong>{hovered.spuBufPct.toFixed(1)}%</strong>
         </div>
       )}
     </div>
@@ -268,27 +467,64 @@ export function VerifierView({ discPath }: { discPath: string }) {
   return (
     <div style={{ display: "grid", gap: 14 }}>
       {errorMsg && <div className="badge err">{errorMsg}</div>}
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+      <div
+        className="card"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 10,
+        }}
+      >
         <div>
           <h3 style={{ margin: 0 }}>DVD-Video Compliance Verifier (quark-verify)</h3>
           <div className="mono" style={{ color: "var(--muted)", fontSize: 11.5, marginTop: 3 }}>
             Target: {discPath}
           </div>
         </div>
-        {iso && <label>Scan <select disabled={running} value={deep ? "full" : "structure"} onChange={e => { setDeep(e.target.value === "full"); setReport(null); }}>
-          <option value="full">Full disc</option><option value="structure">Structure and cell starts</option>
-        </select></label>}
+        {iso && (
+          <label>
+            Scan{" "}
+            <select
+              disabled={running}
+              value={deep ? "full" : "structure"}
+              onChange={(e) => {
+                setDeep(e.target.value === "full");
+                setReport(null);
+              }}
+            >
+              <option value="full">Full disc</option>
+              <option value="structure">Structure and cell starts</option>
+            </select>
+          </label>
+        )}
         <button className="primary" disabled={running || !discPath} onClick={onRun}>
           {running ? "Verifying…" : "Verify disc"}
         </button>
       </div>
 
-      {report?.coverage && <div className="card"><strong>{report.coverage}</strong> · {(report.pstdAnalysis?.totalPacks ?? 0).toLocaleString()} VOB packs scanned</div>}
-      {!!report?.pstdAnalysis?.totalPacks && report.pstdAnalysis && <PlaybackAnalysisGraphs analysis={report.pstdAnalysis} />}
+      {report?.coverage && (
+        <div className="card">
+          <strong>{report.coverage}</strong> ·{" "}
+          {(report.pstdAnalysis?.totalPacks ?? 0).toLocaleString()} VOB packs scanned
+        </div>
+      )}
+      {!!report?.pstdAnalysis?.totalPacks && report.pstdAnalysis && (
+        <PlaybackAnalysisGraphs analysis={report.pstdAnalysis} />
+      )}
 
       {report ? (
         <div className="card" style={{ display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <span className={`badge ${report.ok ? "ok" : "err"}`}>
                 {report.ok ? "Checks passed" : "Errors found"}
@@ -337,8 +573,8 @@ export function VerifierView({ discPath }: { discPath: string }) {
                       d.severity === "error"
                         ? "var(--err)"
                         : d.severity === "warning"
-                        ? "var(--warn)"
-                        : "var(--accent)"
+                          ? "var(--warn)"
+                          : "var(--accent)"
                     }`,
                   }}
                 >
@@ -355,7 +591,9 @@ export function VerifierView({ discPath }: { discPath: string }) {
       ) : (
         <div className="card">
           <p className="mono" style={{ color: "var(--muted)", margin: 0 }}>
-            {iso && !deep ? "Checks disc structure, IFO tables and menu cell starts." : "Checks disc structure and reads every VOB pack for timing and buffer diagnostics."}
+            {iso && !deep
+              ? "Checks disc structure, IFO tables and menu cell starts."
+              : "Checks disc structure and reads every VOB pack for timing and buffer diagnostics."}
           </p>
         </div>
       )}

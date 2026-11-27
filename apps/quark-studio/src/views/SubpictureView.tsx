@@ -147,7 +147,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
           try {
             return rasterCue(c);
           } catch (e) {
-            throw Error(`Cue ${publish ? i + 1 : index + 1}: ${String(e)}`);
+            throw new Error(`Cue ${publish ? i + 1 : index + 1}: ${String(e)}`, { cause: e });
           }
         }),
         clut,
@@ -293,12 +293,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             <h3>Cues</h3>
             <div className="spu-cues">
               {cues.map((c, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  aria-pressed={index === i}
-                  onClick={() => select(i)}
-                >
+                <button key={i} type="button" aria-pressed={index === i} onClick={() => select(i)}>
                   {i + 1} · {(c.startTicks / 90000).toFixed(2)} s ·{" "}
                   {c.image ? basename(c.image) : c.text.slice(0, 32) || "Empty cue"}
                 </button>

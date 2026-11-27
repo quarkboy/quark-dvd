@@ -77,7 +77,10 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     trigger: string
   ) => {
     for (const raw of lines) {
-      const cmd = raw.replace(/(?:\/\/|#).*$/, "").trim().replace(/;$/, "");
+      const cmd = raw
+        .replace(/(?:\/\/|#).*$/, "")
+        .trim()
+        .replace(/;$/, "");
       const low = cmd.toLowerCase();
 
       // QVM preserves jumps to numbered VMGM PGCs as 8-byte DVD commands.
@@ -141,7 +144,13 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     }
   };
 
-  function parseMenuEdges(id: string, menu: QuarkProject["menus"][number], vts: number, pre: string[], post: string[]) {
+  function parseMenuEdges(
+    id: string,
+    menu: QuarkProject["menus"][number],
+    vts: number,
+    pre: string[],
+    post: string[]
+  ) {
     parseCommandEdges(id, menu.domain, vts, pre, "On menu entry");
     parseCommandEdges(id, menu.domain, vts, post, "When menu ends");
     for (const button of menu.buttons) {
@@ -253,7 +262,8 @@ export function buildProjectNavGraph(project: QuarkProject): NavGraphData {
     if (ending.kind === "direct") {
       const d = ending.action.destination;
       if (d.kind === "title") addEdge(id, `VTST:${d.vts}:${d.title}`, "When playback ends");
-      if (d.kind === "menu") addEdge(id, d.vts ? `VTSM:${d.vts}:${d.pgcn}` : `VMGM:${d.pgcn}`, "When playback ends");
+      if (d.kind === "menu")
+        addEdge(id, d.vts ? `VTSM:${d.vts}:${d.pgcn}` : `VMGM:${d.pgcn}`, "When playback ends");
     } else {
       parseCommandEdges(id, "VTST", vts, post, "When playback ends");
     }

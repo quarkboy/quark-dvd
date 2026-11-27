@@ -87,7 +87,9 @@ export function FileBrowserModal({ title, initialPath, mode, onSelect, onClose }
                 {entry.isDir ? "[DIR] " : "      "}
                 <strong>{entry.name}</strong>
               </span>
-              <span className="file-browser-meta">{entry.isDir ? "folder" : formatBytes(entry.size)}</span>
+              <span className="file-browser-meta">
+                {entry.isDir ? "folder" : formatBytes(entry.size)}
+              </span>
             </button>
             {entry.isDir && mode !== "file" && (
               <button

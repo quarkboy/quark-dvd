@@ -1,9 +1,40 @@
-.audio-encoder { max-width: 52rem; }
-.audio-encoder h2 { margin: 0 0 1rem; }
-.audio-encoder fieldset { display: grid; gap: .65rem; border: 0; padding: 0; margin: 0; min-width: 0; }
-.audio-encoder fieldset > button { justify-self: start; margin-top: .4rem; }
-.audio-encoder .audio-path { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
-.audio-encoder .audio-options { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .5rem; }
-.audio-encoder .audio-options label { display: grid; gap: .35rem; }
-.audio-encoder small { color: var(--muted); margin-bottom: .6rem; }
-.audio-encoder [role="status"] { overflow-wrap: anywhere; }
+.audio-encoder {
+  max-width: 52rem;
+}
+.audio-encoder h2 {
+  margin: 0 0 1rem;
+}
+.audio-encoder fieldset {
+  display: grid;
+  gap: 0.65rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.audio-encoder fieldset > button {
+  justify-self: start;
+  margin-top: 0.4rem;
+}
+.audio-encoder .audio-path {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+}
+.audio-encoder .audio-options {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+.audio-encoder .audio-options label {
+  display: grid;
+  gap: 0.35rem;
+}
+.audio-encoder small {
+  color: var(--muted);
+  margin-bottom: 0.6rem;
+}
+.audio-encoder [role="status"] {
+  overflow-wrap: anywhere;
+}

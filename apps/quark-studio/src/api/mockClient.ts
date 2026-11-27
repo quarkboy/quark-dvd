@@ -75,12 +75,30 @@ export const mockClient: QuarkClient = {
       { index: 2, vts: 2, vtsTitle: 1, chapters: 3, angles: 1, startSector: 142800 },
     ],
     vts: [
-      { vts: 1, standard: "Ntsc", aspect: "Ratio16x9", audioStreams: 2, subpStreams: 3, pgcCount: 2, vobuCount: 1840 },
-      { vts: 2, standard: "Ntsc", aspect: "Ratio16x9", audioStreams: 1, subpStreams: 1, pgcCount: 1, vobuCount: 410 },
+      {
+        vts: 1,
+        standard: "Ntsc",
+        aspect: "Ratio16x9",
+        audioStreams: 2,
+        subpStreams: 3,
+        pgcCount: 2,
+        vobuCount: 1840,
+      },
+      {
+        vts: 2,
+        standard: "Ntsc",
+        aspect: "Ratio16x9",
+        audioStreams: 1,
+        subpStreams: 1,
+        pgcCount: 1,
+        vobuCount: 410,
+      },
     ],
   }),
 
-  checkTitleAsset: async () => { throw new Error("Open this project in Studio Desktop to check its media files."); },
+  checkTitleAsset: async () => {
+    throw new Error("Open this project in Studio Desktop to check its media files.");
+  },
   probeAsset: async () => ({
     kind: "video",
     codec: "MPEG-2",
@@ -94,13 +112,21 @@ export const mockClient: QuarkClient = {
   }),
 
   compileDvdScript: async () => ({ commands: [] }),
-  inspectQvm: async () => { throw new Error("Open Studio Desktop to compile QVM with the native compiler."); },
-  debugQvm: async () => { throw new Error("Open Studio Desktop to run the native VM debugger."); },
+  inspectQvm: async () => {
+    throw new Error("Open Studio Desktop to compile QVM with the native compiler.");
+  },
+  debugQvm: async () => {
+    throw new Error("Open Studio Desktop to run the native VM debugger.");
+  },
   closeQvmDebug: async () => {},
-  navigationStarts: async () => { throw new Error("Open Studio Desktop to read the navigation layout."); },
+  navigationStarts: async () => {
+    throw new Error("Open Studio Desktop to read the navigation layout.");
+  },
 
   closeRoute: async () => {},
-  routeStep: async () => { throw new Error("Open Studio on the desktop to run playback routes."); },
+  routeStep: async () => {
+    throw new Error("Open Studio on the desktop to run playback routes.");
+  },
   vmBoot: async () => {
     mockVmBtn = 1;
     mockVmKind = "menu";
@@ -108,7 +134,8 @@ export const mockClient: QuarkClient = {
   },
 
   vmPressDir: async (dir) => {
-    mockVmBtn = dir === "down" || dir === "right" ? Math.min(2, mockVmBtn + 1) : Math.max(1, mockVmBtn - 1);
+    mockVmBtn =
+      dir === "down" || dir === "right" ? Math.min(2, mockVmBtn + 1) : Math.max(1, mockVmBtn - 1);
     return makeMockVmSnapshot(`Preview VM dir=${dir} -> Button ${mockVmBtn}`);
   },
 
@@ -117,7 +144,9 @@ export const mockClient: QuarkClient = {
     return makeMockVmSnapshot(`Preview VM activate Button ${mockVmBtn} -> Playing Title 1`);
   },
 
-  vmAdvanceMenu: async () => {throw new Error("Menu playback requires Studio Desktop.");},
+  vmAdvanceMenu: async () => {
+    throw new Error("Menu playback requires Studio Desktop.");
+  },
   vmFinishTitle: async () => {
     mockVmKind = "menu";
     return makeMockVmSnapshot("Preview VM title finished -> VTSM 1 PGC 1");
@@ -145,7 +174,8 @@ export const mockClient: QuarkClient = {
     {
       id: "01_feature_film_ntsc",
       name: "01 - Feature Film (NTSC 16:9)",
-      description: "Motion Root Menu, 4-Chapter Scene Selection, Audio/Subtitle Setup, 3 AC-3 tracks, 2 SPU tracks.",
+      description:
+        "Motion Root Menu, 4-Chapter Scene Selection, Audio/Subtitle Setup, 3 AC-3 tracks, 2 SPU tracks.",
       standard: "NTSC",
       aspect: "16:9",
       path: "templates/01_feature_film_ntsc/project.quark.json",
@@ -154,7 +184,7 @@ export const mockClient: QuarkClient = {
 
   loadTemplate: async () => structuredClone(DEFAULT_PROJECT),
 
-  importDestination: async () => ({occupied:false,projectPath:null}),
+  importDestination: async () => ({ occupied: false, projectPath: null }),
   importDisc: async (_discPath, targetDir) => ({
     ok: true,
     projectPath: `${targetDir}/project.quark.json`,
@@ -240,13 +270,17 @@ export const mockClient: QuarkClient = {
   extractMenus: async () => ({ menus: [] }),
   readImageDataUrl: async () => "",
   scanAssetFolder: async () => [],
-  writeScenePages: async () => { throw new Error("Create scene artwork in the desktop application."); },
+  writeScenePages: async () => {
+    throw new Error("Create scene artwork in the desktop application.");
+  },
   decodeChapterStill: async () => "",
   decodeFlowStill: async () => "",
   decodeMpeg2Preview: async () => "",
   decodeSubtitlePreview: async () => null,
   decodeDiscMenuPreview: async () => "",
-  chapterTimeline: async () => { throw new Error("Open the desktop app to index title video."); },
+  chapterTimeline: async () => {
+    throw new Error("Open the desktop app to index title video.");
+  },
   snapChapters: async (_videoPath, _celltimesText, standard) => ({
     standard,
     totalGops: 1,
@@ -255,14 +289,22 @@ export const mockClient: QuarkClient = {
   }),
   planLayerBreak: async () => ({ totalSectors: 0, isDvd9: false, plans: [] }),
 
-  findRelinkCandidates: async () => { throw new Error("Locate project media in the desktop app."); },
-  inspectBuildOutputs: async () => ({folder:null, iso:null}),
-  preflightProject: async () => ({findings:[], revision:"preview", streamBytes:0}),
-  testTitleEnd: async () => { throw new Error("Run this playback test in the desktop application."); },
-  testBuiltButton: async () => { throw new Error("Run this playback test in the desktop application."); },
-  menuBankChapters: async () => { throw new Error("Open Studio on the desktop to inspect imported navigation."); },
+  findRelinkCandidates: async () => {
+    throw new Error("Locate project media in the desktop app.");
+  },
+  inspectBuildOutputs: async () => ({ folder: null, iso: null }),
+  preflightProject: async () => ({ findings: [], revision: "preview", streamBytes: 0 }),
+  testTitleEnd: async () => {
+    throw new Error("Run this playback test in the desktop application.");
+  },
+  testBuiltButton: async () => {
+    throw new Error("Run this playback test in the desktop application.");
+  },
+  menuBankChapters: async () => {
+    throw new Error("Open Studio on the desktop to inspect imported navigation.");
+  },
   buildStatus: async () => ({}),
-  cancelBuild: async () => ({accepted:false}),
+  cancelBuild: async () => ({ accepted: false }),
   buildDisc: async (project) => ({
     ok: true,
     volumeId: project.settings.volumeId,
@@ -271,10 +313,18 @@ export const mockClient: QuarkClient = {
     totalSectors: 512,
     verifyErrors: 0,
     verifyWarnings: 0,
-    files: ["VIDEO_TS.IFO", "VIDEO_TS.BUP", "VTS_01_0.IFO", "VTS_01_0.VOB", "VTS_01_1.VOB", "VTS_01_0.BUP"],
+    files: [
+      "VIDEO_TS.IFO",
+      "VIDEO_TS.BUP",
+      "VTS_01_0.IFO",
+      "VTS_01_0.VOB",
+      "VTS_01_1.VOB",
+      "VTS_01_0.BUP",
+    ],
   }),
 
-  getQuantMatrixPresets: async () => FALLBACK_MATRIX_PRESETS.map((p) => ({ ...p, intra: [...p.intra], nonIntra: [...p.nonIntra] })),
+  getQuantMatrixPresets: async () =>
+    FALLBACK_MATRIX_PRESETS.map((p) => ({ ...p, intra: [...p.intra], nonIntra: [...p.nonIntra] })),
 
   detectEncoderTools: async () => ({
     os: "linux",
@@ -282,7 +332,9 @@ export const mockClient: QuarkClient = {
     vspipe: { available: false, path: "", version: "" },
   }),
 
-  encodeAudio: async () => { throw new Error("Open the desktop app to encode a local WAV file."); },
+  encodeAudio: async () => {
+    throw new Error("Open the desktop app to encode a local WAV file.");
+  },
   encodeMpeg2Video: async (req) => ({
     ok: true,
     outputPath: req.outputPath,
@@ -338,5 +390,5 @@ export const mockClient: QuarkClient = {
 
   readSubpictureSource: async () => ({ content: JSON.stringify({ version: 1, cues: [] }) }),
 
-  prepareSubpictures: async <T = { bytes: number }>() => ({ bytes: 0 } as T),
+  prepareSubpictures: async <T = { bytes: number }>() => ({ bytes: 0 }) as T,
 };

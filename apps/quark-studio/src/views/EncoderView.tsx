@@ -29,7 +29,10 @@ interface Props {
   onStatus?: (msg: string) => void;
 }
 
-import { FALLBACK_INTRA_QM as DEFAULT_INTRA, FALLBACK_NON_INTRA_QM as DEFAULT_NON_INTRA } from "../domain/quantMatrices";
+import {
+  FALLBACK_INTRA_QM as DEFAULT_INTRA,
+  FALLBACK_NON_INTRA_QM as DEFAULT_NON_INTRA,
+} from "../domain/quantMatrices";
 
 function parseFrameList(text: string): number[] {
   return text
@@ -105,7 +108,9 @@ function MatrixGrid({
         gap: 8,
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+      <div
+        style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}
+      >
         <div>
           <div style={{ fontWeight: 600, fontSize: 12 }}>{title}</div>
           <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>
@@ -136,11 +141,13 @@ function MatrixGrid({
             value={pasteText}
             onChange={(e) => setPasteText(e.target.value)}
           />
-          {pasteErr && (
-            <div style={{ fontSize: 11, color: "var(--err)" }}>{pasteErr}</div>
-          )}
+          {pasteErr && <div style={{ fontSize: 11, color: "var(--err)" }}>{pasteErr}</div>}
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="primary" style={{ padding: "4px 9px", fontSize: 11 }} onClick={applyPaste}>
+            <button
+              className="primary"
+              style={{ padding: "4px 9px", fontSize: 11 }}
+              onClick={applyPaste}
+            >
               Apply Matrix
             </button>
           </div>
@@ -183,7 +190,11 @@ function MatrixGrid({
             <div
               key={idx}
               className="mono"
-              title={locked ? "Intra DC [0,0] is fixed to 8 by ISO/IEC 13818-2" : `Entry [${Math.floor(idx / 8)},${idx % 8}] = ${val}`}
+              title={
+                locked
+                  ? "Intra DC [0,0] is fixed to 8 by ISO/IEC 13818-2"
+                  : `Entry [${Math.floor(idx / 8)},${idx % 8}] = ${val}`
+              }
               style={{
                 padding: "4px 2px",
                 textAlign: "center",
@@ -217,7 +228,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [ccSccPath, setCcSccPath] = useState("./captions.scc");
   const [ccOutPath, setCcOutPath] = useState("./output_cc.m2v");
   const [ccBusy, setCcBusy] = useState(false);
-  const [captioned, setCaptioned] = useState<{outputPath:string;totalBytes:number} | null>(null);
+  const [captioned, setCaptioned] = useState<{ outputPath: string; totalBytes: number } | null>(
+    null
+  );
   const [ccStatus, setCcStatus] = useState("");
   const [scaleMode, setScaleMode] = useState<"stretch" | "letterbox" | "crop">("stretch");
   const [bt709ToBt601, setBt709ToBt601] = useState(true);
@@ -282,12 +295,10 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   }, []);
 
   const activePresetDef = presets.find((p) => p.id === matrixPreset);
-  const displayedIntra = useCustomMatrix
-    ? customIntra
-    : activePresetDef?.intra ?? customIntra;
+  const displayedIntra = useCustomMatrix ? customIntra : (activePresetDef?.intra ?? customIntra);
   const displayedNonIntra = useCustomMatrix
     ? customNonIntra
-    : activePresetDef?.nonIntra ?? customNonIntra;
+    : (activePresetDef?.nonIntra ?? customNonIntra);
 
   const syncCustomFromPreset = (presetId: string) => {
     const found = presets.find((p) => p.id === presetId);
@@ -407,7 +418,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     }
   };
 
-  const addVideo = async (report: {outputPath:string;totalBytes:number}, notes:string) => {
+  const addVideo = async (report: { outputPath: string; totalBytes: number }, notes: string) => {
     const filename = report.outputPath.split(/[\\/]/).pop() || "encoded.m2v";
     let probed;
     try {
@@ -438,14 +449,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     inputExt === "y4m"
       ? "Native Y4M (Built-in)"
       : inputExt === "vpy"
-      ? "VapourSynth Pipe (vspipe)"
-      : "FFmpeg Streaming Pipe (Zero Temp Disk)";
+        ? "VapourSynth Pipe (vspipe)"
+        : "FFmpeg Streaming Pipe (Zero Temp Disk)";
   const installHint =
     tools?.os === "windows"
       ? "winget install Gyan.FFmpeg"
       : tools?.os === "macos"
-      ? "brew install ffmpeg"
-      : "sudo apt install ffmpeg";
+        ? "brew install ffmpeg"
+        : "sudo apt install ffmpeg";
 
   return (
     <div style={{ display: "grid", gap: 14 }}>
@@ -467,16 +478,32 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </div>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <button className="secondary" style={{ fontSize: 11.5 }} onClick={() => applyQuickProfile("standard")}>
+            <button
+              className="secondary"
+              style={{ fontSize: 11.5 }}
+              onClick={() => applyQuickProfile("standard")}
+            >
               Standard DVD
             </button>
-            <button className="secondary" style={{ fontSize: 11.5 }} onClick={() => applyQuickProfile("anime")}>
+            <button
+              className="secondary"
+              style={{ fontSize: 11.5 }}
+              onClick={() => applyQuickProfile("anime")}
+            >
               Anime Mastering
             </button>
-            <button className="secondary" style={{ fontSize: 11.5 }} onClick={() => applyQuickProfile("film_hq")}>
+            <button
+              className="secondary"
+              style={{ fontSize: 11.5 }}
+              onClick={() => applyQuickProfile("film_hq")}
+            >
               High-Bitrate Film
             </button>
-            <button className="secondary" style={{ fontSize: 11.5 }} onClick={() => applyQuickProfile("compact")}>
+            <button
+              className="secondary"
+              style={{ fontSize: 11.5 }}
+              onClick={() => applyQuickProfile("compact")}
+            >
               Compact Low-Bitrate
             </button>
           </div>
@@ -502,13 +529,20 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <span className="badge ok">Native .y4m</span>
             <span
               className={`badge ${tools?.ffmpeg.available ? "ok" : "warn"}`}
-              title={tools?.ffmpeg.version || "Install ffmpeg to decode .mp4/.mkv/.mov/.avi/.avs directly"}
+              title={
+                tools?.ffmpeg.version ||
+                "Install ffmpeg to decode .mp4/.mkv/.mov/.avi/.avs directly"
+              }
             >
               FFmpeg: {tools ? (tools.ffmpeg.available ? "Ready" : "Not Found") : "Checking…"}
             </span>
             <span
               className={`badge ${tools?.vspipe.available ? "ok" : ""}`}
-              style={!tools?.vspipe.available ? { color: "var(--muted)", border: "1px solid var(--border)" } : undefined}
+              style={
+                !tools?.vspipe.available
+                  ? { color: "var(--muted)", border: "1px solid var(--border)" }
+                  : undefined
+              }
               title={tools?.vspipe.version || "Optional: install VapourSynth for .vpy scripts"}
             >
               VapourSynth: {tools ? (tools.vspipe.available ? "Ready" : "Optional") : "…"}
@@ -536,14 +570,25 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             }}
           >
             <div style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
-              Quark encodes raw <code className="mono">.y4m</code> natively with zero dependencies. For{" "}
-              <code className="mono">.mp4 / .mkv / .mov / .avi / .avs</code> streaming ingest (no temp disk files), install{" "}
-              <code className="mono">ffmpeg</code> (e.g. <code className="mono">{installHint}</code>) or point to its binary below.
-              For VapourSynth <code className="mono">.vpy</code> scripts, install VapourSynth (<code className="mono">vspipe</code>).
+              Quark encodes raw <code className="mono">.y4m</code> natively with zero dependencies.
+              For <code className="mono">.mp4 / .mkv / .mov / .avi / .avs</code> streaming ingest
+              (no temp disk files), install <code className="mono">ffmpeg</code> (e.g.{" "}
+              <code className="mono">{installHint}</code>) or point to its binary below. For
+              VapourSynth <code className="mono">.vpy</code> scripts, install VapourSynth (
+              <code className="mono">vspipe</code>).
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr auto",
+                gap: 8,
+                alignItems: "end",
+              }}
+            >
               <div style={{ display: "grid", gap: 4 }}>
-                <label style={{ fontSize: 10.5, color: "var(--muted)" }}>CUSTOM FFMPEG PATH (OPTIONAL)</label>
+                <label style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                  CUSTOM FFMPEG PATH (OPTIONAL)
+                </label>
                 <div style={{ display: "flex", gap: 4 }}>
                   <input
                     className="mono"
@@ -556,10 +601,15 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                     className="secondary"
                     style={{ padding: "3px 7px", fontSize: 11 }}
                     onClick={() =>
-                      onBrowse("Select ffmpeg binary", "file", customFfmpegPath || "/usr/bin", (p) => {
-                        setCustomFfmpegPath(p);
-                        refreshTools(p, customVspipePath);
-                      })
+                      onBrowse(
+                        "Select ffmpeg binary",
+                        "file",
+                        customFfmpegPath || "/usr/bin",
+                        (p) => {
+                          setCustomFfmpegPath(p);
+                          refreshTools(p, customVspipePath);
+                        }
+                      )
                     }
                   >
                     …
@@ -567,7 +617,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 </div>
               </div>
               <div style={{ display: "grid", gap: 4 }}>
-                <label style={{ fontSize: 10.5, color: "var(--muted)" }}>CUSTOM VSPIPE PATH (OPTIONAL)</label>
+                <label style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                  CUSTOM VSPIPE PATH (OPTIONAL)
+                </label>
                 <div style={{ display: "flex", gap: 4 }}>
                   <input
                     className="mono"
@@ -580,10 +632,15 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                     className="secondary"
                     style={{ padding: "3px 7px", fontSize: 11 }}
                     onClick={() =>
-                      onBrowse("Select vspipe binary", "file", customVspipePath || "/usr/bin", (p) => {
-                        setCustomVspipePath(p);
-                        refreshTools(customFfmpegPath, p);
-                      })
+                      onBrowse(
+                        "Select vspipe binary",
+                        "file",
+                        customVspipePath || "/usr/bin",
+                        (p) => {
+                          setCustomVspipePath(p);
+                          refreshTools(customFfmpegPath, p);
+                        }
+                      )
                     }
                   >
                     …
@@ -606,7 +663,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 10, alignItems: "end" }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr auto",
+            gap: 10,
+            alignItems: "end",
+          }}
+        >
           <div style={{ display: "grid", gap: 4 }}>
             <label style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
               INPUT VIDEO (.mp4 / .mkv / .mov / .avi / .vpy / .avs / .y4m)
@@ -622,11 +686,16 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <button
                 className="secondary"
                 onClick={() =>
-                  onBrowse("Select Video Source (.mp4, .mkv, .mov, .y4m, .vpy, .avs)", "file", inputPath, (picked) => {
-                    setInputPath(picked);
-                    const outAuto = picked.replace(/\.[^./\\]+$/, ".m2v");
-                    setOutputPath(outAuto === picked ? `${picked}.m2v` : outAuto);
-                  })
+                  onBrowse(
+                    "Select Video Source (.mp4, .mkv, .mov, .y4m, .vpy, .avs)",
+                    "file",
+                    inputPath,
+                    (picked) => {
+                      setInputPath(picked);
+                      const outAuto = picked.replace(/\.[^./\\]+$/, ".m2v");
+                      setOutputPath(outAuto === picked ? `${picked}.m2v` : outAuto);
+                    }
+                  )
                 }
               >
                 Browse…
@@ -671,7 +740,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         </div>
 
         {/* Optional Line-21 Closed Captions (.scc) during encode */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "end" }}>
+        <div
+          style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "end" }}
+        >
           <div style={{ display: "grid", gap: 4 }}>
             <label style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
               OPTIONAL LINE-21 CLOSED CAPTIONS (.scc — EIA-608 GOP User Data)
@@ -687,9 +758,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <button
                 className="secondary"
                 onClick={() =>
-                  onBrowse("Select Line-21 Closed Captions (.scc)", "file", sccPath || ".", (picked) => {
-                    setSccPath(picked);
-                  })
+                  onBrowse(
+                    "Select Line-21 Closed Captions (.scc)",
+                    "file",
+                    sccPath || ".",
+                    (picked) => {
+                      setSccPath(picked);
+                    }
+                  )
                 }
               >
                 Browse…
@@ -716,7 +792,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             }}
           >
             <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ color: "var(--muted)" }}>DVD Scaling (720×{standard === "pal" ? 576 : 480}):</span>
+              <span style={{ color: "var(--muted)" }}>
+                DVD Scaling (720×{standard === "pal" ? 576 : 480}):
+              </span>
               <select
                 value={scaleMode}
                 onChange={(e) => setScaleMode(e.target.value as "stretch" | "letterbox" | "crop")}
@@ -812,17 +890,36 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
 
             <div style={{ display: "grid", gap: 4, gridColumn: "1 / -1" }}>
               <label>
-                <input type="checkbox" checked={strictBuffer} onChange={(e) => setStrictBuffer(e.target.checked)} />
-                {" "}Strict buffer underflow prevention
+                <input
+                  type="checkbox"
+                  checked={strictBuffer}
+                  onChange={(e) => setStrictBuffer(e.target.checked)}
+                />{" "}
+                Strict buffer underflow prevention
               </label>
-              {strictBuffer && <>
-                <label>
-                  Reserved disc bandwidth (kb/s){" "}
-                  <input type="number" min={0} max={10079} step={1} value={muxReserveKbps}
-                    onChange={(e) => setMuxReserveKbps(Math.min(10079, Math.max(0, Math.trunc(Number(e.target.value) || 0))))} />
-                </label>
-                <small>Allow for all audio and subtitle tracks, including packet overhead. The encoder limits short video bursts. Verify the finished disc with those tracks.</small>
-              </>}
+              {strictBuffer && (
+                <>
+                  <label>
+                    Reserved disc bandwidth (kb/s){" "}
+                    <input
+                      type="number"
+                      min={0}
+                      max={10079}
+                      step={1}
+                      value={muxReserveKbps}
+                      onChange={(e) =>
+                        setMuxReserveKbps(
+                          Math.min(10079, Math.max(0, Math.trunc(Number(e.target.value) || 0)))
+                        )
+                      }
+                    />
+                  </label>
+                  <small>
+                    Allow for all audio and subtitle tracks, including packet overhead. The encoder
+                    limits short video bursts. Verify the finished disc with those tracks.
+                  </small>
+                </>
+              )}
             </div>
 
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
@@ -851,19 +948,35 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, paddingTop: 4 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" checked={twoPass} onChange={(e) => setTwoPass(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={twoPass}
+                onChange={(e) => setTwoPass(e.target.checked)}
+              />
               <span>2-Pass VBR Bit Allocation</span>
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" checked={trellis} onChange={(e) => setTrellis(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={trellis}
+                onChange={(e) => setTrellis(e.target.checked)}
+              />
               <span>Viterbi Trellis RDO</span>
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" checked={adaptiveMatrix} onChange={(e) => setAdaptiveMatrix(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={adaptiveMatrix}
+                onChange={(e) => setAdaptiveMatrix(e.target.checked)}
+              />
               <span>Adaptive Matrix Scaling</span>
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
-              <input type="checkbox" checked={profile} onChange={(e) => setProfile(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={profile}
+                onChange={(e) => setProfile(e.target.checked)}
+              />
               <span>Collect Stage Profiler</span>
             </label>
           </div>
@@ -881,7 +994,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 min={1}
                 max={maxGopForStandard}
                 value={gopSize}
-                onChange={(e) => setGopSize(Math.max(1, Math.min(maxGopForStandard, Number(e.target.value) || 12)))}
+                onChange={(e) =>
+                  setGopSize(Math.max(1, Math.min(maxGopForStandard, Number(e.target.value) || 12)))
+                }
               />
             </label>
 
@@ -925,7 +1040,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 min={4}
                 max={32}
                 value={searchRange}
-                onChange={(e) => setSearchRange(Math.max(4, Math.min(32, Number(e.target.value) || 16)))}
+                onChange={(e) =>
+                  setSearchRange(Math.max(4, Math.min(32, Number(e.target.value) || 16)))
+                }
               />
             </label>
 
@@ -946,7 +1063,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>LumGain Adaptive Quantization (AQ)</span>
               <span className="mono" style={{ color: "var(--accent)", fontWeight: 600 }}>
-                {aqStrength.toFixed(2)} {aqStrength === 0 ? "(Off)" : aqStrength >= 1.1 ? "(Strong)" : "(Balanced)"}
+                {aqStrength.toFixed(2)}{" "}
+                {aqStrength === 0 ? "(Off)" : aqStrength >= 1.1 ? "(Strong)" : "(Balanced)"}
               </span>
             </div>
             <input
@@ -960,18 +1078,32 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
 
           <div style={{ display: "grid", gap: 6 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
+            <div
+              style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}
+            >
               <label style={{ display: "grid", gap: 4 }}>
                 <span>GOP Mode</span>
                 <select
                   value={closedGop ? "closed" : "auto"}
                   onChange={(e) => setClosedGop(e.target.value === "closed")}
                 >
-                  <option value="auto">Auto / Variable (Open, Closed at Chapters &amp; Cuts)</option>
-                  <option value="closed">Strict Closed GOPs (Multi-Angle / Any-GOP Chapter Safe)</option>
+                  <option value="auto">
+                    Auto / Variable (Open, Closed at Chapters &amp; Cuts)
+                  </option>
+                  <option value="closed">
+                    Strict Closed GOPs (Multi-Angle / Any-GOP Chapter Safe)
+                  </option>
                 </select>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", paddingBottom: 6 }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  cursor: "pointer",
+                  paddingBottom: 6,
+                }}
+              >
                 <input
                   type="checkbox"
                   checked={adaptiveBFrames}
@@ -1003,7 +1135,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           <div>
             <h3 style={{ margin: 0 }}>Video Cleanup Pipeline (AviSynth-Inspired, Pure Rust)</h3>
             <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
-              Order: Stab → DeSpot → MDegrain → LSF Sharpen → Deband → Levels / Limiter / ChromaShift
+              Order: Stab → DeSpot → MDegrain → LSF Sharpen → Deband → Levels / Limiter /
+              ChromaShift
             </div>
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -1080,8 +1213,26 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
           {/* 1. Stab / DePan */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={filters.stabEnabled}
@@ -1106,8 +1257,26 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
 
           {/* 2. DeSpot */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={filters.despotEnabled}
@@ -1119,21 +1288,43 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               Removes single-frame bright/dark dust specks &amp; analog dropouts.
             </div>
             <label style={{ display: "grid", gap: 3, fontSize: 11 }}>
-              <span style={{ color: "var(--muted)" }}>Impulse Threshold: {filters.despotThreshold}</span>
+              <span style={{ color: "var(--muted)" }}>
+                Impulse Threshold: {filters.despotThreshold}
+              </span>
               <input
                 type="range"
                 min={4}
                 max={80}
                 disabled={!filters.despotEnabled}
                 value={filters.despotThreshold}
-                onChange={(e) => setFilters({ ...filters, despotThreshold: Number(e.target.value) })}
+                onChange={(e) =>
+                  setFilters({ ...filters, despotThreshold: Number(e.target.value) })
+                }
               />
             </label>
           </div>
 
           {/* 3. MDegrain */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={filters.degrainEnabled}
@@ -1159,14 +1350,25 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
 
           {/* 4. LSF Limited Sharpen */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
             <div style={{ fontWeight: 600 }}>4. Halo-Free Sharpen (LSFmod)</div>
             <div style={{ fontSize: 11, color: "var(--muted)" }}>
               Local-extrema-clamped luma sharpener (zero edge halos).
             </div>
             <label style={{ display: "grid", gap: 3, fontSize: 11 }}>
               <span style={{ color: "var(--muted)" }}>
-                Strength: {filters.sharpenStrength.toFixed(2)} {filters.sharpenStrength === 0 ? "(Off)" : ""}
+                Strength: {filters.sharpenStrength.toFixed(2)}{" "}
+                {filters.sharpenStrength === 0 ? "(Off)" : ""}
               </span>
               <input
                 type="range"
@@ -1174,25 +1376,49 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 max={2}
                 step={0.05}
                 value={filters.sharpenStrength}
-                onChange={(e) => setFilters({ ...filters, sharpenStrength: Number(e.target.value) })}
+                onChange={(e) =>
+                  setFilters({ ...filters, sharpenStrength: Number(e.target.value) })
+                }
               />
             </label>
             <label style={{ display: "grid", gap: 3, fontSize: 11 }}>
-              <span style={{ color: "var(--muted)" }}>Overshoot Limit: {filters.sharpenOvershoot}</span>
+              <span style={{ color: "var(--muted)" }}>
+                Overshoot Limit: {filters.sharpenOvershoot}
+              </span>
               <input
                 type="range"
                 min={0}
                 max={16}
                 disabled={filters.sharpenStrength === 0}
                 value={filters.sharpenOvershoot}
-                onChange={(e) => setFilters({ ...filters, sharpenOvershoot: Number(e.target.value) })}
+                onChange={(e) =>
+                  setFilters({ ...filters, sharpenOvershoot: Number(e.target.value) })
+                }
               />
             </label>
           </div>
 
           {/* 5. Deband (f3kdb / GradFun3) */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, cursor: "pointer" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={filters.debandEnabled}
@@ -1203,7 +1429,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <div style={{ fontSize: 11, color: "var(--muted)" }}>
               Smooths 8-bit gradient banding &amp; adds subtle dither grain.
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, fontSize: 11 }}>
+            <div
+              style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6, fontSize: 11 }}
+            >
               <label style={{ display: "grid", gap: 2 }}>
                 <span style={{ color: "var(--muted)" }}>Thr</span>
                 <input
@@ -1212,7 +1440,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   max={48}
                   disabled={!filters.debandEnabled}
                   value={filters.debandThreshold}
-                  onChange={(e) => setFilters({ ...filters, debandThreshold: Number(e.target.value) || 12 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, debandThreshold: Number(e.target.value) || 12 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1223,7 +1453,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   max={32}
                   disabled={!filters.debandEnabled}
                   value={filters.debandRange}
-                  onChange={(e) => setFilters({ ...filters, debandRange: Number(e.target.value) || 12 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, debandRange: Number(e.target.value) || 12 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1234,14 +1466,26 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   max={16}
                   disabled={!filters.debandEnabled}
                   value={filters.debandGrain}
-                  onChange={(e) => setFilters({ ...filters, debandGrain: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, debandGrain: Number(e.target.value) || 0 })
+                  }
                 />
               </label>
             </div>
           </div>
 
           {/* 6. Levels / Tweak / Limiter / ChromaShift */}
-          <div style={{ padding: 10, background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8, alignContent: "start" }}>
+          <div
+            style={{
+              padding: 10,
+              background: "var(--bg-0)",
+              borderRadius: 6,
+              border: "1px solid var(--border)",
+              display: "grid",
+              gap: 8,
+              alignContent: "start",
+            }}
+          >
             <div style={{ fontWeight: 600 }}>6. Levels, Limiter &amp; ChromaShift</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, fontSize: 11 }}>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1251,7 +1495,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   min={-64}
                   max={64}
                   value={filters.brightness}
-                  onChange={(e) => setFilters({ ...filters, brightness: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, brightness: Number(e.target.value) || 0 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1262,7 +1508,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   max={2.0}
                   step={0.05}
                   value={filters.contrast}
-                  onChange={(e) => setFilters({ ...filters, contrast: Number(e.target.value) || 1.0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, contrast: Number(e.target.value) || 1.0 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1284,7 +1532,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   max={2.0}
                   step={0.05}
                   value={filters.saturation}
-                  onChange={(e) => setFilters({ ...filters, saturation: Number(e.target.value) || 1.0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, saturation: Number(e.target.value) || 1.0 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1294,7 +1544,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   min={-8}
                   max={8}
                   value={filters.chromaShiftX}
-                  onChange={(e) => setFilters({ ...filters, chromaShiftX: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, chromaShiftX: Number(e.target.value) || 0 })
+                  }
                 />
               </label>
               <label style={{ display: "grid", gap: 2 }}>
@@ -1304,11 +1556,21 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   min={-8}
                   max={8}
                   value={filters.chromaShiftY}
-                  onChange={(e) => setFilters({ ...filters, chromaShiftY: Number(e.target.value) || 0 })}
+                  onChange={(e) =>
+                    setFilters({ ...filters, chromaShiftY: Number(e.target.value) || 0 })
+                  }
                 />
               </label>
             </div>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, cursor: "pointer" }}>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 11,
+                cursor: "pointer",
+              }}
+            >
               <input
                 type="checkbox"
                 checked={filters.broadcastLimiter}
@@ -1336,7 +1598,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
               {useCustomMatrix
                 ? "Custom matrices active — edit any cell (1–255; Intra [0,0] fixed at 8 per ISO/IEC 13818-2)"
-                : activePresetDef?.description ?? "Select a built-in DVD quantization matrix or customize"}
+                : (activePresetDef?.description ??
+                  "Select a built-in DVD quantization matrix or customize")}
             </div>
           </div>
 
@@ -1354,8 +1617,20 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               {(presets.length > 0
                 ? presets
                 : [
-                    { id: "hc-mpeg", label: "Quark Balanced (Default)", description: "", intra: DEFAULT_INTRA, nonIntra: DEFAULT_NON_INTRA },
-                    { id: "default", label: "MPEG-2 Standard", description: "", intra: DEFAULT_INTRA, nonIntra: Array(64).fill(16) },
+                    {
+                      id: "hc-mpeg",
+                      label: "Quark Balanced (Default)",
+                      description: "",
+                      intra: DEFAULT_INTRA,
+                      nonIntra: DEFAULT_NON_INTRA,
+                    },
+                    {
+                      id: "default",
+                      label: "MPEG-2 Standard",
+                      description: "",
+                      intra: DEFAULT_INTRA,
+                      nonIntra: Array(64).fill(16),
+                    },
                   ]
               ).map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1364,7 +1639,15 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               ))}
             </select>
 
-            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 12 }}>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                cursor: "pointer",
+                fontSize: 12,
+              }}
+            >
               <input
                 type="checkbox"
                 checked={useCustomMatrix}
@@ -1419,7 +1702,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </span>
           </div>
           <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-            Display-order frame indices (CellTimes format, newline or comma separated). Forces clean closed-GOP I-frames.
+            Display-order frame indices (CellTimes format, newline or comma separated). Forces clean
+            closed-GOP I-frames.
           </div>
           <textarea
             rows={4}
@@ -1530,7 +1814,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         <div>
           <h3 style={{ margin: 0 }}>Line-21 Closed Captions Tool (Lossless .m2v ↔ .scc)</h3>
           <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
-            Inject or extract DVD-Video EIA-608 GOP user_data (0x000001B2) on any existing .m2v without re-encoding.
+            Inject or extract DVD-Video EIA-608 GOP user_data (0x000001B2) on any existing .m2v
+            without re-encoding.
           </div>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
@@ -1589,7 +1874,11 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               setCcBusy(true);
               setCcStatus("");
               try {
-                const res = await injectLine21Cc(ccM2vPath.trim(), ccSccPath.trim(), ccOutPath.trim());
+                const res = await injectLine21Cc(
+                  ccM2vPath.trim(),
+                  ccSccPath.trim(),
+                  ccOutPath.trim()
+                );
                 setCaptioned(res);
                 setCcStatus(`Injected ${res.captionPairs} caption frame pairs → ${res.outputPath}`);
                 onStatus?.(`Injected Line-21 CC into ${res.outputPath}`);
@@ -1611,7 +1900,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               setCcStatus("");
               try {
                 const res = await extractLine21Cc(ccM2vPath.trim(), ccSccPath.trim());
-                setCcStatus(`Extracted Line-21 CC (F1=${res.field1}, F2=${res.field2}) → ${res.outputPath}`);
+                setCcStatus(
+                  `Extracted Line-21 CC (F1=${res.field1}, F2=${res.field2}) → ${res.outputPath}`
+                );
                 onStatus?.(`Extracted Line-21 CC to ${res.outputPath}`);
               } catch (e) {
                 setCcStatus(`Extract failed: ${String(e)}`);
@@ -1622,7 +1913,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           >
             Extract .m2v → .scc
           </button>
-          {captioned && <button disabled={project.assets.some(a=>a.path===captioned.outputPath)} onClick={()=>void addVideo(captioned,"Line-21 captioned MPEG-2 video")}>Add captioned video to Asset Library</button>}
+          {captioned && (
+            <button
+              disabled={project.assets.some((a) => a.path === captioned.outputPath)}
+              onClick={() => void addVideo(captioned, "Line-21 captioned MPEG-2 video")}
+            >
+              Add captioned video to Asset Library
+            </button>
+          )}
           {ccStatus && (
             <span className="mono" style={{ fontSize: 11, color: "var(--text-dim)" }}>
               {ccStatus}
@@ -1634,12 +1932,21 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
       {/* Encode Report & VBV Telemetry */}
       {report && (
         <div className="card" style={{ display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
             <div>
               <h3 style={{ margin: 0 }}>Encode Report &amp; VBV Compliance</h3>
               <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
                 {report.outputPath} · {(report.totalBytes / (1024 * 1024)).toFixed(2)} MiB ·{" "}
-                {report.framesEncoded.toLocaleString()} frames (I={report.iFrames}, P={report.pFrames}, B={report.bFrames}, cuts={report.sceneCuts})
+                {report.framesEncoded.toLocaleString()} frames (I={report.iFrames}, P=
+                {report.pFrames}, B={report.bFrames}, cuts={report.sceneCuts})
               </div>
             </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -1650,7 +1957,13 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 className="primary"
                 style={{ fontSize: 11.5 }}
                 disabled={addedToAssets}
-                onClick={async () => {await addVideo(report, `Encoded by Quark MPEG-2 (${report.framesEncoded} frames)`);setAddedToAssets(true);}}
+                onClick={async () => {
+                  await addVideo(
+                    report,
+                    `Encoded by Quark MPEG-2 (${report.framesEncoded} frames)`
+                  );
+                  setAddedToAssets(true);
+                }}
               >
                 {addedToAssets ? "Added to Asset Library ✓" : "+ Add to Asset Library"}
               </button>
@@ -1666,32 +1979,82 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               fontSize: 12,
             }}
           >
-            <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+            <div
+              style={{
+                padding: "8px 10px",
+                background: "var(--bg-0)",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+              }}
+            >
               <div style={{ color: "var(--muted)", fontSize: 10 }}>AVG BITRATE</div>
               <div style={{ fontSize: 15, fontWeight: 700, color: "var(--accent)", marginTop: 2 }}>
-                {report.avgBitrateMbps.toFixed(2)} <span style={{ fontSize: 11, fontWeight: 400 }}>Mbps</span>
+                {report.avgBitrateMbps.toFixed(2)}{" "}
+                <span style={{ fontSize: 11, fontWeight: 400 }}>Mbps</span>
               </div>
             </div>
-            <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+            <div
+              style={{
+                padding: "8px 10px",
+                background: "var(--bg-0)",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+              }}
+            >
               <div style={{ color: "var(--muted)", fontSize: 10 }}>PEAK 1s BITRATE</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: report.peak1sBitrateMbps > 9.8 ? "var(--err)" : "var(--ok)", marginTop: 2 }}>
-                {report.peak1sBitrateMbps.toFixed(2)} <span style={{ fontSize: 11, fontWeight: 400 }}>/ 9.80</span>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: report.peak1sBitrateMbps > 9.8 ? "var(--err)" : "var(--ok)",
+                  marginTop: 2,
+                }}
+              >
+                {report.peak1sBitrateMbps.toFixed(2)}{" "}
+                <span style={{ fontSize: 11, fontWeight: 400 }}>/ 9.80</span>
               </div>
             </div>
-            <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+            <div
+              style={{
+                padding: "8px 10px",
+                background: "var(--bg-0)",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+              }}
+            >
               <div style={{ color: "var(--muted)", fontSize: 10 }}>AVG Q-SCALE</div>
-              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{report.avgQScale.toFixed(2)}</div>
+              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>
+                {report.avgQScale.toFixed(2)}
+              </div>
             </div>
-            <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+            <div
+              style={{
+                padding: "8px 10px",
+                background: "var(--bg-0)",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+              }}
+            >
               <div style={{ color: "var(--muted)", fontSize: 10 }}>AVG Y-PSNR</div>
               <div style={{ fontSize: 15, fontWeight: 700, color: "var(--ok)", marginTop: 2 }}>
-                {report.avgPsnrY.toFixed(2)} <span style={{ fontSize: 11, fontWeight: 400 }}>dB</span>
+                {report.avgPsnrY.toFixed(2)}{" "}
+                <span style={{ fontSize: 11, fontWeight: 400 }}>dB</span>
               </div>
             </div>
-            <div style={{ padding: "8px 10px", background: "var(--bg-0)", borderRadius: 6, border: "1px solid var(--border)" }}>
+            <div
+              style={{
+                padding: "8px 10px",
+                background: "var(--bg-0)",
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+              }}
+            >
               <div style={{ color: "var(--muted)", fontSize: 10 }}>SPEED / WALL</div>
               <div style={{ fontSize: 15, fontWeight: 700, color: "var(--purple)", marginTop: 2 }}>
-                {report.fps.toFixed(1)} <span style={{ fontSize: 11, fontWeight: 400 }}>fps ({(report.elapsedMs / 1000).toFixed(2)}s)</span>
+                {report.fps.toFixed(1)}{" "}
+                <span style={{ fontSize: 11, fontWeight: 400 }}>
+                  fps ({(report.elapsedMs / 1000).toFixed(2)}s)
+                </span>
               </div>
             </div>
           </div>
@@ -1718,8 +2081,10 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 <strong>{report.profile.vbvReencodeWallMs.toFixed(0)} ms</strong>
               </div>
               <div style={{ color: "var(--muted)" }}>
-                Pass 2 Worker CPU: Quant+DCT <strong>{report.profile.quantDctCpuMs.toFixed(0)} ms</strong> (Trellis{" "}
-                {report.profile.trellisCpuMs.toFixed(0)} ms) · ME <strong>{report.profile.meCpuMs.toFixed(0)} ms</strong> · RDO{" "}
+                Pass 2 Worker CPU: Quant+DCT{" "}
+                <strong>{report.profile.quantDctCpuMs.toFixed(0)} ms</strong> (Trellis{" "}
+                {report.profile.trellisCpuMs.toFixed(0)} ms) · ME{" "}
+                <strong>{report.profile.meCpuMs.toFixed(0)} ms</strong> · RDO{" "}
                 <strong>{report.profile.rdoCpuMs.toFixed(0)} ms</strong> · MC{" "}
                 <strong>{report.profile.mcFetchCpuMs.toFixed(0)} ms</strong> · VLC{" "}
                 <strong>{report.profile.vlcWriteCpuMs.toFixed(0)} ms</strong>

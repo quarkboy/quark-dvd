@@ -1,31 +1,52 @@
 import { EditQvm } from "../components/QvmEditor";
 import { useEffect, useState } from "react";
-import { inspectDisc, planLayerBreak, type DiscInspect, type LayerBreakReport, type QuarkProject } from "../api/quark";
+import {
+  inspectDisc,
+  planLayerBreak,
+  type DiscInspect,
+  type LayerBreakReport,
+  type QuarkProject,
+} from "../api/quark";
 
 interface Props {
   project: QuarkProject;
   discPath: string;
   onChangeProject: (project: QuarkProject) => void;
 }
-export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
-  const [activeDisc,setActiveDisc] = useState<DiscInspect | null>(null);
-  const [lbReport,setLbReport] = useState<LayerBreakReport | null>(null);
+export function ProjectSettingsView({ project, discPath, onChangeProject }: Props) {
+  const [activeDisc, setActiveDisc] = useState<DiscInspect | null>(null);
+  const [lbReport, setLbReport] = useState<LayerBreakReport | null>(null);
   useEffect(() => {
     let live = true;
-    setActiveDisc(null); setLbReport(null);
+    setActiveDisc(null);
+    setLbReport(null);
     if (discPath) {
-      inspectDisc(discPath).then(d => {if (live) setActiveDisc(d);}).catch(() => {});
-      planLayerBreak(discPath).then(d => {if (live) setLbReport(d);}).catch(() => {});
+      inspectDisc(discPath)
+        .then((d) => {
+          if (live) setActiveDisc(d);
+        })
+        .catch(() => {});
+      planLayerBreak(discPath)
+        .then((d) => {
+          if (live) setLbReport(d);
+        })
+        .catch(() => {});
     }
-    return () => { live = false; };
-  },[discPath]);
+    return () => {
+      live = false;
+    };
+  }, [discPath]);
   const patchSettings = (partial: Partial<QuarkProject["settings"]>) =>
     onChangeProject({ ...project, settings: { ...project.settings, ...partial } });
 
   const patchMeta = (partial: Partial<QuarkProject["meta"]>) =>
     onChangeProject({ ...project, meta: { ...project.meta, ...partial } });
 
-  return <div className="build-workspace"><header className="workspace-heading"><h1>Project settings</h1></header>
+  return (
+    <div className="build-workspace">
+      <header className="workspace-heading">
+        <h1>Project settings</h1>
+      </header>
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Disc properties</h3>
         <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12 }}>
@@ -84,33 +105,46 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
               <select
                 style={{ width: "100%", marginTop: 3 }}
                 value={project.settings.targetMedia}
-                onChange={(e) => patchSettings({ targetMedia: e.target.value as "DVD-5" | "DVD-9" })}
+                onChange={(e) =>
+                  patchSettings({ targetMedia: e.target.value as "DVD-5" | "DVD-9" })
+                }
               >
                 <option value="DVD-5">DVD-5 (4.7 GB)</option>
                 <option value="DVD-9">DVD-9 (8.5 GB DL)</option>
               </select>
             </label>
-            <EditQvm owner={{kind:"firstPlay"}} label="Edit First Play QVM…"/>
+            <EditQvm owner={{ kind: "firstPlay" }} label="Edit First Play QVM…" />
           </div>
         </div>
       </div>
       {activeDisc && activeDisc.titles.length > 0 && (
         <div className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: 10,
+            }}
+          >
             <h3 style={{ margin: 0 }}>
               Reference disc titles ({activeDisc.vtsCount} VTS · {activeDisc.titles.length} Titles)
             </h3>
             <button
               className="secondary"
               onClick={() => {
-                const firstStd = activeDisc.vts[0]?.standard?.toUpperCase() === "PAL" ? "PAL" : "NTSC";
+                const firstStd =
+                  activeDisc.vts[0]?.standard?.toUpperCase() === "PAL" ? "PAL" : "NTSC";
                 patchSettings({ standard: firstStd });
               }}
             >
               Sync Standard ({activeDisc.vts[0]?.standard ?? "NTSC"})
             </button>
           </div>
-          <div className="mono" style={{ display: "grid", gap: 6, maxHeight: 170, overflow: "auto", fontSize: 12 }}>
+          <div
+            className="mono"
+            style={{ display: "grid", gap: 6, maxHeight: 170, overflow: "auto", fontSize: 12 }}
+          >
             {activeDisc.titles.map((t) => {
               const vts = activeDisc.vts.find((v) => v.vts === t.vts);
               return (
@@ -126,10 +160,13 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
                     borderRadius: 4,
                   }}
                 >
-                  <strong>Title {String(t.index).padStart(2, "0")} (VTS_{String(t.vts).padStart(2, "0")})</strong>
+                  <strong>
+                    Title {String(t.index).padStart(2, "0")} (VTS_{String(t.vts).padStart(2, "0")})
+                  </strong>
                   <span>
-                    {t.chapters} ch · {vts?.standard ?? "?"} {vts?.aspect ?? ""} · {vts?.audioStreams ?? 0} audio ·{" "}
-                    {vts?.subpStreams ?? 0} subp · {vts?.vobuCount ?? 0} VOBUs · LBN {t.startSector}
+                    {t.chapters} ch · {vts?.standard ?? "?"} {vts?.aspect ?? ""} ·{" "}
+                    {vts?.audioStreams ?? 0} audio · {vts?.subpStreams ?? 0} subp ·{" "}
+                    {vts?.vobuCount ?? 0} VOBUs · LBN {t.startSector}
                   </span>
                 </div>
               );
@@ -145,13 +182,22 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
           </h3>
           {lbReport.plans.length === 0 ? (
             <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>
-              {lbReport.isDvd9 ? "DVD-9 requires a layer break. No suitable cell boundary was found." : "This disc fits on one layer."}
+              {lbReport.isDvd9
+                ? "DVD-9 requires a layer break. No suitable cell boundary was found."
+                : "This disc fits on one layer."}
             </div>
           ) : (
-            <div className="mono" style={{ display: "grid", gap: 6, maxHeight: 160, overflow: "auto", fontSize: 12 }}>
+            <div
+              className="mono"
+              style={{ display: "grid", gap: 6, maxHeight: 160, overflow: "auto", fontSize: 12 }}
+            >
               {lbReport.plans.slice(0, 8).map((p, i) => (
-                <div key={i} style={{ padding: 8, background: "var(--panel-alt)", borderRadius: 6 }}>
-                  <strong>{p.label}</strong> — L0: {p.l0Sectors.toLocaleString()} · L1: {p.l1Sectors.toLocaleString()} · ECC Pad: +{p.preGapPadSectors}{" "}
+                <div
+                  key={i}
+                  style={{ padding: 8, background: "var(--panel-alt)", borderRadius: 6 }}
+                >
+                  <strong>{p.label}</strong> — L0: {p.l0Sectors.toLocaleString()} · L1:{" "}
+                  {p.l1Sectors.toLocaleString()} · ECC Pad: +{p.preGapPadSectors}{" "}
                   <span className="badge ok">{p.eccAligned ? "L0 % 16 == 0" : "Unaligned"}</span>
                 </div>
               ))}
@@ -159,5 +205,6 @@ export function ProjectSettingsView({project,discPath,onChangeProject}: Props) {
           )}
         </div>
       )}
-  </div>;
+    </div>
+  );
 }

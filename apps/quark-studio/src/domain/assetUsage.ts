@@ -11,13 +11,31 @@ export function assetUsage(project: QuarkProject) {
     }
   }
   for (const title of project.titles) {
-    register([title.videoPath, title.navigationPath, ...title.audioTracks.map(t => t.path),
-      ...title.subtitleTracks.map(t => t.path)], title.name + " · VTS " + title.vts);
+    register(
+      [
+        title.videoPath,
+        title.navigationPath,
+        ...title.audioTracks.map((t) => t.path),
+        ...title.subtitleTracks.map((t) => t.path),
+      ],
+      title.name + " · VTS " + title.vts
+    );
   }
   for (const menu of project.menus) {
-    register([menu.videoPath, menu.stillArtwork?.sourceVideo, menu.stillArtwork?.preparedVideo, menu.audioPath, menu.backgroundImagePath, menu.overlayImagePath, menu.navigationPath,
-      ...(menu.alternateOverlays ?? []).map(o => o.path), ...menu.buttons.map(b => b.imagePath)],
-      menu.name + " · " + (menu.domain === "VMGM" ? "VMGM" : "VTS " + menu.vts));
+    register(
+      [
+        menu.videoPath,
+        menu.stillArtwork?.sourceVideo,
+        menu.stillArtwork?.preparedVideo,
+        menu.audioPath,
+        menu.backgroundImagePath,
+        menu.overlayImagePath,
+        menu.navigationPath,
+        ...(menu.alternateOverlays ?? []).map((o) => o.path),
+        ...menu.buttons.map((b) => b.imagePath),
+      ],
+      menu.name + " · " + (menu.domain === "VMGM" ? "VMGM" : "VTS " + menu.vts)
+    );
   }
   return usage;
 }

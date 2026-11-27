@@ -19,7 +19,7 @@ const instruction =
 export function reviewRemoval(
   project: QuarkProject,
   removal: Removal,
-  choices: ReadonlyMap<string, string> = new Map(),
+  choices: ReadonlyMap<string, string> = new Map()
 ) {
   const deleted =
     removal.kind === "title"
@@ -29,31 +29,21 @@ export function reviewRemoval(
   const impacts: Impact[] = [];
   const inspect = new Set<string>();
   const menus = (domain: string, vts: number) =>
-    project.menus.filter(
-      (m) => m.domain === domain && (domain === "VMGM" || m.vts === vts),
-    );
+    project.menus.filter((m) => m.domain === domain && (domain === "VMGM" || m.vts === vts));
   const local = (vts: number) => project.titles.filter((t) => t.vts === vts);
-  function rewrite(
-    source: string,
-    scope: Scope,
-    owner: string,
-    address: string,
-  ) {
+  function rewrite(source: string, scope: Scope, owner: string, address: string) {
     return source.replace(instruction, (command: string, offset: number) => {
       if (command.startsWith("/") || command.startsWith("#")) return command;
       const key = address + ":" + offset;
       const numbers = [...command.matchAll(/0x[\da-f]+|\d+/gi)];
       const args = numbers.map((m) => Number(m[0]));
-      const pgcs =
-        scope.domain === "VTST"
-          ? local(scope.vts)
-          : menus(scope.domain, scope.vts);
+      const pgcs = scope.domain === "VTST" ? local(scope.vts) : menus(scope.domain, scope.vts);
       function remap(
         items: Item[],
         number: number,
         write: (n: number) => string,
         part = 1,
-        entry = false,
+        entry = false
       ): string {
         const ordinal = (item: Item) =>
           entry && "menuId" in item ? item.menuId : items.indexOf(item) + 1;
@@ -65,18 +55,15 @@ export function reviewRemoval(
             (!entry ||
               ("menuId" in t &&
                 t.menuId >= 2 &&
-                kept.filter((i) => "menuId" in i && i.menuId === t.menuId)
-                  .length === 1)) &&
-            (part <= 1 || ("chapters" in t && discChapters(t).length >= part)),
+                kept.filter((i) => "menuId" in i && i.menuId === t.menuId).length === 1)) &&
+            (part <= 1 || ("chapters" in t && discChapters(t).length >= part))
         );
         if (original === deleted) {
           impacts.push({ key, owner, before: original.name, options });
           const replacement = options.find((t) => t.id === choices.get(key));
           if (!replacement) return command;
           return write(
-            entry && "menuId" in replacement
-              ? replacement.menuId
-              : kept.indexOf(replacement) + 1,
+            entry && "menuId" in replacement ? replacement.menuId : kept.indexOf(replacement) + 1
           );
         }
         const next = kept.indexOf(original) + 1;
@@ -96,12 +83,9 @@ export function reviewRemoval(
         return remap(
           items,
           args[index],
-          (n) =>
-            command.slice(0, m.index) +
-            n +
-            command.slice(m.index! + m[0].length),
+          (n) => command.slice(0, m.index) + n + command.slice(m.index! + m[0].length),
           part,
-          entry,
+          entry
         );
       }
       const op = command.split(/[\s(]/)[0].toLowerCase().replaceAll("_", "");
@@ -113,10 +97,8 @@ export function reviewRemoval(
         return removal.kind === "title"
           ? operand(local(args[0]), 1)
           : operand(menus("VTSM", args[0]), 2, 1, true);
-      if (op === "callssvtsm")
-        return operand(menus("VTSM", scope.vts), 0, 1, true);
-      if (op === "jumpssvmgm" || op === "callssvmgm")
-        return operand(menus("VMGM", 0), 0, 1, true);
+      if (op === "callssvtsm") return operand(menus("VTSM", scope.vts), 0, 1, true);
+      if (op === "jumpssvmgm" || op === "callssvmgm") return operand(menus("VMGM", 0), 0, 1, true);
       if (op !== "dvdcommand") return command;
       const hex = command.match(/[\da-f]{16}/i)![0];
       const b = Array.from(hex.match(/../g)!, (s) => parseInt(s, 16));
@@ -126,7 +108,7 @@ export function reviewRemoval(
         bytes: number,
         part = 1,
         mask = bytes === 1 ? 255 : 65535,
-        entry = false,
+        entry = false
       ) {
         const value = bytes === 1 ? b[at] : b[at] * 256 + b[at + 1];
         return remap(
@@ -139,11 +121,11 @@ export function reviewRemoval(
               hex,
               hex.slice(0, start) +
                 v.toString(16).padStart(bytes * 2, "0") +
-                hex.slice(start + bytes * 2),
+                hex.slice(start + bytes * 2)
             );
           },
           part,
-          entry,
+          entry
         );
       }
       const type = b[0] >> 5,
@@ -151,28 +133,14 @@ export function reviewRemoval(
       if (type === 1 && b[0] & 16) {
         if (sub === 2) return raw(project.titles, 5, 1, 1, 127);
         if (sub === 3 || sub === 5)
-          return raw(
-            local(scope.vts),
-            5,
-            1,
-            sub === 5 ? (b[2] & 3) * 256 + b[3] : 1,
-            127,
-          );
+          return raw(local(scope.vts), 5, 1, sub === 5 ? (b[2] & 3) * 256 + b[3] : 1, 127);
         if (sub === 6 || sub === 8) {
           const target = b[5] >> 6;
           if (target === 3) return raw(menus("VMGM", 0), 2, 2, 1, 32767);
           if (target === 1) return raw(menus("VMGM", 0), 5, 1, 1, 15, true);
           if (target === 2) {
-            if (sub === 6 && removal.kind === "title")
-              return raw(local(b[4]), 3, 1, 1, 127);
-            return raw(
-              menus("VTSM", sub === 6 ? b[4] : scope.vts),
-              5,
-              1,
-              1,
-              15,
-              true,
-            );
+            if (sub === 6 && removal.kind === "title") return raw(local(b[4]), 3, 1, 1, 127);
+            return raw(menus("VTSM", sub === 6 ? b[4] : scope.vts), 5, 1, 1, 15, true);
           }
         }
       }
@@ -188,18 +156,8 @@ export function reviewRemoval(
       if (t.navigationPath) inspect.add(t.name + " · imported cell commands");
       return {
         ...t,
-        preScript: rewrite(
-          t.preScript,
-          scope,
-          t.name + " · entry",
-          "t:" + t.id + ":pre",
-        ),
-        postScript: rewrite(
-          t.postScript,
-          scope,
-          t.name + " · end",
-          "t:" + t.id + ":post",
-        ),
+        preScript: rewrite(t.preScript, scope, t.name + " · entry", "t:" + t.id + ":pre"),
+        postScript: rewrite(t.postScript, scope, t.name + " · end", "t:" + t.id + ":post"),
       };
     });
   const nextMenus = project.menus
@@ -207,31 +165,14 @@ export function reviewRemoval(
     .map((m) => {
       const scope = { domain: m.domain, vts: m.vts };
       if (m.navigationPath)
-        inspect.add(
-          m.name + " · imported alternate button banks and cell commands",
-        );
+        inspect.add(m.name + " · imported alternate button banks and cell commands");
       return {
         ...m,
-        preScript: rewrite(
-          m.preScript,
-          scope,
-          m.name + " · entry",
-          "m:" + m.id + ":pre",
-        ),
-        postScript: rewrite(
-          m.postScript,
-          scope,
-          m.name + " · end",
-          "m:" + m.id + ":post",
-        ),
+        preScript: rewrite(m.preScript, scope, m.name + " · entry", "m:" + m.id + ":pre"),
+        postScript: rewrite(m.postScript, scope, m.name + " · end", "m:" + m.id + ":post"),
         buttons: m.buttons.map((b) => ({
           ...b,
-          command: rewrite(
-            b.command,
-            scope,
-            m.name + " → " + b.label,
-            "b:" + m.id + ":" + b.id,
-          ),
+          command: rewrite(b.command, scope, m.name + " → " + b.label, "b:" + m.id + ":" + b.id),
         })),
       };
     });
@@ -239,7 +180,7 @@ export function reviewRemoval(
     project.settings.firstPlayScript,
     { domain: "FP", vts: 0 },
     "First play",
-    "fp",
+    "fp"
   );
   return {
     deleted,

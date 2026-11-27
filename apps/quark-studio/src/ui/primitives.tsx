@@ -186,21 +186,51 @@ export function DPad({
   return (
     <div className="dpad-grid" role="group" aria-label="DVD remote directional pad">
       <div />
-      <button type="button" className="secondary" disabled={disabled} aria-label="Up" onClick={() => onDir("up")}>
+      <button
+        type="button"
+        className="secondary"
+        disabled={disabled}
+        aria-label="Up"
+        onClick={() => onDir("up")}
+      >
         ▲
       </button>
       <div />
-      <button type="button" className="secondary" disabled={disabled} aria-label="Left" onClick={() => onDir("left")}>
+      <button
+        type="button"
+        className="secondary"
+        disabled={disabled}
+        aria-label="Left"
+        onClick={() => onDir("left")}
+      >
         ◀
       </button>
-      <button type="button" className="primary" disabled={disabled} aria-label="Activate button" onClick={onOk}>
+      <button
+        type="button"
+        className="primary"
+        disabled={disabled}
+        aria-label="Activate button"
+        onClick={onOk}
+      >
         OK
       </button>
-      <button type="button" className="secondary" disabled={disabled} aria-label="Right" onClick={() => onDir("right")}>
+      <button
+        type="button"
+        className="secondary"
+        disabled={disabled}
+        aria-label="Right"
+        onClick={() => onDir("right")}
+      >
         ▶
       </button>
       <div />
-      <button type="button" className="secondary" disabled={disabled} aria-label="Down" onClick={() => onDir("down")}>
+      <button
+        type="button"
+        className="secondary"
+        disabled={disabled}
+        aria-label="Down"
+        onClick={() => onDir("down")}
+      >
         ▼
       </button>
       <div />

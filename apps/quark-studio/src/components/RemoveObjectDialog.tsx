@@ -23,9 +23,7 @@ export function RemoveObjectDialog({
   }, []);
   const review = reviewRemoval(project, removal, choices);
   const ready =
-    review.impacts.every(
-      (i) => i.after || i.options.some((o) => o.id === choices.get(i.key)),
-    ) &&
+    review.impacts.every((i) => i.after || i.options.some((o) => o.id === choices.get(i.key))) &&
     (!review.inspect.length || reviewed);
   return (
     <dialog
@@ -52,9 +50,7 @@ export function RemoveObjectDialog({
                 Replacement destination
                 <select
                   value={choices.get(i.key) ?? ""}
-                  onChange={(e) =>
-                    setChoices(new Map(choices).set(i.key, e.target.value))
-                  }
+                  onChange={(e) => setChoices(new Map(choices).set(i.key, e.target.value))}
                 >
                   <option value="" disabled>
                     Choose a destination
@@ -67,10 +63,7 @@ export function RemoveObjectDialog({
                 </select>
               </label>
             ) : (
-              <p>
-                Edit this command first. There is no compatible replacement in
-                its DVD domain.
-              </p>
+              <p>Edit this command first. There is no compatible replacement in its DVD domain.</p>
             ))}
         </div>
       ))}
@@ -94,11 +87,7 @@ export function RemoveObjectDialog({
       )}
       <footer className="build-actions">
         <button onClick={onCancel}>Cancel</button>
-        <button
-          className="primary"
-          disabled={!ready}
-          onClick={() => onApply(review.project)}
-        >
+        <button className="primary" disabled={!ready} onClick={() => onApply(review.project)}>
           Delete and update links
         </button>
       </footer>

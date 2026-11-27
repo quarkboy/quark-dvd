@@ -1,4 +1,9 @@
-import { getSchemeColorIndex, getSchemeContrast, setSchemeColorIndex, setSchemeContrast } from "../domain/clut";
+import {
+  getSchemeColorIndex,
+  getSchemeContrast,
+  setSchemeColorIndex,
+  setSchemeContrast,
+} from "../domain/clut";
 import { RemoveObjectDialog } from "../components/RemoveObjectDialog";
 import { freeButtonPosition, stillMenuPixels } from "../domain/stillMenu";
 import { MenuOverlayProof } from "../components/MenuOverlayProof";
@@ -22,7 +27,14 @@ import {
 } from "../api/quark";
 
 import { ChapterLanding } from "../components/ChapterLanding";
-import { authoredFocus, chapterCommand, chapterJump, discChapters, menuDomain, menuJump } from "../domain/sceneMenus";
+import {
+  authoredFocus,
+  chapterCommand,
+  chapterJump,
+  discChapters,
+  menuDomain,
+  menuJump,
+} from "../domain/sceneMenus";
 
 interface Props {
   visible: boolean;
@@ -56,7 +68,8 @@ interface DragState {
 }
 
 type InspectorTab = "button" | "menu" | "clut";
-type LinkKind = "play_title" | "play_chapter" | "goto_menu" | "set_audio" | "set_subp" | "resume" | "custom";
+type LinkKind =
+  "play_title" | "play_chapter" | "goto_menu" | "set_audio" | "set_subp" | "resume" | "custom";
 
 function snapEven(v: number, min: number, max: number): number {
   const clamped = Math.max(min, Math.min(max, Math.round(v)));
@@ -69,7 +82,12 @@ function overlaps(a: MenuBtn, b: MenuBtn): boolean {
 
 function detectLinkKind(cmd: string): LinkKind {
   const c = cmd.trim().toLowerCase();
-  if (c.startsWith("jumpvts_tt") || c.startsWith("jump_vts_tt") || c.startsWith("jumptt") || c.startsWith("jump_tt")) {
+  if (
+    c.startsWith("jumpvts_tt") ||
+    c.startsWith("jump_vts_tt") ||
+    c.startsWith("jumptt") ||
+    c.startsWith("jump_tt")
+  ) {
     return "play_title";
   }
   if (c.startsWith("jumpvts_ptt") || c.startsWith("jump_vts_ptt")) return "play_chapter";
@@ -80,16 +98,34 @@ function detectLinkKind(cmd: string): LinkKind {
   return "custom";
 }
 
-export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse, visible, editRequest, editFinding, onTestButton, sourceId, setSourceId, selectedTitleId, onOpenChapter }: Props) {
+export function MenuDesignerView({
+  discPath,
+  project,
+  onChangeProject,
+  onBrowse,
+  visible,
+  editRequest,
+  editFinding,
+  onTestButton,
+  sourceId,
+  setSourceId,
+  selectedTitleId,
+  onOpenChapter,
+}: Props) {
   const [discMenus, setDiscMenus] = useState<ExtractedMenuPage[]>([]);
-  const [landing, setLanding] = useState<{ source: string; titleId: string; part: number } | null>(null);
+  const [landing, setLanding] = useState<{ source: string; titleId: string; part: number } | null>(
+    null
+  );
   const [selectedId, setSelectedId] = useState<number>(project.menus[0]?.buttons[0]?.id ?? 1);
   const [mode, setMode] = useState<"16x9" | "4x3lb" | "4x3ps">("16x9");
   const [canvasMode, setCanvasMode] = useState<"design" | "preview" | "proof">(() =>
     new URLSearchParams(window.location.search).get("mode") === "preview" ? "preview" : "design"
   );
   useEffect(() => {
-    if (editRequest) { setCanvasMode("design"); setLanding(null); }
+    if (editRequest) {
+      setCanvasMode("design");
+      setLanding(null);
+    }
   }, [editRequest]);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("button");
   const [statePreview, setStatePreview] = useState<"normal" | "selected" | "activated">("selected");
@@ -98,14 +134,25 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   const [showName, setShowName] = useState(false);
   const [pickIds, setPickIds] = useState<number[]>([]);
   const overlapClick = useRef<number[]>([]);
-  useEffect(() => { setPickIds([]); overlapClick.current = []; }, [sourceId, mode, canvasMode]);
-  const [copyTarget,setCopyTarget]=useState("");
-  const [compactPanel,setCompactPanel]=useState<"canvas"|"inspector">("canvas");
-  const [preparing,setPreparing]=useState(false);
-  const [artError,setArtError]=useState("");
-  const latest=useRef<QuarkProject|null>(project);latest.current=project;
-  useEffect(()=>{latest.current=project;return ()=>{latest.current=null;};},[project]);
-  useEffect(()=>{if(sourceId.startsWith("proj:"))setCopyTarget(sourceId.slice(5));},[sourceId]);
+  useEffect(() => {
+    setPickIds([]);
+    overlapClick.current = [];
+  }, [sourceId, mode, canvasMode]);
+  const [copyTarget, setCopyTarget] = useState("");
+  const [compactPanel, setCompactPanel] = useState<"canvas" | "inspector">("canvas");
+  const [preparing, setPreparing] = useState(false);
+  const [artError, setArtError] = useState("");
+  const latest = useRef<QuarkProject | null>(project);
+  latest.current = project;
+  useEffect(() => {
+    latest.current = project;
+    return () => {
+      latest.current = null;
+    };
+  }, [project]);
+  useEffect(() => {
+    if (sourceId.startsWith("proj:")) setCopyTarget(sourceId.slice(5));
+  }, [sourceId]);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [dataUrls, setDataUrls] = useState<Record<string, string>>({});
@@ -127,40 +174,52 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     let current = true;
     setDiscMenus([]);
     if (discPath.trim()) {
-      extractMenus(discPath).then(res => {
-        if (current) setDiscMenus(res.menus);
-      }).catch(() => {});
+      extractMenus(discPath)
+        .then((res) => {
+          if (current) setDiscMenus(res.menus);
+        })
+        .catch(() => {});
     }
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [discPath]);
 
   const activeDiscMenu = sourceId.startsWith("disc:")
-    ? discMenus.find((m) => `disc:${m.id}` === sourceId) ?? null
+    ? (discMenus.find((m) => `disc:${m.id}` === sourceId) ?? null)
     : null;
   const activeProjMenu = sourceId.startsWith("proj:")
-    ? project.menus.find((m) => `proj:${m.id}` === sourceId) ?? project.menus[0]
-    : project.menus.find(m=>m.id===copyTarget) ?? project.menus[0];
+    ? (project.menus.find((m) => `proj:${m.id}` === sourceId) ?? project.menus[0])
+    : (project.menus.find((m) => m.id === copyTarget) ?? project.menus[0]);
 
-  const activeButtons = activeDiscMenu ? activeDiscMenu.buttons : activeProjMenu?.buttons ?? [];
+  const activeButtons = activeDiscMenu ? activeDiscMenu.buttons : (activeProjMenu?.buttons ?? []);
   const activeStandard = activeDiscMenu ? activeDiscMenu.standard : project.settings.standard;
   const frameH = activeStandard === "PAL" ? 576 : 480;
   const active = activeButtons.find((b) => b.id === selectedId) ?? activeButtons[0];
   const domainMenus = activeProjMenu && !activeDiscMenu ? menuDomain(project, activeProjMenu) : [];
-  const localTitles = activeProjMenu?.domain === "VTSM" && !activeDiscMenu
-    ? project.titles.filter(t => t.vts === activeProjMenu.vts) : [];
-  const preferredTitle = Math.max(1, localTitles.findIndex(t => t.id === selectedTitleId) + 1);
+  const localTitles =
+    activeProjMenu?.domain === "VTSM" && !activeDiscMenu
+      ? project.titles.filter((t) => t.vts === activeProjMenu.vts)
+      : [];
+  const preferredTitle = Math.max(1, localTitles.findIndex((t) => t.id === selectedTitleId) + 1);
   const target = chapterJump(active?.command ?? "");
   const vmgm = activeProjMenu?.domain === "VMGM";
   const titleChoices = activeDiscMenu ? [] : vmgm ? project.titles : localTitles;
-  const titleCommand = (n: number) => vmgm ? `jump_tt(${n});` : `jump_vts_tt(${n});`;
-  const play = /^(jump(?:_?vts)?_?tt)(?:\(\s*(\d+)\s*\)|\s+(\d+))\s*;?$/i.exec(active?.command.trim() ?? "");
+  const titleCommand = (n: number) => (vmgm ? `jump_tt(${n});` : `jump_vts_tt(${n});`);
+  const play = /^(jump(?:_?vts)?_?tt)(?:\(\s*(\d+)\s*\)|\s+(\d+))\s*;?$/i.exec(
+    active?.command.trim() ?? ""
+  );
   const playNumber = play ? Number(play[2] ?? play[3]) : 0;
   const playTitles = play?.[1].toLowerCase().includes("vts") ? localTitles : project.titles;
   const targetTitle = target && localTitles[target.title - 1];
-  const landedTitle = landing?.source === sourceId && project.titles.find(t => t.id === landing.titleId);
+  const landedTitle =
+    landing?.source === sourceId && project.titles.find((t) => t.id === landing.titleId);
   const landedChapter = landedTitle && landing && discChapters(landedTitle)[landing.part - 1];
-  const entryFocus = activeProjMenu && !activeDiscMenu ? authoredFocus(activeProjMenu) ?? 1 : 1;
-  useEffect(() => { setSelectedId(entryFocus); setLanding(null); }, [sourceId, entryFocus]);
+  const entryFocus = activeProjMenu && !activeDiscMenu ? (authoredFocus(activeProjMenu) ?? 1) : 1;
+  useEffect(() => {
+    setSelectedId(entryFocus);
+    setLanding(null);
+  }, [sourceId, entryFocus]);
   useEffect(() => {
     if (editFinding?.object === "menu" && sourceId === `proj:${editFinding.id}`) {
       setCompactPanel("inspector");
@@ -194,13 +253,23 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
           .catch(() => {});
       }
     }
-  }, [activeProjMenu?.backgroundImagePath, activeProjMenu?.overlayImagePath, activeButtons, dataUrls]);
+  }, [
+    activeProjMenu?.backgroundImagePath,
+    activeProjMenu?.overlayImagePath,
+    activeButtons,
+    dataUrls,
+  ]);
 
   useEffect(() => {
     let current = true;
     setMpeg2BgUrl("");
     if (activeDiscMenu) {
-      decodeDiscMenuPreview(discPath, activeDiscMenu.vts, activeDiscMenu.vobId, activeDiscMenu.cellId)
+      decodeDiscMenuPreview(
+        discPath,
+        activeDiscMenu.vts,
+        activeDiscMenu.vobId,
+        activeDiscMenu.cellId
+      )
         .then((url) => {
           if (current && url) setMpeg2BgUrl(url);
         })
@@ -212,7 +281,9 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
         })
         .catch(() => {});
     }
-    return () => { current = false; };
+    return () => {
+      current = false;
+    };
   }, [discPath, activeDiscMenu, activeProjMenu?.videoPath, activeProjMenu?.backgroundImagePath]);
 
   // Keyboard support in Live Remote Preview mode
@@ -220,7 +291,12 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     if (!visible || canvasMode !== "preview" || landing) return;
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"]')) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
       if (e.key === "ArrowUp") {
         e.preventDefault();
         pressRemote("up");
@@ -242,8 +318,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const pushLiveLog = (msg: string) =>
-    setLiveLog((prev) => [msg, ...prev].slice(0, 14));
+  const pushLiveLog = (msg: string) => setLiveLog((prev) => [msg, ...prev].slice(0, 14));
 
   const pressRemote = (dir: "up" | "down" | "left" | "right") => {
     if (!active) return;
@@ -251,7 +326,9 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     const nextBtn = activeButtons.find((b) => b.id === target);
     if (nextBtn) {
       setSelectedId(nextBtn.id);
-      pushLiveLog(`REMOTE ${dir.toUpperCase()} → Highlight Btn #${nextBtn.id} ("${nextBtn.label}")`);
+      pushLiveLog(
+        `REMOTE ${dir.toUpperCase()} → Highlight Btn #${nextBtn.id} ("${nextBtn.label}")`
+      );
     }
   };
 
@@ -321,9 +398,10 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   const clientToSvg = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     const matrix = svg?.getScreenCTM();
-    if (!svg || !matrix) return {x: 0, y: 0};
+    if (!svg || !matrix) return { x: 0, y: 0 };
     const point = svg.createSVGPoint();
-    point.x = clientX; point.y = clientY;
+    point.x = clientX;
+    point.y = clientY;
     return point.matrixTransform(matrix.inverse());
   };
 
@@ -333,11 +411,16 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
 
   const startDrag = (e: React.PointerEvent, b: MenuBtn, kind: "move" | "resize") => {
     e.stopPropagation();
-    if (canvasMode === "preview") { setSelectedId(b.id); return; }
+    if (canvasMode === "preview") {
+      setSelectedId(b.id);
+      return;
+    }
     const pt = clientToSvg(e.clientX, e.clientY);
-    const hits = activeButtons.filter(item => pt.x >= item.x1 && pt.x <= item.x2 &&
-      pt.y >= projectY(item.y1) && pt.y <= projectY(item.y2));
-    overlapClick.current = kind === "move" && hits.length > 1 ? hits.map(item => item.id) : [];
+    const hits = activeButtons.filter(
+      (item) =>
+        pt.x >= item.x1 && pt.x <= item.x2 && pt.y >= projectY(item.y1) && pt.y <= projectY(item.y2)
+    );
+    overlapClick.current = kind === "move" && hits.length > 1 ? hits.map((item) => item.id) : [];
     setPickIds([]);
     setSelectedId(b.id);
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
@@ -357,7 +440,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     if (!drag || canvasMode === "preview") return;
     const pt = clientToSvg(e.clientX, e.clientY);
     const dx = pt.x - drag.startX;
-    const dy = (pt.y - drag.startY) / (mode === "4x3lb" ? .75 : 1);
+    const dy = (pt.y - drag.startY) / (mode === "4x3lb" ? 0.75 : 1);
     if (overlapClick.current.length && Math.abs(dx) + Math.abs(dy) < 4) return;
     overlapClick.current = [];
     if (drag.kind === "move") {
@@ -375,7 +458,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
 
   const addButton = () => {
     const nextId = activeButtons.length + 1;
-    const position = freeButtonPosition(activeButtons,frameH);
+    const position = freeButtonPosition(activeButtons, frameH);
     const newBtn: MenuBtn = {
       id: nextId,
       name: `btn_${nextId}`,
@@ -501,7 +584,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     setSelectedId(1);
   };
 
-  const [removeId,setRemoveId]=useState("");
+  const [removeId, setRemoveId] = useState("");
 
   const copyToAuthoringProject = () => {
     if (!activeProjMenu) return;
@@ -515,7 +598,7 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
   );
   const videoAssets = (project.assets ?? []).filter((a) => /\.(m2v|m1v|mpv)$/i.test(a.path));
   const bgUrl =
-    (canvasMode==="design" && !activeDiscMenu && activeProjMenu?.backgroundImagePath
+    (canvasMode === "design" && !activeDiscMenu && activeProjMenu?.backgroundImagePath
       ? dataUrls[activeProjMenu.backgroundImagePath]
       : "") || mpeg2BgUrl;
   const overlayUrl =
@@ -537,36 +620,71 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
     schemeIdx: number,
     kind: "select" | "action",
     part: "color" | "alpha",
-    pixel: 0|1|2|3, val: number
+    pixel: 0 | 1 | 2 | 3,
+    val: number
   ) => {
     const next = schemes.map(([s, a]) => [s, a] as [number, number]);
     const slot = kind === "select" ? 0 : 1;
     const oldWord = next[schemeIdx][slot];
-    next[schemeIdx][slot] = (part === "color" ? setSchemeColorIndex : setSchemeContrast)(oldWord,pixel,val);
+    next[schemeIdx][slot] = (part === "color" ? setSchemeColorIndex : setSchemeContrast)(
+      oldWord,
+      pixel,
+      val
+    );
     patchProjMenu({ colorSchemes: next });
   };
 
   const effectivePreviewState =
-    canvasMode === "preview"
-      ? liveActivatedFlash
-        ? "activated"
-        : "selected"
-      : statePreview;
+    canvasMode === "preview" ? (liveActivatedFlash ? "activated" : "selected") : statePreview;
 
   const activeLinkKind: LinkKind = active ? detectLinkKind(active.command) : "custom";
 
   if (canvasMode === "preview" && landing && landedTitle && landedChapter) {
-    return <ChapterLanding title={landedTitle} aspect={project.settings.aspect} part={landing.part} onBack={() => setLanding(null)}
-      onEdit={gop => { setLanding(null); onOpenChapter(landedTitle.id, gop); }} />;
+    return (
+      <ChapterLanding
+        title={landedTitle}
+        aspect={project.settings.aspect}
+        part={landing.part}
+        onBack={() => setLanding(null)}
+        onEdit={(gop) => {
+          setLanding(null);
+          onOpenChapter(landedTitle.id, gop);
+        }}
+      />
+    );
   }
 
   return (
     <div className="menu-workspace" style={{ display: "grid", gap: 12 }}>
-      {removeId && <RemoveObjectDialog project={project} removal={{kind:"menu",id:removeId}} onCancel={()=>setRemoveId("")} onApply={p=>{setRemoveId("");onChangeProject(p);setSourceId("proj:"+p.menus[0].id);setSelectedId(p.menus[0].buttons[0]?.id??1);}}/>}
+      {removeId && (
+        <RemoveObjectDialog
+          project={project}
+          removal={{ kind: "menu", id: removeId }}
+          onCancel={() => setRemoveId("")}
+          onApply={(p) => {
+            setRemoveId("");
+            onChangeProject(p);
+            setSourceId("proj:" + p.menus[0].id);
+            setSelectedId(p.menus[0].buttons[0]?.id ?? 1);
+          }}
+        />
+      )}
       {/* Compact Top Menu Bar */}
-      <div className="card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px" }}>
+      <div
+        className="card"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 10,
+          padding: "10px 14px",
+        }}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <span className="section-label" style={{ margin: 0 }}>Menu</span>
+          <span className="section-label" style={{ margin: 0 }}>
+            Menu
+          </span>
           <select
             value={sourceId}
             onChange={(e) => {
@@ -592,11 +710,26 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
               </option>
             ))}
           </select>
-          <button className="primary" onClick={addProjectMenu}>+ New Menu</button>
+          <button className="primary" onClick={addProjectMenu}>
+            + New Menu
+          </button>
           {!activeDiscMenu && project.menus.length > 1 && (
-            <button className="secondary" onClick={()=>setRemoveId(activeProjMenu.id)}>Delete</button>
+            <button className="secondary" onClick={() => setRemoveId(activeProjMenu.id)}>
+              Delete
+            </button>
           )}
-          {activeDiscMenu && <label>Copy destination<select value={activeProjMenu?.id} onChange={e=>setCopyTarget(e.target.value)}>{project.menus.map(m=><option key={m.id} value={m.id}>{m.name} · {m.buttons.length} buttons to replace</option>)}</select></label>}
+          {activeDiscMenu && (
+            <label>
+              Copy destination
+              <select value={activeProjMenu?.id} onChange={(e) => setCopyTarget(e.target.value)}>
+                {project.menus.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} · {m.buttons.length} buttons to replace
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {activeDiscMenu && (
             <button className="primary" onClick={copyToAuthoringProject}>
               Copy into &ldquo;{activeProjMenu?.name}&rdquo;
@@ -617,774 +750,1355 @@ export function MenuDesignerView({ discPath, project, onChangeProject, onBrowse,
           >
             Live Remote Preview
           </button>
-          {!activeDiscMenu && activeProjMenu && <button className={canvasMode==="proof"?"primary":"secondary"} onClick={()=>setCanvasMode("proof")}>Overlay proof</button>}
+          {!activeDiscMenu && activeProjMenu && (
+            <button
+              className={canvasMode === "proof" ? "primary" : "secondary"}
+              onClick={() => setCanvasMode("proof")}
+            >
+              Overlay proof
+            </button>
+          )}
         </div>
       </div>
 
-      {canvasMode==="design" && <div className="menu-panel-switch" aria-label="Menu workspace"><button aria-pressed={compactPanel==="canvas"} onClick={()=>setCompactPanel("canvas")}>Canvas</button><button aria-pressed={compactPanel==="inspector"} onClick={()=>setCompactPanel("inspector")}>Inspector</button></div>}
+      {canvasMode === "design" && (
+        <div className="menu-panel-switch" aria-label="Menu workspace">
+          <button
+            aria-pressed={compactPanel === "canvas"}
+            onClick={() => setCompactPanel("canvas")}
+          >
+            Canvas
+          </button>
+          <button
+            aria-pressed={compactPanel === "inspector"}
+            onClick={() => setCompactPanel("inspector")}
+          >
+            Inspector
+          </button>
+        </div>
+      )}
       {artError && <p role="alert">{artError}</p>}
       {importMsg && <div className="badge ok">{importMsg}</div>}
 
-      {canvasMode==="proof" && activeProjMenu && !activeDiscMenu ? <MenuOverlayProof key={activeProjMenu.id} project={project} menu={activeProjMenu}
-        button={active?.id??1} background={mpeg2BgUrl} disc={discPath} onPrepared={(path,size,stream)=>onChangeProject({...project,
-          menus:project.menus.map(m=>m.id!==activeProjMenu.id?m:stream===0?{...m,overlayImagePath:path}:
-            {...m,alternateOverlays:[...(m.alternateOverlays??[]).filter(a=>a.index!==stream),{index:stream,path}]}),
-          assets:[...project.assets.filter(a=>a.path!==path),{id:crypto.randomUUID(),name:path.split(/[\\/]/).pop()||path,path,size,category:"spu_overlay"}]})}/>
-      : <div className={"grid-2 "+(canvasMode==="design"?"menu-compact-"+compactPanel:"")}>
-        {/* Left: WYSIWYG Canvas + Toolbar */}
-        <div className="card" style={{ display: "grid", gap: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0 }}>
-              {canvasMode === "preview" ? "Live DVD Player Preview" : "WYSIWYG Menu & SPU Canvas"} (720×{frameH} {activeStandard})
-            </h3>
-            <div style={{ display: "flex", gap: 5 }}>
-              {(["16x9", "4x3lb", "4x3ps"] as const).map((m) => (
-                <button
-                  key={m}
-                  className={mode === m ? "primary" : "secondary"}
-                  style={{ padding: "4px 8px", fontSize: 11 }}
-                  onClick={() => setMode(m)}
-                >
-                  {m === "16x9" ? "16:9" : m === "4x3lb" ? "4:3 LB" : "4:3 P&S"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <svg
-            ref={svgRef}
-            viewBox={`0 0 720 ${frameH}`}
-            onPointerMove={onPointerMove}
-            onPointerUp={() => { setDrag(null); setPickIds(overlapClick.current); overlapClick.current = []; }}
-            onPointerCancel={() => { setDrag(null); overlapClick.current = []; }}
-            onPointerLeave={() => setDrag(null)}
-            style={{
-              width: "100%",
-              background: "#090b10",
-              borderRadius: 6,
-              border: "1px solid var(--border-strong)",
-              touchAction: "none",
-              userSelect: "none",
-            }}
-          >
-            <defs>
-              <marker id="route-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(79,134,255,0.65)" />
-              </marker>
-            </defs>
-
-            {bgUrl && (
-              <image href={bgUrl} x="0" y="0" width="720" height={frameH} preserveAspectRatio="xMidYMid slice" />
-            )}
-            {overlayUrl && (
-              <image
-                href={overlayUrl}
-                x="0"
-                y="0"
-                width="720"
-                height={frameH}
-                preserveAspectRatio="xMidYMid slice"
-                opacity={effectivePreviewState === "normal" ? 0.35 : effectivePreviewState === "selected" ? 0.85 : 1.0}
-              />
-            )}
-            {mode === "4x3lb" && (
-              <>
-                <rect x="0" y="0" width="720" height="60" fill="#000" />
-                <rect x="0" y={frameH - 60} width="720" height="60" fill="#000" />
-              </>
-            )}
-
-            {/* Safe Action (90%) & Safe Title (80%) Guides */}
-            {canvasMode === "design" && showSafeArea && (
-              <>
-                <rect x="36" y="24" width="648" height={frameH - 48} fill="none" stroke="rgba(255,255,255,0.12)" strokeDasharray="6 4" />
-                <rect x="72" y="48" width="576" height={frameH - 96} fill="none" stroke="rgba(255,255,255,0.20)" strokeDasharray="3 3" />
-              </>
-            )}
-
-            {/* Visual D-Pad Routing Arrows for Active Button */}
-            {canvasMode === "design" && showRouting && active && (
-              (["up", "down", "left", "right"] as const).map((dir) => {
-                const target = activeButtons.find((b) => b.id === active[dir]);
-                if (!target || target.id === active.id) return null;
-                const x1 = (active.x1 + active.x2) / 2;
-                const y1 = projectY((active.y1 + active.y2) / 2);
-                const x2 = (target.x1 + target.x2) / 2;
-                const y2 = projectY((target.y1 + target.y2) / 2);
-                return (
-                  <line
-                    key={dir}
-                    x1={x1}
-                    y1={y1}
-                    x2={x2}
-                    y2={y2}
-                    stroke="rgba(79,134,255,0.55)"
-                    strokeWidth="1.5"
-                    strokeDasharray="4 3"
-                    markerEnd="url(#route-arrow)"
-                  />
-                );
-              })
-            )}
-
-            {/* Buttons */}
-            {(canvasMode === "design" && active ? [...activeButtons.filter(b => b.id !== active.id), active] : activeButtons).map((b) => {
-              const y1 = projectY(b.y1);
-              const y2 = projectY(b.y2);
-              const w = Math.max(4, b.x2 - b.x1);
-              const h = Math.max(4, y2 - y1);
-              const isSel = b.id === active?.id;
-              const btnImgUrl = canvasMode==="design" && b.imagePath ? dataUrls[b.imagePath] : "";
-              const schemeStroke =
-                isSel && effectivePreviewState === "activated"
-                  ? getSchemeColor(b.scheme, "action")
-                  : isSel && effectivePreviewState === "selected"
-                  ? getSchemeColor(b.scheme, "select")
-                  : canvasMode === "preview"
-                  ? "rgba(255,255,255,0.22)"
-                  : "#4f86ff";
-              const stroke = canvasMode === "preview" ? schemeStroke : isSel ? "#fff" : "rgba(220,233,255,.66)";
-              const fill = isSel && effectivePreviewState !== "normal" ? schemeStroke + "38" : "transparent";
-              return (
-                <g
-                  key={b.id}
-                  style={{ cursor: canvasMode === "preview" ? "pointer" : "move" }}
-                  onPointerDown={(e) => startDrag(e, b, "move")}
-                  onDoubleClick={() => canvasMode === "preview" && activateRemote()}
-                >
-                  {btnImgUrl && (
-                    <image href={btnImgUrl} x={b.x1} y={y1} width={w} height={h} preserveAspectRatio="xMidYMid meet" />
-                  )}
-                  {canvasMode === "design" && isSel && <rect x={b.x1} y={y1} width={w} height={h} fill="none" stroke="#18202d" strokeWidth="6" rx="4"/>}
-                  <rect x={b.x1} y={y1} width={w} height={h} fill={fill} stroke={stroke} strokeWidth={isSel ? 3 : 1} rx="4" />
-                  <title>{b.id} · {b.label}</title>
-                  {canvasMode === "design" && isSel && showName && (
-                    <text pointerEvents="none" x={Math.min(b.x1 + 3, 540)} y={Math.max(18, y1 - 5)} fill="white" stroke="#121724" strokeWidth="4" paintOrder="stroke" fontSize="14">{b.id} · {b.label}</text>
-                  )}
-                  {!btnImgUrl && !bgUrl && canvasMode === "preview" && (
-                    <text x={b.x1 + 10} y={(y1 + y2) / 2 + 5} fill="#eef1f8" fontSize="14" fontWeight="600">
-                      {b.label}
-                    </text>
-                  )}
-                  {canvasMode === "design" && isSel && (
-                    <rect
-                      x={b.x2 - 10}
-                      y={y2 - 10}
-                      width={10}
-                      height={10}
-                      fill="#f5b53d"
-                      style={{ cursor: "nwse-resize" }}
-                      onPointerDown={(e) => startDrag(e, b, "resize")}
-                    />
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Live Player OSD in Preview Mode */}
-            {canvasMode === "preview" && (
-              <g>
-                <rect x="14" y={frameH - 34} width="320" height="22" rx="4" fill="rgba(10, 12, 17, 0.82)" />
-                <text x="22" y={frameH - 19} fill="#34d399" fontSize="11" fontWeight="600">
-                  OSD: BTN #{active?.id ?? 1} · AUDIO {liveAudio + 1} · SUBP {liveSubp >= 0 ? `#${liveSubp + 1} ON` : "OFF"}
-                </text>
-              </g>
-            )}
-          </svg>
-
-          {canvasMode === "design" && <div className="canvas-selection">
-            <label>Selected button <select value={active?.id ?? ""} onChange={e => {setSelectedId(Number(e.target.value)); setPickIds([]); setInspectorTab("button");}}>
-              {activeButtons.map(b => <option key={b.id} value={b.id}>{b.id} · {b.label}</option>)}</select></label>
-            {pickIds.length > 1 && <div role="group" aria-label="Buttons at this point" className="overlap-picker">
-              <strong>Buttons at this point</strong>{pickIds.map(id => <button key={id} aria-pressed={id === active?.id}
-                onClick={() => { setSelectedId(id); setInspectorTab("button"); setPickIds([]); }}>{id} · {activeButtons.find(b => b.id === id)?.label}</button>)}</div>}
-            {showRouting && active && <div className="route-steps">{(["up","down","left","right"] as const).map(dir =>
-              <button key={dir} disabled={!activeButtons.some(b => b.id === active[dir])} onClick={() => {setSelectedId(active[dir]); setPickIds([]);}}>{dir} → {active[dir]}</button>)}</div>}
-          </div>}
-          {canvasMode === "design" ? (
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-              <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-                <button className="primary" onClick={addButton}>+ Button</button>
-                <button className="secondary" onClick={autoRouteDpad}>Auto-Route</button>
-                <button className="secondary" onClick={alignButtonsCenter}>Center X</button>
-                <button className="secondary" disabled={activeButtons.length <= 1} onClick={deleteActive}>Delete</button>
-              </div>
-              <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                <button className={showSafeArea ? "primary" : "secondary"} style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setShowSafeArea(!showSafeArea)}>
-                  Safe Area
-                </button>
-                <button aria-pressed={showName} onClick={() => setShowName(!showName)}>Name</button>
-                <button aria-pressed={showRouting} className={showRouting ? "primary" : "secondary"} style={{ padding: "4px 8px", fontSize: 11 }} onClick={() => setShowRouting(!showRouting)}>
-                  Routing
-                </button>
-                {(["normal", "selected", "activated"] as const).map((s) => (
+      {canvasMode === "proof" && activeProjMenu && !activeDiscMenu ? (
+        <MenuOverlayProof
+          key={activeProjMenu.id}
+          project={project}
+          menu={activeProjMenu}
+          button={active?.id ?? 1}
+          background={mpeg2BgUrl}
+          disc={discPath}
+          onPrepared={(path, size, stream) =>
+            onChangeProject({
+              ...project,
+              menus: project.menus.map((m) =>
+                m.id !== activeProjMenu.id
+                  ? m
+                  : stream === 0
+                    ? { ...m, overlayImagePath: path }
+                    : {
+                        ...m,
+                        alternateOverlays: [
+                          ...(m.alternateOverlays ?? []).filter((a) => a.index !== stream),
+                          { index: stream, path },
+                        ],
+                      }
+              ),
+              assets: [
+                ...project.assets.filter((a) => a.path !== path),
+                {
+                  id: crypto.randomUUID(),
+                  name: path.split(/[\\/]/).pop() || path,
+                  path,
+                  size,
+                  category: "spu_overlay",
+                },
+              ],
+            })
+          }
+        />
+      ) : (
+        <div
+          className={"grid-2 " + (canvasMode === "design" ? "menu-compact-" + compactPanel : "")}
+        >
+          {/* Left: WYSIWYG Canvas + Toolbar */}
+          <div className="card" style={{ display: "grid", gap: 10 }}>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <h3 style={{ margin: 0 }}>
+                {canvasMode === "preview" ? "Live DVD Player Preview" : "WYSIWYG Menu & SPU Canvas"}{" "}
+                (720×{frameH} {activeStandard})
+              </h3>
+              <div style={{ display: "flex", gap: 5 }}>
+                {(["16x9", "4x3lb", "4x3ps"] as const).map((m) => (
                   <button
-                    key={s}
-                    className={statePreview === s ? "primary" : "secondary"}
+                    key={m}
+                    className={mode === m ? "primary" : "secondary"}
                     style={{ padding: "4px 8px", fontSize: 11 }}
-                    onClick={() => setStatePreview(s)}
+                    onClick={() => setMode(m)}
                   >
-                    {s}
+                    {m === "16x9" ? "16:9" : m === "4x3lb" ? "4:3 LB" : "4:3 P&S"}
                   </button>
                 ))}
               </div>
             </div>
-          ) : (
-            <div style={{ fontSize: 11.5, color: "var(--muted)" }} className="mono">
-              Tip: Use your keyboard Arrow keys + Enter, or click the DVD Remote controls on the right.
-            </div>
-          )}
 
-          {canvasMode === "design" && overlappingIds.size > 0 && (
-            <div className="badge warn" title="DVD-HLI-005">
-              ⚠ Overlapping buttons ({Array.from(overlappingIds).join(", ")}).
-            </div>
-          )}
-        </div>
+            <svg
+              ref={svgRef}
+              viewBox={`0 0 720 ${frameH}`}
+              onPointerMove={onPointerMove}
+              onPointerUp={() => {
+                setDrag(null);
+                setPickIds(overlapClick.current);
+                overlapClick.current = [];
+              }}
+              onPointerCancel={() => {
+                setDrag(null);
+                overlapClick.current = [];
+              }}
+              onPointerLeave={() => setDrag(null)}
+              style={{
+                width: "100%",
+                background: "#090b10",
+                borderRadius: 6,
+                border: "1px solid var(--border-strong)",
+                touchAction: "none",
+                userSelect: "none",
+              }}
+            >
+              <defs>
+                <marker
+                  id="route-arrow"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="5"
+                  markerHeight="5"
+                  orient="auto"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(79,134,255,0.65)" />
+                </marker>
+              </defs>
 
-        {/* Right Panel: Either Live DVD Remote Deck (Preview Mode) OR Tabbed Pro Inspector (Design Mode) */}
-        {canvasMode === "preview" ? (
-          <div className="card" style={{ display: "grid", gap: 14 }}>
-            <h3 style={{ margin: 0 }}>DVD Remote Control</h3>
+              {bgUrl && (
+                <image
+                  href={bgUrl}
+                  x="0"
+                  y="0"
+                  width="720"
+                  height={frameH}
+                  preserveAspectRatio="xMidYMid slice"
+                />
+              )}
+              {overlayUrl && (
+                <image
+                  href={overlayUrl}
+                  x="0"
+                  y="0"
+                  width="720"
+                  height={frameH}
+                  preserveAspectRatio="xMidYMid slice"
+                  opacity={
+                    effectivePreviewState === "normal"
+                      ? 0.35
+                      : effectivePreviewState === "selected"
+                        ? 0.85
+                        : 1.0
+                  }
+                />
+              )}
+              {mode === "4x3lb" && (
+                <>
+                  <rect x="0" y="0" width="720" height="60" fill="#000" />
+                  <rect x="0" y={frameH - 60} width="720" height="60" fill="#000" />
+                </>
+              )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 14, alignItems: "start" }}>
-              {/* D-Pad */}
+              {/* Safe Action (90%) & Safe Title (80%) Guides */}
+              {canvasMode === "design" && showSafeArea && (
+                <>
+                  <rect
+                    x="36"
+                    y="24"
+                    width="648"
+                    height={frameH - 48}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.12)"
+                    strokeDasharray="6 4"
+                  />
+                  <rect
+                    x="72"
+                    y="48"
+                    width="576"
+                    height={frameH - 96}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.20)"
+                    strokeDasharray="3 3"
+                  />
+                </>
+              )}
+
+              {/* Visual D-Pad Routing Arrows for Active Button */}
+              {canvasMode === "design" &&
+                showRouting &&
+                active &&
+                (["up", "down", "left", "right"] as const).map((dir) => {
+                  const target = activeButtons.find((b) => b.id === active[dir]);
+                  if (!target || target.id === active.id) return null;
+                  const x1 = (active.x1 + active.x2) / 2;
+                  const y1 = projectY((active.y1 + active.y2) / 2);
+                  const x2 = (target.x1 + target.x2) / 2;
+                  const y2 = projectY((target.y1 + target.y2) / 2);
+                  return (
+                    <line
+                      key={dir}
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="rgba(79,134,255,0.55)"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                      markerEnd="url(#route-arrow)"
+                    />
+                  );
+                })}
+
+              {/* Buttons */}
+              {(canvasMode === "design" && active
+                ? [...activeButtons.filter((b) => b.id !== active.id), active]
+                : activeButtons
+              ).map((b) => {
+                const y1 = projectY(b.y1);
+                const y2 = projectY(b.y2);
+                const w = Math.max(4, b.x2 - b.x1);
+                const h = Math.max(4, y2 - y1);
+                const isSel = b.id === active?.id;
+                const btnImgUrl =
+                  canvasMode === "design" && b.imagePath ? dataUrls[b.imagePath] : "";
+                const schemeStroke =
+                  isSel && effectivePreviewState === "activated"
+                    ? getSchemeColor(b.scheme, "action")
+                    : isSel && effectivePreviewState === "selected"
+                      ? getSchemeColor(b.scheme, "select")
+                      : canvasMode === "preview"
+                        ? "rgba(255,255,255,0.22)"
+                        : "#4f86ff";
+                const stroke =
+                  canvasMode === "preview"
+                    ? schemeStroke
+                    : isSel
+                      ? "#fff"
+                      : "rgba(220,233,255,.66)";
+                const fill =
+                  isSel && effectivePreviewState !== "normal" ? schemeStroke + "38" : "transparent";
+                return (
+                  <g
+                    key={b.id}
+                    style={{ cursor: canvasMode === "preview" ? "pointer" : "move" }}
+                    onPointerDown={(e) => startDrag(e, b, "move")}
+                    onDoubleClick={() => canvasMode === "preview" && activateRemote()}
+                  >
+                    {btnImgUrl && (
+                      <image
+                        href={btnImgUrl}
+                        x={b.x1}
+                        y={y1}
+                        width={w}
+                        height={h}
+                        preserveAspectRatio="xMidYMid meet"
+                      />
+                    )}
+                    {canvasMode === "design" && isSel && (
+                      <rect
+                        x={b.x1}
+                        y={y1}
+                        width={w}
+                        height={h}
+                        fill="none"
+                        stroke="#18202d"
+                        strokeWidth="6"
+                        rx="4"
+                      />
+                    )}
+                    <rect
+                      x={b.x1}
+                      y={y1}
+                      width={w}
+                      height={h}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeWidth={isSel ? 3 : 1}
+                      rx="4"
+                    />
+                    <title>
+                      {b.id} · {b.label}
+                    </title>
+                    {canvasMode === "design" && isSel && showName && (
+                      <text
+                        pointerEvents="none"
+                        x={Math.min(b.x1 + 3, 540)}
+                        y={Math.max(18, y1 - 5)}
+                        fill="white"
+                        stroke="#121724"
+                        strokeWidth="4"
+                        paintOrder="stroke"
+                        fontSize="14"
+                      >
+                        {b.id} · {b.label}
+                      </text>
+                    )}
+                    {!btnImgUrl && !bgUrl && canvasMode === "preview" && (
+                      <text
+                        x={b.x1 + 10}
+                        y={(y1 + y2) / 2 + 5}
+                        fill="#eef1f8"
+                        fontSize="14"
+                        fontWeight="600"
+                      >
+                        {b.label}
+                      </text>
+                    )}
+                    {canvasMode === "design" && isSel && (
+                      <rect
+                        x={b.x2 - 10}
+                        y={y2 - 10}
+                        width={10}
+                        height={10}
+                        fill="#f5b53d"
+                        style={{ cursor: "nwse-resize" }}
+                        onPointerDown={(e) => startDrag(e, b, "resize")}
+                      />
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* Live Player OSD in Preview Mode */}
+              {canvasMode === "preview" && (
+                <g>
+                  <rect
+                    x="14"
+                    y={frameH - 34}
+                    width="320"
+                    height="22"
+                    rx="4"
+                    fill="rgba(10, 12, 17, 0.82)"
+                  />
+                  <text x="22" y={frameH - 19} fill="#34d399" fontSize="11" fontWeight="600">
+                    OSD: BTN #{active?.id ?? 1} · AUDIO {liveAudio + 1} · SUBP{" "}
+                    {liveSubp >= 0 ? `#${liveSubp + 1} ON` : "OFF"}
+                  </text>
+                </g>
+              )}
+            </svg>
+
+            {canvasMode === "design" && (
+              <div className="canvas-selection">
+                <label>
+                  Selected button{" "}
+                  <select
+                    value={active?.id ?? ""}
+                    onChange={(e) => {
+                      setSelectedId(Number(e.target.value));
+                      setPickIds([]);
+                      setInspectorTab("button");
+                    }}
+                  >
+                    {activeButtons.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.id} · {b.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {pickIds.length > 1 && (
+                  <div role="group" aria-label="Buttons at this point" className="overlap-picker">
+                    <strong>Buttons at this point</strong>
+                    {pickIds.map((id) => (
+                      <button
+                        key={id}
+                        aria-pressed={id === active?.id}
+                        onClick={() => {
+                          setSelectedId(id);
+                          setInspectorTab("button");
+                          setPickIds([]);
+                        }}
+                      >
+                        {id} · {activeButtons.find((b) => b.id === id)?.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {showRouting && active && (
+                  <div className="route-steps">
+                    {(["up", "down", "left", "right"] as const).map((dir) => (
+                      <button
+                        key={dir}
+                        disabled={!activeButtons.some((b) => b.id === active[dir])}
+                        onClick={() => {
+                          setSelectedId(active[dir]);
+                          setPickIds([]);
+                        }}
+                      >
+                        {dir} → {active[dir]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {canvasMode === "design" ? (
               <div
                 style={{
-                  background: "var(--bg-0)",
-                  border: "1px solid var(--border-strong)",
-                  borderRadius: 12,
-                  padding: 12,
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
                   gap: 6,
                 }}
               >
-                <div />
-                <button className="secondary" onClick={() => pressRemote("up")}>▲</button>
-                <div />
-                <button className="secondary" onClick={() => pressRemote("left")}>◀</button>
-                <button className="primary" onClick={activateRemote}>OK</button>
-                <button className="secondary" onClick={() => pressRemote("right")}>▶</button>
-                <div />
-                <button className="secondary" onClick={() => pressRemote("down")}>▼</button>
-                <div />
-              </div>
-
-              {/* Function & Numeric Keys */}
-              <div style={{ display: "grid", gap: 8 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      const root = domainMenus.find(m => m.menuId === (m.domain === "VMGM" ? 2 : 3));
-                      if (root) {
-                        setSourceId(`proj:${root.id}`);
-                        setSelectedId(authoredFocus(root) ?? 1);
-                        pushLiveLog(`REMOTE ROOT MENU → "${root.name}"`);
-                      }
-                    }}
-                  >
-                    Root Menu
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                  <button className="primary" onClick={addButton}>
+                    + Button
+                  </button>
+                  <button className="secondary" onClick={autoRouteDpad}>
+                    Auto-Route
+                  </button>
+                  <button className="secondary" onClick={alignButtonsCenter}>
+                    Center X
                   </button>
                   <button
                     className="secondary"
-                    onClick={() => {
-                      const next = (liveAudio + 1) % 4;
-                      setLiveAudio(next);
-                      pushLiveLog(`REMOTE AUDIO → Stream ${next + 1}`);
-                    }}
+                    disabled={activeButtons.length <= 1}
+                    onClick={deleteActive}
                   >
-                    Audio ({liveAudio + 1})
-                  </button>
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      const next = liveSubp >= 2 ? -1 : liveSubp + 1;
-                      setLiveSubp(next);
-                      pushLiveLog(`REMOTE SUBP → ${next >= 0 ? `Stream ${next + 1} ON` : "OFF"}`);
-                    }}
-                  >
-                    Subp ({liveSubp >= 0 ? liveSubp + 1 : "Off"})
-                  </button>
-                  <button className="secondary" onClick={() => setSelectedId(1)}>
-                    Reset Btn 1
+                    Delete
                   </button>
                 </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 4 }}>
-                  {activeButtons.slice(0, 12).map((b) => (
+                <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                  <button
+                    className={showSafeArea ? "primary" : "secondary"}
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => setShowSafeArea(!showSafeArea)}
+                  >
+                    Safe Area
+                  </button>
+                  <button aria-pressed={showName} onClick={() => setShowName(!showName)}>
+                    Name
+                  </button>
+                  <button
+                    aria-pressed={showRouting}
+                    className={showRouting ? "primary" : "secondary"}
+                    style={{ padding: "4px 8px", fontSize: 11 }}
+                    onClick={() => setShowRouting(!showRouting)}
+                  >
+                    Routing
+                  </button>
+                  {(["normal", "selected", "activated"] as const).map((s) => (
                     <button
-                      key={b.id}
-                      className={b.id === active?.id ? "primary" : "secondary"}
-                      style={{ padding: "4px 0", fontSize: 11 }}
-                      onClick={() => {
-                        setSelectedId(b.id);
-                        pushLiveLog(`NUMERIC [${b.id}] → "${b.label}"`);
-                      }}
+                      key={s}
+                      className={statePreview === s ? "primary" : "secondary"}
+                      style={{ padding: "4px 8px", fontSize: 11 }}
+                      onClick={() => setStatePreview(s)}
                     >
-                      {b.id}
+                      {s}
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
-
-            <div>
-              <div className="section-label">Active Button Target</div>
-              <div className="mono" style={{ padding: 10, background: "var(--bg-0)", border: "1px solid var(--border)", borderRadius: 6 }}>
-                <strong>Btn #{active?.id}</strong>: {active?.label}
-                <div style={{ color: "var(--accent)", marginTop: 4 }}>{active?.command}</div>
+            ) : (
+              <div style={{ fontSize: 11.5, color: "var(--muted)" }} className="mono">
+                Tip: Use your keyboard Arrow keys + Enter, or click the DVD Remote controls on the
+                right.
               </div>
-            </div>
+            )}
 
-            <div>
-              <div className="section-label">Remote Event Log</div>
-              <pre style={{ margin: 0, padding: 10, background: "var(--bg-0)", borderRadius: 6, maxHeight: 220, overflow: "auto" }}>
-                {liveLog.join("\n")}
-              </pre>
-            </div>
+            {canvasMode === "design" && overlappingIds.size > 0 && (
+              <div className="badge warn" title="DVD-HLI-005">
+                ⚠ Overlapping buttons ({Array.from(overlappingIds).join(", ")}).
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="card" style={{ display: "grid", gap: 12 }}>
-            {/* Inspector Tabs */}
-            <div style={{ display: "flex", gap: 6, borderBottom: "1px solid var(--border)", paddingBottom: 10 }}>
-              {(
-                [
-                  { id: "button", label: "Button & Link" },
-                  { id: "menu", label: "Menu & Scripts" },
-                  { id: "clut", label: "CLUT & Schemes" },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  className={inspectorTab === t.id ? "primary" : "secondary"}
-                  onClick={() => setInspectorTab(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
 
-            {inspectorTab === "button" && active && (
-              <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
-                  <label>
-                    Button name
-                    <input
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={active.label}
-                      onChange={(e) => updateButton(active.id, { label: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    Highlight Scheme
-                    <select
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={active.scheme}
-                      onChange={(e) => updateButton(active.id, { scheme: Number(e.target.value) as 1 | 2 | 3 })}
-                    >
-                      <option value={1}>Scheme 1</option>
-                      <option value={2}>Scheme 2</option>
-                      <option value={3}>Scheme 3</option>
-                    </select>
-                  </label>
+          {/* Right Panel: Either Live DVD Remote Deck (Preview Mode) OR Tabbed Pro Inspector (Design Mode) */}
+          {canvasMode === "preview" ? (
+            <div className="card" style={{ display: "grid", gap: 14 }}>
+              <h3 style={{ margin: 0 }}>DVD Remote Control</h3>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "180px 1fr",
+                  gap: 14,
+                  alignItems: "start",
+                }}
+              >
+                {/* D-Pad */}
+                <div
+                  style={{
+                    background: "var(--bg-0)",
+                    border: "1px solid var(--border-strong)",
+                    borderRadius: 12,
+                    padding: 12,
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, 1fr)",
+                    gap: 6,
+                  }}
+                >
+                  <div />
+                  <button className="secondary" onClick={() => pressRemote("up")}>
+                    ▲
+                  </button>
+                  <div />
+                  <button className="secondary" onClick={() => pressRemote("left")}>
+                    ◀
+                  </button>
+                  <button className="primary" onClick={activateRemote}>
+                    OK
+                  </button>
+                  <button className="secondary" onClick={() => pressRemote("right")}>
+                    ▶
+                  </button>
+                  <div />
+                  <button className="secondary" onClick={() => pressRemote("down")}>
+                    ▼
+                  </button>
+                  <div />
                 </div>
 
-                {/* Visual Action / Stream / Menu Link Builder */}
-                <div style={{ padding: 10, background: "var(--bg-2)", borderRadius: 6, border: "1px solid var(--border)", display: "grid", gap: 8 }}>
-                  <div className="section-label" style={{ margin: 0 }}>Button destination</div>
+                {/* Function & Numeric Keys */}
+                <div style={{ display: "grid", gap: 8 }}>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                    <label>
-                      Action Type
-                      <select
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeLinkKind}
-                        onChange={(e) => {
-                          const k = e.target.value as LinkKind;
-                          if (k === "play_title") updateButton(active.id, { command: titleCommand(Math.max(1, titleChoices.findIndex(t => t.id === selectedTitleId) + 1)) });
-                          else if (k === "play_chapter") updateButton(active.id, { command: chapterCommand(preferredTitle, 1) });
-                          else if (k === "goto_menu") updateButton(active.id, { command: "LinkPGCN 1" });
-                          else if (k === "set_audio") updateButton(active.id, { command: "set_audio(0);" });
-                          else if (k === "set_subp") updateButton(active.id, { command: "set_subp(0, on);" });
-                          else if (k === "resume") updateButton(active.id, { command: "RSM" });
-                          else if (k === "custom" && commandDetails.current) {
-                            commandDetails.current.open = true;
-                            commandDetails.current.querySelector("input")?.focus();
-                          }
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        const root = domainMenus.find(
+                          (m) => m.menuId === (m.domain === "VMGM" ? 2 : 3)
+                        );
+                        if (root) {
+                          setSourceId(`proj:${root.id}`);
+                          setSelectedId(authoredFocus(root) ?? 1);
+                          pushLiveLog(`REMOTE ROOT MENU → "${root.name}"`);
+                        }
+                      }}
+                    >
+                      Root Menu
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        const next = (liveAudio + 1) % 4;
+                        setLiveAudio(next);
+                        pushLiveLog(`REMOTE AUDIO → Stream ${next + 1}`);
+                      }}
+                    >
+                      Audio ({liveAudio + 1})
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        const next = liveSubp >= 2 ? -1 : liveSubp + 1;
+                        setLiveSubp(next);
+                        pushLiveLog(`REMOTE SUBP → ${next >= 0 ? `Stream ${next + 1} ON` : "OFF"}`);
+                      }}
+                    >
+                      Subp ({liveSubp >= 0 ? liveSubp + 1 : "Off"})
+                    </button>
+                    <button className="secondary" onClick={() => setSelectedId(1)}>
+                      Reset Btn 1
+                    </button>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 4 }}>
+                    {activeButtons.slice(0, 12).map((b) => (
+                      <button
+                        key={b.id}
+                        className={b.id === active?.id ? "primary" : "secondary"}
+                        style={{ padding: "4px 0", fontSize: 11 }}
+                        onClick={() => {
+                          setSelectedId(b.id);
+                          pushLiveLog(`NUMERIC [${b.id}] → "${b.label}"`);
                         }}
                       >
-                        <option value="play_title" disabled={!titleChoices.length}>Play Title</option>
-                        <option value="play_chapter" disabled={!localTitles.length}>Play Chapter (PTT)</option>
-                        <option value="goto_menu">Go to Menu Page</option>
-                        <option value="set_audio">Select Audio Stream</option>
-                        <option value="set_subp">Select Subtitle Stream</option>
-                        <option value="resume">Resume Title (RSM)</option>
-                        <option value="custom">Custom VM / .qvm Command</option>
+                        {b.id}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="section-label">Active Button Target</div>
+                <div
+                  className="mono"
+                  style={{
+                    padding: 10,
+                    background: "var(--bg-0)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                  }}
+                >
+                  <strong>Btn #{active?.id}</strong>: {active?.label}
+                  <div style={{ color: "var(--accent)", marginTop: 4 }}>{active?.command}</div>
+                </div>
+              </div>
+
+              <div>
+                <div className="section-label">Remote Event Log</div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 10,
+                    background: "var(--bg-0)",
+                    borderRadius: 6,
+                    maxHeight: 220,
+                    overflow: "auto",
+                  }}
+                >
+                  {liveLog.join("\n")}
+                </pre>
+              </div>
+            </div>
+          ) : (
+            <div className="card" style={{ display: "grid", gap: 12 }}>
+              {/* Inspector Tabs */}
+              <div
+                style={{
+                  display: "flex",
+                  gap: 6,
+                  borderBottom: "1px solid var(--border)",
+                  paddingBottom: 10,
+                }}
+              >
+                {(
+                  [
+                    { id: "button", label: "Button & Link" },
+                    { id: "menu", label: "Menu & Scripts" },
+                    { id: "clut", label: "CLUT & Schemes" },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    className={inspectorTab === t.id ? "primary" : "secondary"}
+                    onClick={() => setInspectorTab(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {inspectorTab === "button" && active && (
+                <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 8 }}>
+                    <label>
+                      Button name
+                      <input
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={active.label}
+                        onChange={(e) => updateButton(active.id, { label: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Highlight Scheme
+                      <select
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={active.scheme}
+                        onChange={(e) =>
+                          updateButton(active.id, { scheme: Number(e.target.value) as 1 | 2 | 3 })
+                        }
+                      >
+                        <option value={1}>Scheme 1</option>
+                        <option value={2}>Scheme 2</option>
+                        <option value={3}>Scheme 3</option>
                       </select>
                     </label>
+                  </div>
 
-                    {activeLinkKind === "play_title" && (
+                  {/* Visual Action / Stream / Menu Link Builder */}
+                  <div
+                    style={{
+                      padding: 10,
+                      background: "var(--bg-2)",
+                      borderRadius: 6,
+                      border: "1px solid var(--border)",
+                      display: "grid",
+                      gap: 8,
+                    }}
+                  >
+                    <div className="section-label" style={{ margin: 0 }}>
+                      Button destination
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                       <label>
-                        Target Title
+                        Action Type
                         <select
                           style={{ width: "100%", marginTop: 3 }}
-                          value={titleChoices.findIndex(t => t.id === playTitles[playNumber - 1]?.id) + 1}
-                          onChange={(e) => updateButton(active.id, { command: titleCommand(Number(e.target.value)) })}
+                          value={activeLinkKind}
+                          onChange={(e) => {
+                            const k = e.target.value as LinkKind;
+                            if (k === "play_title")
+                              updateButton(active.id, {
+                                command: titleCommand(
+                                  Math.max(
+                                    1,
+                                    titleChoices.findIndex((t) => t.id === selectedTitleId) + 1
+                                  )
+                                ),
+                              });
+                            else if (k === "play_chapter")
+                              updateButton(active.id, {
+                                command: chapterCommand(preferredTitle, 1),
+                              });
+                            else if (k === "goto_menu")
+                              updateButton(active.id, { command: "LinkPGCN 1" });
+                            else if (k === "set_audio")
+                              updateButton(active.id, { command: "set_audio(0);" });
+                            else if (k === "set_subp")
+                              updateButton(active.id, { command: "set_subp(0, on);" });
+                            else if (k === "resume") updateButton(active.id, { command: "RSM" });
+                            else if (k === "custom" && commandDetails.current) {
+                              commandDetails.current.open = true;
+                              commandDetails.current.querySelector("input")?.focus();
+                            }
+                          }}
                         >
-                          <option value={0} disabled>Choose a title</option>
-                          {titleChoices.map((t, i) => (
-                            <option key={t.id} value={i + 1}>
-                              Title {i + 1}: {t.name}
+                          <option value="play_title" disabled={!titleChoices.length}>
+                            Play Title
+                          </option>
+                          <option value="play_chapter" disabled={!localTitles.length}>
+                            Play Chapter (PTT)
+                          </option>
+                          <option value="goto_menu">Go to Menu Page</option>
+                          <option value="set_audio">Select Audio Stream</option>
+                          <option value="set_subp">Select Subtitle Stream</option>
+                          <option value="resume">Resume Title (RSM)</option>
+                          <option value="custom">Custom VM / .qvm Command</option>
+                        </select>
+                      </label>
+
+                      {activeLinkKind === "play_title" && (
+                        <label>
+                          Target Title
+                          <select
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={
+                              titleChoices.findIndex(
+                                (t) => t.id === playTitles[playNumber - 1]?.id
+                              ) + 1
+                            }
+                            onChange={(e) =>
+                              updateButton(active.id, {
+                                command: titleCommand(Number(e.target.value)),
+                              })
+                            }
+                          >
+                            <option value={0} disabled>
+                              Choose a title
+                            </option>
+                            {titleChoices.map((t, i) => (
+                              <option key={t.id} value={i + 1}>
+                                Title {i + 1}: {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      {activeLinkKind === "play_chapter" && (
+                        <>
+                          <label>
+                            Target title
+                            <select
+                              value={targetTitle ? target?.title : ""}
+                              onChange={(e) =>
+                                updateButton(active.id, {
+                                  command: chapterCommand(Number(e.target.value), 1),
+                                })
+                              }
+                            >
+                              <option value="" disabled>
+                                Choose a title
+                              </option>
+                              {localTitles.map((t, i) => (
+                                <option key={t.id} value={i + 1}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {targetTitle && target && (
+                            <label>
+                              Target chapter
+                              <select
+                                value={target.part}
+                                onChange={(e) =>
+                                  updateButton(active.id, {
+                                    command: chapterCommand(target.title, Number(e.target.value)),
+                                  })
+                                }
+                              >
+                                {discChapters(targetTitle).map((ch, i) => (
+                                  <option key={i} value={i + 1}>
+                                    {i + 1} · {ch.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                        </>
+                      )}
+                      {activeLinkKind === "goto_menu" && (
+                        <label>
+                          Target menu
+                          <select
+                            value={menuJump(active.command) ?? ""}
+                            onChange={(e) =>
+                              updateButton(active.id, { command: `link_pgcn(${e.target.value});` })
+                            }
+                          >
+                            <option value="" disabled>
+                              Choose a menu
+                            </option>
+                            {domainMenus.map((m, i) => (
+                              <option key={m.id} value={i + 1}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      {activeLinkKind === "set_audio" && (
+                        <label>
+                          Audio Track Index
+                          <select
+                            style={{ width: "100%", marginTop: 3 }}
+                            onChange={(e) =>
+                              updateButton(active.id, { command: `set_audio(${e.target.value});` })
+                            }
+                          >
+                            {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                              <option key={i} value={i}>
+                                Audio Stream {i + 1} (idx {i})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      {activeLinkKind === "set_subp" && (
+                        <label>
+                          Subtitle Track
+                          <select
+                            style={{ width: "100%", marginTop: 3 }}
+                            onChange={(e) => updateButton(active.id, { command: e.target.value })}
+                          >
+                            <option value="set_subp(0, on);">Subp 1 ON</option>
+                            <option value="set_subp(1, on);">Subp 2 ON</option>
+                            <option value="set_subp(0, off);">Subtitles OFF</option>
+                          </select>
+                        </label>
+                      )}
+                    </div>
+
+                    {!activeDiscMenu && activeProjMenu && (
+                      <button
+                        className="secondary"
+                        onClick={() => onTestButton(activeProjMenu.id, active.id)}
+                      >
+                        Test on built disc…
+                      </button>
+                    )}
+                    {!activeDiscMenu && activeProjMenu && (
+                      <EditQvm
+                        owner={{ kind: "button", id: activeProjMenu.id, button: active.id }}
+                      />
+                    )}
+                    <details ref={commandDetails} open={activeLinkKind === "custom" || undefined}>
+                      <summary>DVD VM command</summary>
+                      <input
+                        style={{ width: "100%", marginTop: 3 }}
+                        readOnly={!activeDiscMenu}
+                        aria-label="DVD VM command"
+                        value={active.command}
+                        onChange={(e) => updateButton(active.id, { command: e.target.value })}
+                      />
+                    </details>
+                  </div>
+
+                  <details className="button-properties">
+                    <summary>Graphics, geometry and remote directions</summary>
+                    <div>
+                      <div className="section-label">Button graphic · design artwork</div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <select
+                          style={{ flex: 1 }}
+                          value={active.imagePath ?? ""}
+                          onChange={(e) =>
+                            updateButton(active.id, { imagePath: e.target.value || undefined })
+                          }
+                        >
+                          <option value="">(text label only)</option>
+                          {active.imagePath &&
+                            !imageAssets.some((a) => a.path === active.imagePath) && (
+                              <option value={active.imagePath}>{active.imagePath}</option>
+                            )}
+                          {imageAssets.map((a) => (
+                            <option key={a.id} value={a.path}>
+                              {a.name}
                             </option>
                           ))}
                         </select>
-                      </label>
-                    )}
-
-                    {activeLinkKind === "play_chapter" && <>
-                      <label>Target title<select value={targetTitle ? target?.title : ""}
-                        onChange={e => updateButton(active.id, { command: chapterCommand(Number(e.target.value), 1) })}>
-                        <option value="" disabled>Choose a title</option>
-                        {localTitles.map((t, i) => <option key={t.id} value={i + 1}>{t.name}</option>)}
-                      </select></label>
-                      {targetTitle && target && <label>Target chapter<select value={target.part}
-                        onChange={e => updateButton(active.id, { command: chapterCommand(target.title, Number(e.target.value)) })}>
-                        {discChapters(targetTitle).map((ch, i) => <option key={i} value={i + 1}>{i + 1} · {ch.name}</option>)}
-                      </select></label>}
-                    </>}
-                    {activeLinkKind === "goto_menu" && (
-                      <label>Target menu<select value={menuJump(active.command) ?? ""}
-                        onChange={e => updateButton(active.id, { command: `link_pgcn(${e.target.value});` })}>
-                        <option value="" disabled>Choose a menu</option>
-                        {domainMenus.map((m, i) => <option key={m.id} value={i + 1}>{m.name}</option>)}
-                      </select></label>
-                    )}
-
-                    {activeLinkKind === "set_audio" && (
-                      <label>
-                        Audio Track Index
-                        <select
-                          style={{ width: "100%", marginTop: 3 }}
-                          onChange={(e) => updateButton(active.id, { command: `set_audio(${e.target.value});` })}
+                        <button
+                          className="secondary"
+                          onClick={() =>
+                            onBrowse(
+                              "Select Button Graphic",
+                              "file",
+                              active.imagePath || project.settings.outputDir,
+                              (p) => updateButton(active.id, { imagePath: p })
+                            )
+                          }
                         >
-                          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-                            <option key={i} value={i}>Audio Stream {i + 1} (idx {i})</option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
+                          Browse…
+                        </button>
+                      </div>
+                    </div>
 
-                    {activeLinkKind === "set_subp" && (
-                      <label>
-                        Subtitle Track
-                        <select
-                          style={{ width: "100%", marginTop: 3 }}
-                          onChange={(e) => updateButton(active.id, { command: e.target.value })}
-                        >
-                          <option value="set_subp(0, on);">Subp 1 ON</option>
-                          <option value="set_subp(1, on);">Subp 2 ON</option>
-                          <option value="set_subp(0, off);">Subtitles OFF</option>
-                        </select>
-                      </label>
-                    )}
-                  </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                      {(["x1", "y1", "x2", "y2"] as const).map((field) => (
+                        <label key={field}>
+                          {field.toUpperCase()}
+                          <input
+                            type="number"
+                            step={2}
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={active[field]}
+                            onChange={(e) =>
+                              updateButton(active.id, { [field]: Number(e.target.value) || 0 })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
 
-                  {!activeDiscMenu && activeProjMenu && <button className="secondary" onClick={() => onTestButton(activeProjMenu.id, active.id)}>Test on built disc…</button>}
-                  {!activeDiscMenu && activeProjMenu && <EditQvm owner={{kind:"button",id:activeProjMenu.id,button:active.id}}/>}
-                  <details ref={commandDetails} open={activeLinkKind === "custom" || undefined}>
-                    <summary>DVD VM command</summary>
-                    <input
-                      style={{ width: "100%", marginTop: 3 }}
-                      readOnly={!activeDiscMenu}
-                      aria-label="DVD VM command"
-                      value={active.command}
-                      onChange={(e) => updateButton(active.id, { command: e.target.value })}
-                    />
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                      {(["up", "down", "left", "right"] as const).map((dir) => (
+                        <label key={dir}>
+                          {dir.toUpperCase()}
+                          <input
+                            type="number"
+                            min={1}
+                            max={activeButtons.length}
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={active[dir]}
+                            onChange={(e) =>
+                              updateButton(active.id, {
+                                [dir]: Math.max(
+                                  1,
+                                  Math.min(activeButtons.length, Number(e.target.value) || 1)
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
                   </details>
                 </div>
+              )}
 
-                <details className="button-properties">
-                  <summary>Graphics, geometry and remote directions</summary>
-                <div>
-                  <div className="section-label">Button graphic · design artwork</div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <select
-                      style={{ flex: 1 }}
-                      value={active.imagePath ?? ""}
-                      onChange={(e) => updateButton(active.id, { imagePath: e.target.value || undefined })}
-                    >
-                      <option value="">(text label only)</option>
-                      {active.imagePath && !imageAssets.some(a=>a.path===active.imagePath) && <option value={active.imagePath}>{active.imagePath}</option>}
-                      {imageAssets.map((a) => (
-                        <option key={a.id} value={a.path}>{a.name}</option>
-                      ))}
-                    </select>
-                    <button
-                      className="secondary"
-                      onClick={() =>
-                        onBrowse("Select Button Graphic", "file", active.imagePath || project.settings.outputDir, (p) =>
-                          updateButton(active.id, { imagePath: p })
-                        )
-                      }
-                    >
-                      Browse…
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
-                  {(["x1", "y1", "x2", "y2"] as const).map((field) => (
-                    <label key={field}>
-                      {field.toUpperCase()}
+              {inspectorTab === "menu" && activeProjMenu && (
+                <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 8 }}>
+                    <label>
+                      Menu Name
                       <input
-                        type="number"
-                        step={2}
                         style={{ width: "100%", marginTop: 3 }}
-                        value={active[field]}
-                        onChange={(e) => updateButton(active.id, { [field]: Number(e.target.value) || 0 })}
+                        value={activeProjMenu.name}
+                        onChange={(e) => patchProjMenu({ name: e.target.value })}
                       />
                     </label>
-                  ))}
-                </div>
+                    <label>
+                      Entry Type
+                      <select
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={activeProjMenu.menuId}
+                        onChange={(e) => patchProjMenu({ menuId: Number(e.target.value) })}
+                      >
+                        <option value={3}>3: Root Menu</option>
+                        <option value={7}>7: Chapters (PTT)</option>
+                        <option value={5}>5: Audio Setup</option>
+                        <option value={4}>4: Subtitles</option>
+                        <option value={6}>6: Angle</option>
+                        <option value={2}>2: Title (VMGM)</option>
+                        <option value={0}>0: Non-Entry PGC</option>
+                      </select>
+                    </label>
+                  </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
-                  {(["up", "down", "left", "right"] as const).map((dir) => (
-                    <label key={dir}>
-                      {dir.toUpperCase()}
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                    <label>
+                      Domain
+                      <select
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={activeProjMenu.domain}
+                        onChange={(e) =>
+                          patchProjMenu({ domain: e.target.value as "VMGM" | "VTSM" })
+                        }
+                      >
+                        <option value="VTSM">VTSM</option>
+                        <option value="VMGM">VMGM</option>
+                      </select>
+                    </label>
+                    <label>
+                      VTS #
                       <input
                         type="number"
                         min={1}
-                        max={activeButtons.length}
+                        max={99}
                         style={{ width: "100%", marginTop: 3 }}
-                        value={active[dir]}
+                        value={activeProjMenu.vts}
                         onChange={(e) =>
-                          updateButton(active.id, {
-                            [dir]: Math.max(1, Math.min(activeButtons.length, Number(e.target.value) || 1)),
+                          patchProjMenu({ vts: Math.max(1, Number(e.target.value) || 1) })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Still Time (255=∞)
+                      <input
+                        type="number"
+                        min={0}
+                        max={255}
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={activeProjMenu.stillTime}
+                        onChange={(e) =>
+                          patchProjMenu({
+                            stillTime: Math.max(0, Math.min(255, Number(e.target.value) || 0)),
                           })
                         }
                       />
                     </label>
-                  ))}
-                </div>
-                </details>
-              </div>
-            )}
+                  </div>
 
-            {inspectorTab === "menu" && activeProjMenu && (
-              <div style={{ display: "grid", gap: 10, fontSize: 12 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 8 }}>
-                  <label>
-                    Menu Name
-                    <input
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.name}
-                      onChange={(e) => patchProjMenu({ name: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    Entry Type
-                    <select
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.menuId}
-                      onChange={(e) => patchProjMenu({ menuId: Number(e.target.value) })}
-                    >
-                      <option value={3}>3: Root Menu</option>
-                      <option value={7}>7: Chapters (PTT)</option>
-                      <option value={5}>5: Audio Setup</option>
-                      <option value={4}>4: Subtitles</option>
-                      <option value={6}>6: Angle</option>
-                      <option value={2}>2: Title (VMGM)</option>
-                      <option value={0}>0: Non-Entry PGC</option>
-                    </select>
-                  </label>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-                  <label>
-                    Domain
-                    <select
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.domain}
-                      onChange={(e) => patchProjMenu({ domain: e.target.value as "VMGM" | "VTSM" })}
-                    >
-                      <option value="VTSM">VTSM</option>
-                      <option value="VMGM">VMGM</option>
-                    </select>
-                  </label>
-                  <label>
-                    VTS #
-                    <input
-                      type="number"
-                      min={1}
-                      max={99}
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.vts}
-                      onChange={(e) => patchProjMenu({ vts: Math.max(1, Number(e.target.value) || 1) })}
-                    />
-                  </label>
-                  <label>
-                    Still Time (255=∞)
-                    <input
-                      type="number"
-                      min={0}
-                      max={255}
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.stillTime}
-                      onChange={(e) => patchProjMenu({ stillTime: Math.max(0, Math.min(255, Number(e.target.value) || 0)) })}
-                    />
-                  </label>
-                </div>
-
-                <div>
-                  <div className="section-label">Menu video (.m2v)</div>
-                  <p>{activeProjMenu.videoPath ? "DVD playback uses the assigned video." : "This menu has no prepared video."} Prepare a still to include the background and button graphics on disc. Motion video supplies its first frame.</p>
-                  <button disabled={preparing} onClick={()=>onBrowse("Choose a folder for the still menu","dir",project.settings.outputDir || ".",async folder=>{
-                    const menu=activeProjMenu;
-                    const sourceVideo=menu.stillArtwork?.preparedVideo===menu.videoPath ? menu.stillArtwork.sourceVideo : menu.videoPath;
-                    setPreparing(true);setArtError("");
-                    try{
-                      const rgb=await stillMenuPixels(menu,frameH,sourceVideo);
-                      const {paths:[path],sizes:[size]}=await quark.writeScenePages(folder,project.settings.standard,project.settings.aspect,[rgb]);
-                      if(latest.current!==project)throw Error("The project changed during preparation. The still was saved to "+path);
-                      onChangeProject({...project,menus:project.menus.map(m=>m.id===menu.id?{...m,videoPath:path,stillArtwork:{sourceVideo,preparedVideo:path}}:m),
-                        assets:[...project.assets,{id:crypto.randomUUID(),name:menu.name+" still",path,size,category:"video"}]});
-                      setCanvasMode("proof");setImportMsg("Prepared still assigned. Overlay proof shows the encoded frame.");
-                    }catch(e){setArtError(String(e));}finally{setPreparing(false);}
-                  })}>{preparing?"Preparing still…":"Prepare still menu…"}</button>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <select
-                      style={{ flex: 1 }}
-                      value={activeProjMenu.videoPath}
-                      onChange={(e) => patchProjMenu({ videoPath: e.target.value })}
-                    >
-                      <option value="">(synthetic still stream)</option>
-                      {videoAssets.map((a) => (
-                        <option key={a.id} value={a.path}>{a.name}</option>
-                      ))}
-                      {activeProjMenu.videoPath && !videoAssets.some((a) => a.path === activeProjMenu.videoPath) && (
-                        <option value={activeProjMenu.videoPath}>{activeProjMenu.videoPath}</option>
-                      )}
-                    </select>
+                  <div>
+                    <div className="section-label">Menu video (.m2v)</div>
+                    <p>
+                      {activeProjMenu.videoPath
+                        ? "DVD playback uses the assigned video."
+                        : "This menu has no prepared video."}{" "}
+                      Prepare a still to include the background and button graphics on disc. Motion
+                      video supplies its first frame.
+                    </p>
                     <button
-                      className="secondary"
+                      disabled={preparing}
                       onClick={() =>
-                        onBrowse("Select Menu Video (.m2v)", "file", activeProjMenu.videoPath || project.settings.outputDir, (p) =>
-                          patchProjMenu({ videoPath: p })
+                        onBrowse(
+                          "Choose a folder for the still menu",
+                          "dir",
+                          project.settings.outputDir || ".",
+                          async (folder) => {
+                            const menu = activeProjMenu;
+                            const sourceVideo =
+                              menu.stillArtwork?.preparedVideo === menu.videoPath
+                                ? menu.stillArtwork.sourceVideo
+                                : menu.videoPath;
+                            setPreparing(true);
+                            setArtError("");
+                            try {
+                              const rgb = await stillMenuPixels(menu, frameH, sourceVideo);
+                              const {
+                                paths: [path],
+                                sizes: [size],
+                              } = await quark.writeScenePages(
+                                folder,
+                                project.settings.standard,
+                                project.settings.aspect,
+                                [rgb]
+                              );
+                              if (latest.current !== project)
+                                throw Error(
+                                  "The project changed during preparation. The still was saved to " +
+                                    path
+                                );
+                              onChangeProject({
+                                ...project,
+                                menus: project.menus.map((m) =>
+                                  m.id === menu.id
+                                    ? {
+                                        ...m,
+                                        videoPath: path,
+                                        stillArtwork: { sourceVideo, preparedVideo: path },
+                                      }
+                                    : m
+                                ),
+                                assets: [
+                                  ...project.assets,
+                                  {
+                                    id: crypto.randomUUID(),
+                                    name: menu.name + " still",
+                                    path,
+                                    size,
+                                    category: "video",
+                                  },
+                                ],
+                              });
+                              setCanvasMode("proof");
+                              setImportMsg(
+                                "Prepared still assigned. Overlay proof shows the encoded frame."
+                              );
+                            } catch (e) {
+                              setArtError(String(e));
+                            } finally {
+                              setPreparing(false);
+                            }
+                          }
                         )
                       }
                     >
-                      Browse…
+                      {preparing ? "Preparing still…" : "Prepare still menu…"}
                     </button>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="section-label">Still background artwork</div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <select
-                      style={{ flex: 1 }}
-                      value={activeProjMenu.backgroundImagePath}
-                      onChange={(e) => patchProjMenu({ backgroundImagePath: e.target.value })}
-                    >
-                      <option value="">(none / MPEG-2 frame preview)</option>
-                      {activeProjMenu.backgroundImagePath && !imageAssets.some(a=>a.path===activeProjMenu.backgroundImagePath) && <option value={activeProjMenu.backgroundImagePath}>{activeProjMenu.backgroundImagePath}</option>}
-                      {imageAssets.map((a) => (
-                        <option key={a.id} value={a.path}>{a.name}</option>
-                      ))}
-                    </select>
-                    <button
-                      className="secondary"
-                      onClick={() =>
-                        onBrowse("Select Menu BG Image", "file", activeProjMenu.backgroundImagePath || project.settings.outputDir, (p) =>
-                          patchProjMenu({ backgroundImagePath: p })
-                        )
-                      }
-                    >
-                      Browse…
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="section-label">SPU Highlight Overlay (PNG/BMP)</div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <select
-                      style={{ flex: 1 }}
-                      value={activeProjMenu.overlayImagePath}
-                      onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
-                    >
-                      <option value="">(auto-generated button boxes on build)</option>
-                      {imageAssets.map((a) => (
-                        <option key={a.id} value={a.path}>{a.name}</option>
-                      ))}
-                    </select>
-                    <button
-                      className="secondary"
-                      onClick={() =>
-                        onBrowse("Select SPU Overlay", "file", activeProjMenu.overlayImagePath || project.settings.outputDir, (p) =>
-                          patchProjMenu({ overlayImagePath: p })
-                        )
-                      }
-                    >
-                      Browse…
-                    </button>
-                  </div>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  {!activeDiscMenu && <><EditQvm owner={{kind:"menu",id:activeProjMenu.id,slot:"preScript"}} label="Edit menu entry QVM…"/>
-                    <EditQvm owner={{kind:"menu",id:activeProjMenu.id,slot:"postScript"}} label="Edit menu end QVM…"/></>}
-                </div>
-              </div>
-            )}
-
-            {inspectorTab === "clut" && activeProjMenu && (
-              <div style={{ display: "grid", gap: 12, fontSize: 12 }}>
-                <div>
-                  <div className="section-label">PGC 16-Color YCbCr Palette (Click any swatch to edit)</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5 }}>
-                    {clut.map((entry, idx) => (
-                      <label
-                        key={idx}
-                        title={`CLUT[${idx}] = 0x${entry.toString(16).padStart(8, "0").toUpperCase()}`}
-                        style={{ display: "flex", flexDirection: "column", alignItems: "center", cursor: "pointer" }}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <select
+                        style={{ flex: 1 }}
+                        value={activeProjMenu.videoPath}
+                        onChange={(e) => patchProjMenu({ videoPath: e.target.value })}
                       >
-                        <input
-                          type="color"
-                          value={ycbcrToCssHex(entry)}
-                          onChange={(e) => {
-                            const next = [...clut];
-                            next[idx] = cssHexToYcbcr(e.target.value);
-                            patchProjMenu({ clut: next });
-                          }}
-                          style={{ width: "100%", height: 26, padding: 0, border: "1px solid var(--border-strong)", borderRadius: 4, cursor: "pointer" }}
+                        <option value="">(synthetic still stream)</option>
+                        {videoAssets.map((a) => (
+                          <option key={a.id} value={a.path}>
+                            {a.name}
+                          </option>
+                        ))}
+                        {activeProjMenu.videoPath &&
+                          !videoAssets.some((a) => a.path === activeProjMenu.videoPath) && (
+                            <option value={activeProjMenu.videoPath}>
+                              {activeProjMenu.videoPath}
+                            </option>
+                          )}
+                      </select>
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          onBrowse(
+                            "Select Menu Video (.m2v)",
+                            "file",
+                            activeProjMenu.videoPath || project.settings.outputDir,
+                            (p) => patchProjMenu({ videoPath: p })
+                          )
+                        }
+                      >
+                        Browse…
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="section-label">Still background artwork</div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <select
+                        style={{ flex: 1 }}
+                        value={activeProjMenu.backgroundImagePath}
+                        onChange={(e) => patchProjMenu({ backgroundImagePath: e.target.value })}
+                      >
+                        <option value="">(none / MPEG-2 frame preview)</option>
+                        {activeProjMenu.backgroundImagePath &&
+                          !imageAssets.some(
+                            (a) => a.path === activeProjMenu.backgroundImagePath
+                          ) && (
+                            <option value={activeProjMenu.backgroundImagePath}>
+                              {activeProjMenu.backgroundImagePath}
+                            </option>
+                          )}
+                        {imageAssets.map((a) => (
+                          <option key={a.id} value={a.path}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          onBrowse(
+                            "Select Menu BG Image",
+                            "file",
+                            activeProjMenu.backgroundImagePath || project.settings.outputDir,
+                            (p) => patchProjMenu({ backgroundImagePath: p })
+                          )
+                        }
+                      >
+                        Browse…
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="section-label">SPU Highlight Overlay (PNG/BMP)</div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <select
+                        style={{ flex: 1 }}
+                        value={activeProjMenu.overlayImagePath}
+                        onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
+                      >
+                        <option value="">(auto-generated button boxes on build)</option>
+                        {imageAssets.map((a) => (
+                          <option key={a.id} value={a.path}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          onBrowse(
+                            "Select SPU Overlay",
+                            "file",
+                            activeProjMenu.overlayImagePath || project.settings.outputDir,
+                            (p) => patchProjMenu({ overlayImagePath: p })
+                          )
+                        }
+                      >
+                        Browse…
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    {!activeDiscMenu && (
+                      <>
+                        <EditQvm
+                          owner={{ kind: "menu", id: activeProjMenu.id, slot: "preScript" }}
+                          label="Edit menu entry QVM…"
                         />
-                        <span style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>{idx}</span>
-                      </label>
+                        <EditQvm
+                          owner={{ kind: "menu", id: activeProjMenu.id, slot: "postScript" }}
+                          label="Edit menu end QVM…"
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {inspectorTab === "clut" && activeProjMenu && (
+                <div style={{ display: "grid", gap: 12, fontSize: 12 }}>
+                  <div>
+                    <div className="section-label">
+                      PGC 16-Color YCbCr Palette (Click any swatch to edit)
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 5 }}>
+                      {clut.map((entry, idx) => (
+                        <label
+                          key={idx}
+                          title={`CLUT[${idx}] = 0x${entry.toString(16).padStart(8, "0").toUpperCase()}`}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "center",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <input
+                            type="color"
+                            value={ycbcrToCssHex(entry)}
+                            onChange={(e) => {
+                              const next = [...clut];
+                              next[idx] = cssHexToYcbcr(e.target.value);
+                              patchProjMenu({ clut: next });
+                            }}
+                            style={{
+                              width: "100%",
+                              height: 26,
+                              padding: 0,
+                              border: "1px solid var(--border-strong)",
+                              borderRadius: 4,
+                              cursor: "pointer",
+                            }}
+                          />
+                          <span style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>
+                            {idx}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div style={{ display: "grid", gap: 8 }}>
+                    <div className="section-label">
+                      3 Highlight Schemes (Color Index + 4-Bit Alpha Contrast 0..15)
+                    </div>
+                    {[0, 1, 2].map((si) => (
+                      <details key={si} open={si === 0}>
+                        <summary>Scheme {si + 1}</summary>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Mask code</th>
+                              <th>Selected</th>
+                              <th>Activated</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {([0, 1, 2, 3] as const).map((pixel) => (
+                              <tr key={pixel}>
+                                <th>
+                                  {["Background", "Pattern", "Emphasis 1", "Emphasis 2"][pixel]}
+                                </th>
+                                {(["select", "action"] as const).map((kind, k) => (
+                                  <td key={kind}>
+                                    <select
+                                      aria-label={kind + " palette for code " + pixel}
+                                      value={getSchemeColorIndex(schemes[si][k], pixel)}
+                                      onChange={(e) =>
+                                        setSchemeField(si, kind, "color", pixel, +e.target.value)
+                                      }
+                                    >
+                                      {clut.map((_, i) => (
+                                        <option key={i} value={i}>
+                                          CLUT {i}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      aria-label={kind + " opacity for code " + pixel}
+                                      type="number"
+                                      min={0}
+                                      max={15}
+                                      style={{ width: 50 }}
+                                      value={getSchemeContrast(schemes[si][k], pixel)}
+                                      onChange={(e) =>
+                                        setSchemeField(
+                                          si,
+                                          kind,
+                                          "alpha",
+                                          pixel,
+                                          Math.max(0, Math.min(15, +e.target.value))
+                                        )
+                                      }
+                                    />
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </details>
                     ))}
                   </div>
                 </div>
-
-                <div style={{ display: "grid", gap: 8 }}>
-                  <div className="section-label">3 Highlight Schemes (Color Index + 4-Bit Alpha Contrast 0..15)</div>
-                  {[0,1,2].map(si=><details key={si} open={si===0}>
-                    <summary>Scheme {si+1}</summary>
-                    <table><thead><tr><th>Mask code</th><th>Selected</th><th>Activated</th></tr></thead>
-                    <tbody>{([0,1,2,3] as const).map(pixel=><tr key={pixel}><th>{["Background","Pattern","Emphasis 1","Emphasis 2"][pixel]}</th>
-                      {(["select","action"] as const).map((kind,k)=><td key={kind}>
-                        <select aria-label={kind+" palette for code "+pixel} value={getSchemeColorIndex(schemes[si][k],pixel)}
-                          onChange={e=>setSchemeField(si,kind,"color",pixel,+e.target.value)}>
-                          {clut.map((_,i)=><option key={i} value={i}>CLUT {i}</option>)}</select>
-                        <input aria-label={kind+" opacity for code "+pixel} type="number" min={0} max={15} style={{width:50}}
-                          value={getSchemeContrast(schemes[si][k],pixel)} onChange={e=>setSchemeField(si,kind,"alpha",pixel,Math.max(0,Math.min(15,+e.target.value)))}/>
-                      </td>)}</tr>)}</tbody></table></details>)}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>}
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

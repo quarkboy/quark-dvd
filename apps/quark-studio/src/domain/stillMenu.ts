@@ -1,9 +1,7 @@
 import type { ProjectMenu } from "../api/types";
 import { decodeMpeg2Preview, readImageDataUrl } from "../api/quark";
 
-const hex = Array.from({ length: 256 }, (_, i) =>
-  i.toString(16).padStart(2, "0"),
-);
+const hex = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
 
 export function canvasRgb(ctx: CanvasRenderingContext2D) {
   const { width, height } = ctx.canvas;
@@ -25,11 +23,7 @@ async function image(url: string) {
   return bitmap;
 }
 
-export async function stillMenuPixels(
-  menu: ProjectMenu,
-  height: number,
-  sourceVideo: string,
-) {
+export async function stillMenuPixels(menu: ProjectMenu, height: number, sourceVideo: string) {
   const canvas = document.createElement("canvas");
   canvas.width = 720;
   canvas.height = height;
@@ -41,7 +35,7 @@ export async function stillMenuPixels(
     const bitmap = await image(
       menu.backgroundImagePath
         ? await readImageDataUrl(menu.backgroundImagePath)
-        : await decodeMpeg2Preview(sourceVideo, 0),
+        : await decodeMpeg2Preview(sourceVideo, 0)
     );
     const scale = Math.max(720 / bitmap.width, height / bitmap.height);
     ctx.drawImage(
@@ -49,7 +43,7 @@ export async function stillMenuPixels(
       (720 - bitmap.width * scale) / 2,
       (height - bitmap.height * scale) / 2,
       bitmap.width * scale,
-      bitmap.height * scale,
+      bitmap.height * scale
     );
   }
   for (const b of menu.buttons) {
@@ -63,28 +57,21 @@ export async function stillMenuPixels(
       b.x1 + (w - bitmap.width * scale) / 2,
       b.y1 + (h - bitmap.height * scale) / 2,
       bitmap.width * scale,
-      bitmap.height * scale,
+      bitmap.height * scale
     );
   }
   return canvasRgb(ctx);
 }
 
-export function freeButtonPosition(
-  buttons: ProjectMenu["buttons"],
-  height: number,
-) {
+export function freeButtonPosition(buttons: ProjectMenu["buttons"], height: number) {
   // A free rectangle can slide left and up until it meets an obstacle or the raster edge.
-  const xs = new Set([buttons[0]?.x1 ?? 120, 0, ...buttons.map(b => b.x2 + 1)]);
-  const ys = new Set([80, 0, ...buttons.map(b => b.y2 + 1)]);
+  const xs = new Set([buttons[0]?.x1 ?? 120, 0, ...buttons.map((b) => b.x2 + 1)]);
+  const ys = new Set([80, 0, ...buttons.map((b) => b.y2 + 1)]);
   for (const x1 of xs) {
     if (x1 < 0 || x1 + 240 >= 720) continue;
     for (const y of ys) {
       if (y < 0 || y + 52 >= height) continue;
-      if (
-        !buttons.some(
-          (b) => x1 <= b.x2 && x1 + 240 >= b.x1 && y <= b.y2 && y + 52 >= b.y1,
-        )
-      )
+      if (!buttons.some((b) => x1 <= b.x2 && x1 + 240 >= b.x1 && y <= b.y2 && y + 52 >= b.y1))
         return { x1, y1: y, x2: x1 + 240, y2: y + 52 };
     }
   }

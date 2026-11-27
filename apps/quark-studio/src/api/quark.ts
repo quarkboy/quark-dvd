@@ -11,7 +11,12 @@ export {
   cssHexToYcbcr,
   ycbcrToCssHex,
 } from "../domain/clut";
-export { DEFAULT_PROJECT, makeDefaultMenu, makeDefaultTitle, normalizeProject } from "../domain/project";
+export {
+  DEFAULT_PROJECT,
+  makeDefaultMenu,
+  makeDefaultTitle,
+  normalizeProject,
+} from "../domain/project";
 
 import { quark } from "./index";
 

@@ -13,7 +13,6 @@ import type {
   EncoderToolsStatus,
   ExtractCcReport,
   ExtractedMenusResult,
-  ImportDiscResult,
   InjectCcReport,
   LayerBreakReport,
   Mpeg2EncodeReport,
@@ -22,7 +21,6 @@ import type {
   ProjectTemplateInfo,
   PreflightReport,
   QuantMatrixPresetDef,
-  QuarkProject,
   ScannedAssetEntry,
   SnapChaptersResult,
   SubtitlePreviewResult,
@@ -31,7 +29,10 @@ import type {
   VmSnapshot,
 } from "./types";
 
-export async function callBridge<T>(cmd: string, payload: Record<string, unknown> = {}): Promise<T> {
+export async function callBridge<T>(
+  cmd: string,
+  payload: Record<string, unknown> = {}
+): Promise<T> {
   const raw = await invoke<string>("bridge", {
     cmd,
     request: JSON.stringify(payload),
@@ -50,17 +51,19 @@ export const tauriClient: QuarkClient = {
   inspectDisc: (path) => callBridge<DiscInspect>("inspect_disc", { path }),
 
   probeAsset: (path) => callBridge<AssetProbe>("probe_asset", { path }),
-  checkTitleAsset: (path, standard, complete) => callBridge<boolean>("check_title_asset", {path, standard, complete}),
+  checkTitleAsset: (path, standard, complete) =>
+    callBridge<boolean>("check_title_asset", { path, standard, complete }),
 
   compileDvdScript: (source, domain) =>
     callBridge<CompiledScriptResult>("compile_dvd_script", { source, domain }),
-  inspectQvm: (source, domain, button) => callBridge("inspect_qvm", {source, domain, button}),
-  debugQvm: request => callBridge("debug_qvm", request),
-  closeQvmDebug: session => callBridge("debug_qvm", {session,action:"close"}),
-  navigationStarts: path => callBridge("navigation_starts", {path}),
+  inspectQvm: (source, domain, button) => callBridge("inspect_qvm", { source, domain, button }),
+  debugQvm: (request) => callBridge("debug_qvm", request),
+  closeQvmDebug: (session) => callBridge("debug_qvm", { session, action: "close" }),
+  navigationStarts: (path) => callBridge("navigation_starts", { path }),
 
-  closeRoute: session => callBridge<void>("route_close", {session}),
-  routeStep: (session, action, path) => callBridge<VmSnapshot>("route_step", {session, action, path}),
+  closeRoute: (session) => callBridge<void>("route_close", { session }),
+  routeStep: (session, action, path) =>
+    callBridge<VmSnapshot>("route_step", { session, action, path }),
   vmBoot: (path) => callBridge<VmSnapshot>("vm_boot", { path }),
 
   vmPressDir: (dir) => callBridge<VmSnapshot>("vm_press_dir", { dir }),
@@ -96,7 +99,7 @@ export const tauriClient: QuarkClient = {
     return normalizeProject(JSON.parse(content));
   },
 
-  importDestination: path => callBridge("import_destination", {path}),
+  importDestination: (path) => callBridge("import_destination", { path }),
   importDisc: async (discPath, targetDir) => {
     const raw = await callBridge<{
       ok: boolean;
@@ -129,16 +132,31 @@ export const tauriClient: QuarkClient = {
   },
 
   scanAssetFolder: async (path) => {
-    const { assets } = await callBridge<{ assets: ScannedAssetEntry[] }>("scan_asset_folder", { path });
+    const { assets } = await callBridge<{ assets: ScannedAssetEntry[] }>("scan_asset_folder", {
+      path,
+    });
     return assets;
   },
 
   writeScenePages: async (folder, standard, aspect, pages) =>
-    callBridge<{paths: string[]; sizes: number[]}>("write_scene_pages", {folder, standard, aspect, pages}),
+    callBridge<{ paths: string[]; sizes: number[] }>("write_scene_pages", {
+      folder,
+      standard,
+      aspect,
+      pages,
+    }),
   decodeChapterStill: async (path, gopIndex) =>
     (await callBridge<{ dataUrl: string }>("decode_chapter_still", { path, gopIndex })).dataUrl,
   decodeFlowStill: async (discPath, domain, vts, firstSector, lastSector) =>
-    (await callBridge<{dataUrl:string}>("decode_flow_still", {discPath, domain, vts, firstSector, lastSector})).dataUrl,
+    (
+      await callBridge<{ dataUrl: string }>("decode_flow_still", {
+        discPath,
+        domain,
+        vts,
+        firstSector,
+        lastSector,
+      })
+    ).dataUrl,
   decodeMpeg2Preview: async (path, iframeIndex = 0) => {
     if (!path.trim()) return "";
     const { dataUrl } = await callBridge<{ dataUrl: string }>("decode_mpeg2_preview", {
@@ -168,27 +186,39 @@ export const tauriClient: QuarkClient = {
     return dataUrl;
   },
 
-  chapterTimeline: path => callBridge("chapter_timeline", {path}),
+  chapterTimeline: (path) => callBridge("chapter_timeline", { path }),
   snapChapters: (videoPath, celltimesText, standard) =>
     callBridge<SnapChaptersResult>("snap_chapters", { videoPath, celltimesText, standard }),
 
   planLayerBreak: (discPath) => callBridge<LayerBreakReport>("plan_layer_break", { discPath }),
 
-  findRelinkCandidates: (folder, paths) => callBridge("find_relink_candidates", {folder, paths}),
-  inspectBuildOutputs: (folder, iso) => callBridge("inspect_build_outputs", {folder, iso}),
-  preflightProject: (project, reference, document) => callBridge<PreflightReport>("preflight_project", {projectJson: JSON.stringify(project), reference, document}),
-  testTitleEnd: (path, vts, title) => callBridge<VmSnapshot>("test_title_end", {path, vts, title}),
-  testBuiltButton: (path, vts, pgcn, button) => callBridge<VmSnapshot>("test_built_button", {path, vts, pgcn, button}),
-  menuBankChapters: path => callBridge("menu_bank_chapters", {path}),
+  findRelinkCandidates: (folder, paths) => callBridge("find_relink_candidates", { folder, paths }),
+  inspectBuildOutputs: (folder, iso) => callBridge("inspect_build_outputs", { folder, iso }),
+  preflightProject: (project, reference, document) =>
+    callBridge<PreflightReport>("preflight_project", {
+      projectJson: JSON.stringify(project),
+      reference,
+      document,
+    }),
+  testTitleEnd: (path, vts, title) =>
+    callBridge<VmSnapshot>("test_title_end", { path, vts, title }),
+  testBuiltButton: (path, vts, pgcn, button) =>
+    callBridge<VmSnapshot>("test_built_button", { path, vts, pgcn, button }),
+  menuBankChapters: (path) => callBridge("menu_bank_chapters", { path }),
   buildStatus: () => callBridge("build_status", {}),
-  cancelBuild: (id) => callBridge("cancel_build", {id}),
+  cancelBuild: (id) => callBridge("cancel_build", { id }),
   buildDisc: (project, reference = "", document = "", jobId = "") =>
     callBridge<BuildDiscReport>("build_project", {
-      reference, document, jobId, projectJson: JSON.stringify(project),
+      reference,
+      document,
+      jobId,
+      projectJson: JSON.stringify(project),
     }),
 
   getQuantMatrixPresets: async () => {
-    const { presets } = await callBridge<{ presets: QuantMatrixPresetDef[] }>("get_quant_matrix_presets");
+    const { presets } = await callBridge<{ presets: QuantMatrixPresetDef[] }>(
+      "get_quant_matrix_presets"
+    );
     return presets;
   },
 
@@ -199,7 +229,7 @@ export const tauriClient: QuarkClient = {
     }),
 
   encodeAudio: (inputPath, outputPath, bitrateKbps) =>
-    callBridge("encode_audio", {inputPath, outputPath, bitrateKbps}),
+    callBridge("encode_audio", { inputPath, outputPath, bitrateKbps }),
   encodeMpeg2Video: (req: Mpeg2EncodeRequest) =>
     callBridge<Mpeg2EncodeReport>("encode_mpeg2_video", {
       ...req,
@@ -223,7 +253,10 @@ export const tauriClient: QuarkClient = {
   },
 
   readSubpictureSource: (path, standard) =>
-    callBridge<{ cues?: unknown[]; content?: string }>("read_subpicture_source", { path, standard }),
+    callBridge<{ cues?: unknown[]; content?: string }>("read_subpicture_source", {
+      path,
+      standard,
+    }),
 
   prepareSubpictures: <T = { bytes: number }>(payload: Record<string, unknown>) =>
     callBridge<T>("prepare_subpictures", payload),

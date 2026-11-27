@@ -25,7 +25,7 @@ export interface PstdTelemetryPoint {
 }
 
 export interface PstdAnalysis {
-  timelines?: {label:string; packs:number; samples:PstdTelemetryPoint[]}[];
+  timelines?: { label: string; packs: number; samples: PstdTelemetryPoint[] }[];
   totalPacks: number;
   peakMuxMbps: number;
   peakVideoMbps: number;
@@ -70,54 +70,120 @@ export interface DiscInspect {
 }
 
 export interface QvmTarget {
-  kind: "title" | "vtsTitle" | "pgc" | "program" | "relativeProgram" | "cell" | "chapter" | "vmgmPgc" | "vmgmEntry" | "vtsEntry";
+  kind:
+    | "title"
+    | "vtsTitle"
+    | "pgc"
+    | "program"
+    | "relativeProgram"
+    | "cell"
+    | "chapter"
+    | "vmgmPgc"
+    | "vmgmEntry"
+    | "vtsEntry";
   number: number;
   part: number;
   vts: number;
 }
 export interface CompiledScriptResult {
-  commands: Array<{ line: number; sourceLine: number; hex: string; disasm: string; target?: QvmTarget }>;
-  diagnostic?: {line: number; message: string};
+  commands: Array<{
+    line: number;
+    sourceLine: number;
+    hex: string;
+    disasm: string;
+    target?: QvmTarget;
+  }>;
+  diagnostic?: { line: number; message: string };
 }
 
 export interface DebugEvent {
-  script?:string; line:number; instruction:string; comparison:string; outcome:string;
-  changes:Array<{name:string; before:number; after:number}>;
+  script?: string;
+  line: number;
+  instruction: string;
+  comparison: string;
+  outcome: string;
+  changes: Array<{ name: string; before: number; after: number }>;
 }
 export interface DebugListing {
-  key:string; contextKey:string; label:string; source:string; domain:string; lines:number[];
+  key: string;
+  contextKey: string;
+  label: string;
+  source: string;
+  domain: string;
+  lines: number[];
 }
 export interface DebugSnapshot {
-  revision:number; listing?:DebugListing; buttons:number[]; media:boolean;
-  steps:number; ended:boolean; reason:string; nextLine?:number;
-  gprm:number[]; sprm:number[]; events:DebugEvent[];
+  revision: number;
+  listing?: DebugListing;
+  buttons: number[];
+  media: boolean;
+  steps: number;
+  ended: boolean;
+  reason: string;
+  nextLine?: number;
+  gprm: number[];
+  sprm: number[];
+  events: DebugEvent[];
 }
 export interface HighlightDebug {
-  session:string;
-  playerPosition:number;
-  snapshot:DebugSnapshot;
+  session: string;
+  playerPosition: number;
+  snapshot: DebugSnapshot;
 }
 export type DebugRequest =
-  | {session:string; action:"highlight"; projectJson:string; playerPosition:number}
-  | {session:string; action:"start"; source:string; domain:string; button:boolean; initial:Record<string,number>; fromPlayer:boolean; projectJson?:string; scriptKey?:string}
-  | {session:string; action:"step"|"continue"; steps:number; revision:number; breakpoints:number[]; scriptBreakpoints?:Record<string,number[]>}
-  | {session:string; action:"finishCell"; revision:number; steps:number}
-  | {session:string; action:"activate"; revision:number; steps:number; button:number};
+  | { session: string; action: "highlight"; projectJson: string; playerPosition: number }
+  | {
+      session: string;
+      action: "start";
+      source: string;
+      domain: string;
+      button: boolean;
+      initial: Record<string, number>;
+      fromPlayer: boolean;
+      projectJson?: string;
+      scriptKey?: string;
+    }
+  | {
+      session: string;
+      action: "step" | "continue";
+      steps: number;
+      revision: number;
+      breakpoints: number[];
+      scriptBreakpoints?: Record<string, number[]>;
+    }
+  | { session: string; action: "finishCell"; revision: number; steps: number }
+  | { session: string; action: "activate"; revision: number; steps: number; button: number };
 
 export type RouteAction = "boot" | "up" | "down" | "left" | "right" | "activate" | "finish";
 export type Checkpoint = "location" | "focus" | "audio" | "subtitles";
-export interface RouteFact { key: string; label: string }
-export interface RouteStep { action: RouteAction; expect: Partial<Record<Checkpoint, RouteFact>> }
-export interface PlaybackRoute { id: string; name: string; steps: RouteStep[] }
+export interface RouteFact {
+  key: string;
+  label: string;
+}
+export interface RouteStep {
+  action: RouteAction;
+  expect: Partial<Record<Checkpoint, RouteFact>>;
+}
+export interface PlaybackRoute {
+  id: string;
+  name: string;
+  steps: RouteStep[];
+}
 
 export interface VmSnapshot {
-  playerPosition?:number;
+  playerPosition?: number;
   hasButtons?: boolean;
-  streams?: {audioSlot?: number; audioLanguage?: string; subtitleSlot?: number; subtitleLanguage?: string; subtitleOn: boolean};
+  streams?: {
+    audioSlot?: number;
+    audioLanguage?: string;
+    subtitleSlot?: number;
+    subtitleLanguage?: string;
+    subtitleOn: boolean;
+  };
   domain: string;
   status:
     | { kind: "stopped" }
-    | { kind: "menu"; vts: number; pgcn: number; button: number; cell?:number }
+    | { kind: "menu"; vts: number; pgcn: number; button: number; cell?: number }
     | { kind: "title"; vts: number; title: number; pgcn: number; cell: number };
   highlightedButton: number;
   gprm: number[];
@@ -125,13 +191,7 @@ export interface VmSnapshot {
   trace: string[];
 }
 
-export type AssetCategory =
-  | "video"
-  | "audio"
-  | "subp"
-  | "menu_bg"
-  | "button_img"
-  | "spu_overlay";
+export type AssetCategory = "video" | "audio" | "subp" | "menu_bg" | "button_img" | "spu_overlay";
 
 export interface BuildProgress {
   id?: string;
@@ -186,7 +246,7 @@ export interface BankChapter {
 }
 
 export interface ProjectMenu {
-  bankChapterEdits?: Array<BankChapter & {target:number}>;
+  bankChapterEdits?: Array<BankChapter & { target: number }>;
   languageUnit?: number | null;
   alternateOverlays?: Array<{ index: number; path: string }>;
   id: string;
@@ -273,7 +333,7 @@ export interface QuarkProject {
 }
 
 export interface PreflightFinding {
-  trackIndex?:number;
+  trackIndex?: number;
   severity: "error" | "warning";
   path?: string | null;
   object: "build" | "menu" | "title" | "asset";
@@ -284,8 +344,12 @@ export interface PreflightFinding {
 }
 
 export interface PreflightReport {
-  audioConflicts?: {vts:number;slot:number;tracks:{id:string;index:number;language:string;format:string}[]}[];
-  durations?: {title:string;track:string;picture:number;sound:number}[];
+  audioConflicts?: {
+    vts: number;
+    slot: number;
+    tracks: { id: string; index: number; language: string; format: string }[];
+  }[];
+  durations?: { title: string; track: string; picture: number; sound: number }[];
   findings: PreflightFinding[];
   revision: string;
   streamBytes: number;
