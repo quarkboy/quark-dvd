@@ -290,7 +290,13 @@ export function Mpeg2Player({
           <img
             src={decoded.dataUrl}
             alt={`MPEG-2 frame ${decoded.frameIndex}`}
-            style={{ width: "100%", height: "100%", objectFit: "fill", display: "block" }}
+            style={{
+              width: "100%",
+              height: "100%",
+              maxHeight: "none",
+              objectFit: "fill",
+              display: "block",
+            }}
           />
         ) : (
           <div
