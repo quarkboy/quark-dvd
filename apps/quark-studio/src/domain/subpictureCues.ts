@@ -13,6 +13,9 @@ export interface Cue {
   fontWeight?: "bold" | "normal";
   italic?: boolean;
   outlineWidth?: number;
+  width?: number;
+  height?: number;
+  pixels?: string;
 }
 
 export const SUBTITLE_FONT_FAMILIES = [
@@ -280,7 +283,7 @@ export function readRecipe(input: unknown): Cue[] {
 }
 
 export function rasterCue(cue: Cue) {
-  if (cue.image) return cue;
+  if (cue.image || (cue.pixels && cue.width && cue.height)) return cue;
   if (!cue.text.trim()) throw Error("Enter subtitle text or choose a bitmap");
   const canvas = document.createElement("canvas");
   if (!Number.isInteger(cue.fontSize) || cue.fontSize < 8 || cue.fontSize > 96)

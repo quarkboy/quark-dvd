@@ -190,15 +190,89 @@ pub(crate) fn prepare(req: &JsonValue) -> Result<String, String> {
     Ok(w.finish())
 }
 
+fn spu_stop_delay_ticks(packet: &[u8]) -> Option<u64> {
+    if packet.len() < 4 {
+        return None;
+    }
+    let mut offset = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+    let mut visited = std::collections::HashSet::new();
+    while offset + 4 <= packet.len() && visited.insert(offset) {
+        let stm = u64::from(u16::from_be_bytes([packet[offset], packet[offset + 1]]));
+        let next = usize::from(u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]));
+        let mut r = quark_spec::io::Reader::new(&packet[offset + 4..]);
+        if let Ok(cmds) = quark_spec::spu::parse_dcsq_commands(&mut r)
+            && cmds
+                .iter()
+                .any(|c| matches!(c, quark_spec::spu::SpuCommand::StopDisplay))
+        {
+            return Some(stm * 1024);
+        }
+        if next <= offset {
+            break;
+        }
+        offset = next;
+    }
+    None
+}
+
 pub(crate) fn read_source(req: &JsonValue) -> Result<String, String> {
     let path = Path::new(req.get_str("path").ok_or("Missing source path")?);
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut w = JsonWriter::new();
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let mut w = JsonWriter::new();
+    let hex = |v: [u8; 4]| v.map(|n| format!("{n:x}")).join("");
+
+    if ext == "sup" {
+        let bytes = fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+        let events = quark_es::spu::parse_sup_stream(&bytes).map_err(|e| e.to_string())?;
+        if events.is_empty() {
+            return Err("SUP file contains no subpicture events".into());
+        }
+        w.object(|o| {
+            o.field_array("cues", |a| {
+                for (i, ev) in events.iter().enumerate() {
+                    if let Ok(decoded) = quark_es::spu::decode_spu_packet(&ev.packet) {
+                        let next_pts = events.get(i + 1).map(|n| n.pts_90khz);
+                        let raw_dur = spu_stop_delay_ticks(&ev.packet).unwrap_or_else(|| {
+                            next_pts
+                                .and_then(|n| n.checked_sub(ev.pts_90khz))
+                                .filter(|&d| d >= 1024)
+                                .unwrap_or(180_000)
+                        });
+                        let end_ticks = match next_pts {
+                            Some(n) if ev.pts_90khz + raw_dur > n && n > ev.pts_90khz => n,
+                            _ => ev.pts_90khz + raw_dur.max(1024),
+                        };
+                        let pixels: String = decoded
+                            .pixels
+                            .iter()
+                            .map(|&p| char::from(b'0' + (p & 3)))
+                            .collect();
+                        a.elem_object(|c| {
+                            c.field("startTicks", ev.pts_90khz);
+                            c.field("endTicks", end_ticks);
+                            c.field("forced", decoded.forced);
+                            c.field("x", decoded.x_start);
+                            c.field("y", decoded.y_start);
+                            c.field("width", decoded.width);
+                            c.field("height", decoded.height);
+                            c.field("pixels", pixels.as_str());
+                            c.field("image", "");
+                            c.field("text", "");
+                            c.field("colors", hex(decoded.colors).as_str());
+                            c.field("alpha", hex(decoded.contrast).as_str());
+                        });
+                    }
+                }
+            });
+        });
+        return Ok(w.finish());
+    }
+
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     if matches!(ext.as_str(), "sst" | "son") {
         let standard = if req.get_str("standard") == Some("PAL") {
             quark_spec::types::VideoStandard::Pal
@@ -211,7 +285,6 @@ pub(crate) fn read_source(req: &JsonValue) -> Result<String, String> {
             .parent()
             .unwrap_or(Path::new("."))
             .join(s.directory.as_deref().unwrap_or(""));
-        let hex = |v: [u8; 4]| v.map(|n| format!("{n:x}")).join("");
         w.object(|o| {
             o.field_array("cues", |a| {
                 for e in &s.entries {

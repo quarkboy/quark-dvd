@@ -283,7 +283,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             type="button"
             onClick={() =>
               onBrowse(
-                "Open subtitle source (.srt, .ass, .ssa, .sst, .son, .qspu.json)",
+                "Open subtitle source (.sup, .srt, .ass, .ssa, .sst, .son, .qspu.json)",
                 "file",
                 source || ".",
                 (p) => guard.current?.(() => open(p))
@@ -316,7 +316,11 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
               {cues.map((c, i) => (
                 <button key={i} type="button" aria-pressed={index === i} onClick={() => select(i)}>
                   {i + 1} · {(c.startTicks / 90000).toFixed(2)} s ·{" "}
-                  {c.image ? basename(c.image) : c.text.slice(0, 32) || "Empty cue"}
+                  {c.image
+                    ? basename(c.image)
+                    : c.pixels
+                      ? `SPU bitmap (${c.width}×${c.height})`
+                      : c.text.slice(0, 32) || "Empty cue"}
                 </button>
               ))}
             </div>
@@ -384,10 +388,25 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             </div>
 
             <label>
-              Subtitle text
+              Subtitle text{" "}
+              {cue.pixels && (
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ marginLeft: 8, fontSize: 11, padding: "1px 6px" }}
+                  onClick={() => change({ pixels: undefined, width: undefined, height: undefined })}
+                >
+                  Clear embedded SPU bitmap to type text
+                </button>
+              )}
               <textarea
                 value={cue.text}
-                disabled={!!cue.image}
+                disabled={!!cue.image || !!cue.pixels}
+                placeholder={
+                  cue.pixels
+                    ? `Embedded SPU bitmap (${cue.width}×${cue.height} px) loaded from .sup`
+                    : undefined
+                }
                 rows={3}
                 onChange={(e) => change({ text: e.target.value })}
               />
