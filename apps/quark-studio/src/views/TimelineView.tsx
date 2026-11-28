@@ -629,7 +629,7 @@ export function TimelineView({
           project={project}
           title={activeTitle.id}
           track={activeTitle.subtitleTracks.indexOf(activeSubTrack)}
-          start={subPreview?.ptsMs ?? 0}
+          start={subPreview ? subPreview.ptsMs + 50 : 0}
         />
       )}
       {section !== "settings" && (
@@ -831,9 +831,7 @@ export function TimelineView({
                     >
                       <option value="">Apply Preset…</option>
                       {originalClut && <option value="__original__">Original Palette</option>}
-                      {originalClut && (
-                        <option value="__original__">Original Palette</option>
-                      )}
+                      {originalClut && <option value="__original__">Original Palette</option>}
                       {Object.keys(SUBTITLE_CLUT_PRESETS).map((k) => (
                         <option key={k} value={k}>
                           {k}
