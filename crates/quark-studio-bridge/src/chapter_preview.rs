@@ -227,8 +227,9 @@ impl ChapterIndex {
                 Self::read_span(file, header, &mut bytes)?;
             }
             Self::read_span(file, gop, &mut bytes)?;
-            drop_prefix = (self.starts[gop_idx].0.saturating_sub(self.starts[gop_idx - 1].0))
-                as usize;
+            drop_prefix = (self.starts[gop_idx]
+                .0
+                .saturating_sub(self.starts[gop_idx - 1].0)) as usize;
         } else {
             Self::read_span(file, header, &mut bytes)?;
             Self::read_span(file, gop, &mut bytes)?;
@@ -262,7 +263,11 @@ impl ChapterIndex {
 
     /// Decodes an exact display-order frame (`frame_index`) from an MPEG-1/2 elementary stream,
     /// using an in-memory 3-GOP cache for smooth playback and instant frame-by-frame advance.
-    pub(crate) fn decode_frame(&mut self, path: &Path, frame_index: usize) -> Result<String, String> {
+    pub(crate) fn decode_frame(
+        &mut self,
+        path: &Path,
+        frame_index: usize,
+    ) -> Result<String, String> {
         let (mut file, len) = self.open(path)?;
         self.scan(&mut file, len, usize::MAX)?;
         if self.frames == 0 || self.starts.is_empty() {
@@ -360,8 +365,7 @@ mod tests {
         let f1 = quark_json::parse_json(&index.decode_frame(path, 1).unwrap()).unwrap();
         assert_eq!(f1.get_u64("frameIndex"), Some(1));
 
-        let flast =
-            quark_json::parse_json(&index.decode_frame(path, total + 50).unwrap()).unwrap();
+        let flast = quark_json::parse_json(&index.decode_frame(path, total + 50).unwrap()).unwrap();
         assert_eq!(flast.get_u64("frameIndex"), Some((total - 1) as u64));
     }
 }

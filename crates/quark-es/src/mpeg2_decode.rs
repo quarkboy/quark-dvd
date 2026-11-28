@@ -74,12 +74,12 @@ pub fn decode_mpeg2_iframe(data: &[u8], target_iframe_index: usize) -> EsResult<
 /// Decodes all pictures (I, P, and B) from an MPEG-1/2 elementary stream (`.m2v`/`.m1v`)
 /// or `.VOB` bytes in exact display order.
 pub fn decode_mpeg2_frames(data: &[u8]) -> EsResult<Vec<DecodedFrame>> {
-    let frames = Mpeg2Decoder::new().decode_all(data).map_err(|e| {
-        EsError::InvalidStream {
+    let frames = Mpeg2Decoder::new()
+        .decode_all(data)
+        .map_err(|e| EsError::InvalidStream {
             kind: "MPEG-2",
             message: e.to_string(),
-        }
-    })?;
+        })?;
     Ok(frames
         .into_iter()
         .map(|yuv| DecodedFrame {

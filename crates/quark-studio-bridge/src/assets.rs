@@ -489,7 +489,11 @@ pub fn decode_subtitle_preview_json(
         let pkt = quark_es::spu::encode_image_to_spu(&img_bytes, &cfg)
             .map_err(|e| format!("encode subtitle image: {e}"))?;
         let spu = quark_es::spu::decode_spu_packet(&pkt).map_err(|e| format!("decode SPU: {e}"))?;
-        (script.entries.len(), entry.start_pts_90khz.div_ceil(90), spu)
+        (
+            script.entries.len(),
+            entry.start_pts_90khz.div_ceil(90),
+            spu,
+        )
     } else if ext == "png" || ext == "bmp" {
         let img_bytes =
             fs::read(sub_path).map_err(|e| format!("read {}: {e}", sub_path.display()))?;
