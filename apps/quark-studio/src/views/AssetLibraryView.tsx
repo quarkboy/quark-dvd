@@ -704,6 +704,11 @@ export function AssetLibraryView({
                     </span>
                   </div>
                 )}
+                {subPreview?.maskPreview && (
+                  <small style={{ color: "var(--muted)", fontSize: 11 }}>
+                    Menu HLI mask preview (base SPU alpha is 0 until a button is highlighted).
+                  </small>
+                )}
               </div>
             )}
 

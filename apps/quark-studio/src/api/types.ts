@@ -573,6 +573,7 @@ export interface SubtitlePreviewResult {
   colors: [number, number, number, number];
   contrast: [number, number, number, number];
   forced: boolean;
+  maskPreview?: boolean;
   pngDataUrl: string;
 }
 

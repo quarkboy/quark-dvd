@@ -517,7 +517,22 @@ pub fn decode_subtitle_preview_json(
         ));
     };
 
-    let png_bytes = decoded.to_rgba_png_bytes(clut);
+    let has_visible_pixel = decoded.mapped_pixels(None).iter().any(|&v| (v & 15) != 0);
+    let has_mask_pixel = decoded.pixels.iter().any(|&p| p != 0);
+    let mask_preview = !has_visible_pixel && has_mask_pixel;
+    let png_bytes = if mask_preview {
+        let mut preview = decoded.clone();
+        preview.contrast = [15, 15, 15, 0];
+        if preview.colors[0] == preview.colors[1]
+            || preview.colors[1] == preview.colors[2]
+            || preview.colors[0] == preview.colors[2]
+        {
+            preview.colors = [3, 2, 1, 0];
+        }
+        preview.to_rgba_png_bytes(clut)
+    } else {
+        decoded.to_rgba_png_bytes(clut)
+    };
     let data_url = format!("data:image/png;base64,{}", encode_base64(&png_bytes));
     let mut w = JsonWriter::new();
     w.object(|o| {
@@ -531,6 +546,7 @@ pub fn decode_subtitle_preview_json(
         o.field("colors", &decoded.colors[..]);
         o.field("contrast", &decoded.contrast[..]);
         o.field("forced", decoded.forced);
+        o.field("maskPreview", mask_preview);
         o.field("pngDataUrl", data_url.as_str());
     });
     Ok(w.finish())
