@@ -9,7 +9,14 @@ import {
 } from "../api/quark";
 import { OverlayRaster, type ProofFrame } from "../components/OverlayRaster";
 import { basename } from "../domain/paths";
-import { newCue, parseSrt, rasterCue, readRecipe, type Cue } from "../domain/subpictureCues";
+import {
+  newCue,
+  parseAss,
+  parseSrt,
+  rasterCue,
+  readRecipe,
+  type Cue,
+} from "../domain/subpictureCues";
 import { Modal } from "../ui/primitives";
 import "./Subpictures.css";
 
@@ -113,6 +120,8 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
         next = readRecipe(result.cues);
       } else if (/\.srt$/i.test(p)) {
         next = parseSrt(result.content ?? "");
+      } else if (/\.(ass|ssa)$/i.test(p)) {
+        next = parseAss(result.content ?? "");
       } else {
         const doc = JSON.parse(result.content ?? "");
         if (doc.version !== 1) throw Error("Unsupported subpicture source version");
@@ -262,7 +271,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             type="button"
             onClick={() =>
               onBrowse(
-                "Open subtitle source (.srt, .sst, .son, .qspu.json)",
+                "Open subtitle source (.srt, .ass, .ssa, .sst, .son, .qspu.json)",
                 "file",
                 source || ".",
                 (p) => guard.current?.(() => open(p))

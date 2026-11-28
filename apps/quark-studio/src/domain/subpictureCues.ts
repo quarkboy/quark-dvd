@@ -45,6 +45,88 @@ export function parseSrt(text: string): Cue[] {
   });
 }
 
+/** Parses SubStation Alpha (.ssa) and Advanced SubStation Alpha (.ass) dialogue cues. */
+export function parseAss(text: string): Cue[] {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const ticks = (s: string) => {
+    const match = /^(\d+):([0-5]\d):([0-5]\d)[.:](\d{2,3})$/.exec(s.trim());
+    if (!match) throw Error("Invalid ASS/SSA timestamp " + s);
+    const frac = match[4].length === 2 ? +match[4] * 10 : +match[4];
+    return ((+match[1] * 3600 + +match[2] * 60 + +match[3]) * 1000 + frac) * 90;
+  };
+
+  let inEvents = false;
+  let startIdx = 1;
+  let endIdx = 2;
+  let textIdx = 9;
+  const cues: Cue[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(";")) continue;
+    if (/^\[.+\]$/.test(line)) {
+      inEvents = /^\[events\]$/i.test(line);
+      continue;
+    }
+    if (!inEvents) continue;
+
+    if (/^format\s*:/i.test(line)) {
+      const cols = line
+        .slice(line.indexOf(":") + 1)
+        .split(",")
+        .map((c) => c.trim().toLowerCase());
+      const si = cols.indexOf("start");
+      const ei = cols.indexOf("end");
+      const ti = cols.indexOf("text");
+      if (si >= 0) startIdx = si;
+      if (ei >= 0) endIdx = ei;
+      if (ti >= 0) textIdx = ti;
+      continue;
+    }
+
+    if (!/^dialogue\s*:/i.test(line)) continue;
+    const body = line.slice(line.indexOf(":") + 1).trimStart();
+    // Split into `textIdx + 1` fields so commas inside Dialogue text are preserved.
+    const fields: string[] = [];
+    let rest = body;
+    for (let i = 0; i < textIdx; i++) {
+      const comma = rest.indexOf(",");
+      if (comma < 0) break;
+      fields.push(rest.slice(0, comma));
+      rest = rest.slice(comma + 1);
+    }
+    fields.push(rest);
+    if (fields.length <= Math.max(startIdx, endIdx, textIdx)) continue;
+
+    const rawText = fields[textIdx];
+    // Skip ASS vector drawing commands ({\p1}...{\p0}).
+    if (/\{[^}]*\\p[1-9][^}]*\}/i.test(rawText)) continue;
+    const isTopAligned = /\{[^}]*\\an[789]\b[^}]*\}/i.test(rawText);
+    const cleaned = rawText
+      .replace(/\{[^}]*\}/g, "")
+      .replace(/\\[Nn]/g, "\n")
+      .replace(/\\h/g, " ")
+      .trim();
+    if (!cleaned) continue;
+
+    const start = ticks(fields[startIdx]);
+    const end = ticks(fields[endIdx]);
+    if (end <= start) continue;
+    cues.push({
+      ...newCue(start),
+      endTicks: end,
+      y: isTopAligned ? 48 : 380,
+      text: cleaned,
+    });
+  }
+
+  if (!cues.length) {
+    throw Error("No dialogue cues found in ASS/SSA file");
+  }
+  cues.sort((a, b) => a.startTicks - b.startTicks);
+  return cues;
+}
+
 export function readRecipe(input: unknown): Cue[] {
   if (!Array.isArray(input) || !input.length) throw Error("The source contains no cues");
   return input.map((v, i) => {

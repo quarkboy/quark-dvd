@@ -72,7 +72,10 @@ function inferFilters(title: string): DialogFilter[] | undefined {
   }
   if (t.includes("subtitle") || t.includes(".sup") || t.includes(".sst") || t.includes(".son")) {
     return [
-      { name: "DVD Subtitles", extensions: ["sup", "sst", "son", "srt", "png", "bmp"] },
+      {
+        name: "DVD Subtitles",
+        extensions: ["srt", "ass", "ssa", "sup", "sst", "son", "json", "png", "bmp"],
+      },
       { name: "All Files", extensions: ["*"] },
     ];
   }

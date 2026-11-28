@@ -4,8 +4,29 @@ import { createServer } from "vite";
 
 const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false}});
 after(()=>vite.close());
-const {parseSrt,readRecipe}=await vite.ssrLoadModule("/src/domain/subpictureCues.ts");
+const {parseAss,parseSrt,readRecipe}=await vite.ssrLoadModule("/src/domain/subpictureCues.ts");
 const {DEFAULT_PGC_CLUT,ycbcrToCssHex,cssHexToYcbcr,getSchemeColorIndex,getSchemeContrast,setSchemeContrast}=await vite.ssrLoadModule("/src/domain/clut.ts");
+
+test("ASS and SSA import preserves commas, line breaks, timestamps, and top alignment",()=>{
+  const ass=[
+    "[Script Info]",
+    "Title: Test",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Ignored comment",
+    "Dialogue: 0,0:00:01.25,0:00:03.50,Default,,0,0,0,,{\\i1}Hello, world!{\\i0}\\NSecond line",
+    "Dialogue: 0,0:00:04.00,0:00:05.00,Top,,0,0,0,,{\\an8}Sign text",
+    "Dialogue: 0,0:00:05.00,0:00:06.00,Draw,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}",
+  ].join("\n");
+  const cues=parseAss(ass);
+  assert.equal(cues.length,2);
+  assert.equal(cues[0].startTicks,1250*90);
+  assert.equal(cues[0].endTicks,3500*90);
+  assert.equal(cues[0].text,"Hello, world!\nSecond line");
+  assert.equal(cues[0].y,380);
+  assert.equal(cues[1].text,"Sign text");
+  assert.equal(cues[1].y,48);
+});
 
 test("SubRip import preserves multiple lines, milliseconds and editable sources",()=>{
   const cues=parseSrt("\uFEFF1\r\n01:00:00,012 --> 01:00:02,083\r\nOne\r\nTwo\r\n\r\n2\r\n01:00:03,400 --> 01:00:04,050\r\nThree\r\n");
