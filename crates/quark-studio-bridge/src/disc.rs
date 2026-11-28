@@ -439,3 +439,149 @@ pub fn export_ddp_json(
     });
     Ok(w.finish())
 }
+
+/// Mux 2..=9 elementary `.m2v` angle streams into a DVD-compliant interleaved (ILVU) VOB.
+pub fn mux_angles_json(
+    angle_paths: &[std::path::PathBuf],
+    out_path: &Path,
+) -> Result<String, String> {
+    if !(2..=9).contains(&angle_paths.len()) {
+        return Err("Multi-angle ILVU requires between 2 and 9 .m2v angle streams".into());
+    }
+    let mut loaded: Vec<(Vec<u8>, quark_es::mpeg2::Mpeg2VideoInfo)> = Vec::new();
+    for p in angle_paths {
+        let bytes = std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?;
+        let info = quark_es::mpeg2::analyze_mpeg2_video(&bytes)
+            .map_err(|e| format!("analyze {}: {e}", p.display()))?;
+        loaded.push((bytes, info));
+    }
+    let specs: Vec<quark_mux::ilvu::AngleStreamSpec<'_>> = loaded
+        .iter()
+        .enumerate()
+        .map(|(idx, (bytes, info))| quark_mux::ilvu::AngleStreamSpec {
+            angle_nr: (idx + 1) as u8,
+            video_data: bytes,
+            video_info: info.clone(),
+        })
+        .collect();
+    let out = quark_mux::ilvu::mux_multi_angle_vob(&specs)
+        .map_err(|e| format!("mux multi-angle ILVU: {e}"))?;
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
+    }
+    std::fs::write(out_path, &out.vob_bytes)
+        .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("outputPath", out_path.to_string_lossy().as_ref());
+        o.field("angles", specs.len() as u64);
+        o.field("sectors", (out.vob_bytes.len() / 2048) as u64);
+        o.field("nvPacks", out.vobu_sectors.len() as u64);
+        o.field("bytes", out.vob_bytes.len() as u64);
+    });
+    Ok(w.finish())
+}
+
+/// Inject a timed Button-Over-Video (BOV) highlight interval into an existing VOB.
+#[allow(clippy::too_many_arguments)]
+pub fn inject_bov_json(
+    in_vob: &Path,
+    out_vob: &Path,
+    start_ptm: u32,
+    select_end_ptm: Option<u32>,
+    end_ptm: u32,
+    rect: (u16, u16, u16, u16),
+    cmd_src: &str,
+) -> Result<String, String> {
+    let compiled_cmds = quark_vm::script::compile_script(cmd_src, quark_vm::VmDomain::VtsTitle)
+        .map_err(|e| format!("compile BOV command `{cmd_src}`: {e}"))?;
+    let cmd = compiled_cmds.into_iter().next().unwrap_or_default();
+    let sel_end = select_end_ptm.unwrap_or(end_ptm);
+    let hli = quark_spec::vob::Hli {
+        gi: quark_spec::vob::HliGi {
+            hli_ss: 1,
+            hli_s_ptm: start_ptm,
+            hli_e_ptm: end_ptm,
+            btn_se_e_ptm: sel_end,
+            btn_md_groups: 1,
+            btn_group_types: [1, 0, 0],
+            btn_offset: 0,
+            nr_of_buttons: 1,
+            nr_of_numeric_buttons: 1,
+            forced_selected_btn: 1,
+            forced_activated_btn: 0,
+        },
+        color_schemes: [(0x2130_FF00, 0x5120_FF00), (0, 0), (0, 0)],
+        buttons: vec![quark_spec::vob::ButtonInfo {
+            color_scheme: 1,
+            x_start: rect.0,
+            y_start: rect.1,
+            x_end: rect.2,
+            y_end: rect.3,
+            auto_action: false,
+            up: 1,
+            down: 1,
+            left: 1,
+            right: 1,
+            command: cmd,
+        }],
+    };
+    let track = quark_mux::bov::BovTrack {
+        intervals: vec![quark_mux::bov::BovInterval {
+            start_ptm,
+            select_end_ptm: sel_end,
+            end_ptm,
+            hli,
+            spu_stream_idx: 0,
+            spu_packet: Vec::new(),
+        }],
+    };
+    let mut vob_bytes =
+        std::fs::read(in_vob).map_err(|e| format!("read {}: {e}", in_vob.display()))?;
+    let patched = quark_mux::bov::inject_bov_into_vob(&mut vob_bytes, &track)
+        .map_err(|e| format!("inject BOV: {e}"))?;
+    if let Some(parent) = out_vob.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
+    }
+    std::fs::write(out_vob, &vob_bytes).map_err(|e| format!("write {}: {e}", out_vob.display()))?;
+
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("outputPath", out_vob.to_string_lossy().as_ref());
+        o.field("patchedNvPacks", patched as u64);
+        o.field("startPtm", start_ptm);
+        o.field("endPtm", end_ptm);
+    });
+    Ok(w.finish())
+}
+
+/// Validate a 48/96 kHz 16/20/24-bit PCM WAVE file for DVD-Video LPCM compliance and copy/export it.
+pub fn prepare_lpcm_wav_json(input_path: &Path, output_path: &Path) -> Result<String, String> {
+    let bytes =
+        std::fs::read(input_path).map_err(|e| format!("read {}: {e}", input_path.display()))?;
+    let info = quark_es::audio::analyze_wav_lpcm(&bytes)
+        .map_err(|e| format!("WAV is not DVD-Video LPCM compliant: {e}"))?;
+    if input_path != output_path {
+        if let Some(parent) = output_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create output dir: {e}"))?;
+        }
+        std::fs::write(output_path, &bytes)
+            .map_err(|e| format!("write {}: {e}", output_path.display()))?;
+    }
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("outputPath", output_path.to_string_lossy().as_ref());
+        o.field("channels", u64::from(info.channels));
+        o.field("sampleRateHz", u64::from(info.sample_rate_hz));
+        o.field("bitrateKbps", u64::from(info.bitrate_kbps));
+        o.field("bytes", bytes.len() as u64);
+    });
+    Ok(w.finish())
+}

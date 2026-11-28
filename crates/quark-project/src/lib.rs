@@ -178,6 +178,7 @@ pub struct ProjectMenu {
     pub still_time: u8,
     pub forced_selected_btn: u8,
     pub forced_activated_btn: u8,
+    pub display_modes: String,
     pub uop_mask: u32,
     pub video_path: String,
     pub navigation_path: String,
@@ -282,6 +283,7 @@ impl Default for QuarkProject {
                 still_time: 255,
                 forced_selected_btn: 0,
                 forced_activated_btn: 0,
+                display_modes: "single".to_string(),
                 uop_mask: 0,
                 video_path: String::new(),
                 navigation_path: String::new(),
@@ -652,7 +654,7 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},{}{}\"alternateOverlays\":[{}],\"stillTime\":{},\"forcedSelectedBtn\":{},\"forcedActivatedBtn\":{},\"uopMask\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},{}{}\"alternateOverlays\":[{}],\"stillTime\":{},\"forcedSelectedBtn\":{},\"forcedActivatedBtn\":{},\"displayModes\":\"{}\",\"uopMask\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
                 json_escape(&m.id),
                 json_escape(&m.name),
                 json_escape(&m.domain),
@@ -686,6 +688,7 @@ impl QuarkProject {
                 m.still_time,
                 m.forced_selected_btn,
                 m.forced_activated_btn,
+                json_escape(&m.display_modes),
                 m.uop_mask,
                 json_escape(&m.video_path),
                 json_escape(&m.navigation_path),
@@ -1117,6 +1120,7 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                 still_time: m.get_u64("stillTime").unwrap_or(255) as u8,
                 forced_selected_btn: m.get_u64("forcedSelectedBtn").unwrap_or(0) as u8,
                 forced_activated_btn: m.get_u64("forcedActivatedBtn").unwrap_or(0) as u8,
+                display_modes: m.get_str("displayModes").unwrap_or("single").to_string(),
                 uop_mask: m.get_u64("uopMask").unwrap_or(0) as u32,
                 video_path: m.get_str("videoPath").unwrap_or_default().to_string(),
                 navigation_path: m.get_str("navigationPath").unwrap_or_default().to_owned(),
@@ -1790,7 +1794,12 @@ fn compile_menu_spec(
         Some(black[..info.gops[0].end_offset].to_vec())
     };
 
-    let (layout, hli) = menu_navigation(m, domain)?;
+    let frame_height = if standard == VideoStandard::Pal {
+        576
+    } else {
+        480
+    };
+    let (layout, hli) = menu_navigation_for_height(m, domain, frame_height)?;
     let spu_events = menu_spu_events(m, standard)?;
     Ok(MenuSpec {
         layout,
@@ -1818,6 +1827,14 @@ fn compile_menu_spec(
 pub fn menu_navigation(
     m: &ProjectMenu,
     domain: VmDomain,
+) -> Result<(Option<quark_ifo::pgc_layout::PgcLayout>, Option<Hli>), String> {
+    menu_navigation_for_height(m, domain, 480)
+}
+
+fn menu_navigation_for_height(
+    m: &ProjectMenu,
+    domain: VmDomain,
+    frame_height: u16,
 ) -> Result<(Option<quark_ifo::pgc_layout::PgcLayout>, Option<Hli>), String> {
     let mut layout = load_layout(&m.navigation_path)?;
     let imported = layout.is_some();
@@ -1849,11 +1866,21 @@ pub fn menu_navigation(
             command: compile_button_cmd(&b.command, domain)?,
         });
     }
-    if buttons.len() > 36 {
+    let mode_types: Vec<u8> = match m.display_modes.as_str() {
+        "wide_lb" => vec![1, 2],
+        "wide_ps" => vec![1, 4],
+        "wide_lb_ps" => vec![1, 2, 4],
+        _ => vec![1],
+    };
+    let mode_count = mode_types.len();
+    let max_btns = quark_es::menu_modes::max_buttons_for_modes(mode_count);
+    if buttons.len() > max_btns {
         return Err(format!(
-            "menu `{}` has {} buttons, exceeding the DVD-Video hardware maximum of 36",
+            "menu `{}` has {} buttons, exceeding the DVD-Video hardware maximum of {} for {} display mode(s)",
             m.name,
-            buttons.len()
+            buttons.len(),
+            max_btns,
+            mode_count
         ));
     }
     let hli = if buttons.is_empty() {
@@ -1875,14 +1902,53 @@ pub fn menu_navigation(
         } else {
             0
         };
+        let mut group_types = [0u8; 3];
+        for (gi, &ty) in mode_types.iter().enumerate() {
+            group_types[gi] = ty;
+        }
+        let final_buttons = if mode_count == 1 || imported {
+            buttons
+        } else {
+            // DVD-Video hardware players index button group `gi` at `gi * max_btns + bi`
+            // inside the 36-entry `BTN_IT` table (stride 18 for 2 modes, 12 for 3 modes).
+            let mut all = vec![ButtonInfo::default(); 36];
+            for (gi, &ty) in mode_types.iter().enumerate() {
+                for (bi, b) in buttons.iter().enumerate() {
+                    let mut proj = *b;
+                    if ty == 2 {
+                        let (x1, y1, x2, y2) = quark_es::menu_modes::project_rect_16x9_to_letterbox(
+                            b.x_start,
+                            b.y_start,
+                            b.x_end,
+                            b.y_end,
+                            frame_height,
+                        );
+                        proj.x_start = x1;
+                        proj.y_start = y1;
+                        proj.x_end = x2;
+                        proj.y_end = y2;
+                    } else if ty == 4 {
+                        let (x1, y1, x2, y2) = quark_es::menu_modes::project_rect_16x9_to_panscan(
+                            b.x_start, b.y_start, b.x_end, b.y_end,
+                        );
+                        proj.x_start = x1;
+                        proj.y_start = y1;
+                        proj.x_end = x2;
+                        proj.y_end = y2;
+                    }
+                    all[gi * max_btns + bi] = proj;
+                }
+            }
+            all
+        };
         Some(Hli {
             gi: HliGi {
                 hli_ss: 1,
                 hli_s_ptm: 45_000,
                 hli_e_ptm: 0xFFFF_FFFF,
                 btn_se_e_ptm: 0xFFFF_FFFF,
-                btn_md_groups: 1,
-                btn_group_types: [1, 0, 0],
+                btn_md_groups: mode_count as u8,
+                btn_group_types: group_types,
                 btn_offset: 0,
                 nr_of_buttons: btn_count,
                 nr_of_numeric_buttons: btn_count,
@@ -1894,7 +1960,7 @@ pub fn menu_navigation(
                 (m.color_schemes[1][0], m.color_schemes[1][1]),
                 (m.color_schemes[2][0], m.color_schemes[2][1]),
             ],
-            buttons,
+            buttons: final_buttons,
         })
     };
 

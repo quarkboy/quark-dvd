@@ -7,6 +7,7 @@ import { commitChapterEdit, reviewChapterEdit, type ChapterReview } from "../dom
 import { TitleTracks } from "../components/TitleTracks";
 import { ChapterMarks } from "../components/ChapterMarks";
 import { PuoMaskEditor } from "../components/PuoMaskEditor";
+import { AdvancedVobPanel } from "../components/AdvancedVobPanel";
 import { useEffect, useState } from "react";
 import {
   AssetProbe,
@@ -417,6 +418,7 @@ export function TimelineView({
             onChange={(uopMask) => patchTitle(activeTitle.id, { uopMask })}
             title="Title UOP / PUO"
           />
+          <AdvancedVobPanel defaultDir={project.settings.outputDir || "."} onBrowse={onBrowse} />
           {project.titles.length > 1 && (
             <button className="secondary" onClick={() => setRemoveId(activeTitle.id)}>
               Delete title

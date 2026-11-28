@@ -167,4 +167,41 @@ export interface QuarkClient {
     trackPath: "otp" | "ptp";
     mdsPath: string;
   }>;
+  muxAngles(
+    anglePaths: string[],
+    outputPath: string
+  ): Promise<{
+    outputPath: string;
+    angles: number;
+    sectors: number;
+    nvPacks: number;
+    bytes: number;
+  }>;
+  injectBov(req: {
+    inputPath: string;
+    outputPath: string;
+    startPtm: number;
+    selectEndPtm?: number;
+    endPtm: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    command: string;
+  }): Promise<{
+    outputPath: string;
+    patchedNvPacks: number;
+    startPtm: number;
+    endPtm: number;
+  }>;
+  prepareLpcm(
+    inputPath: string,
+    outputPath: string
+  ): Promise<{
+    outputPath: string;
+    channels: number;
+    sampleRateHz: number;
+    bitrateKbps: number;
+    bytes: number;
+  }>;
 }

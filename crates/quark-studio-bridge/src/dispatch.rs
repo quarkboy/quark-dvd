@@ -89,6 +89,41 @@ const COMMANDS: &[(&str, Handler)] = &[
         )
         .map_err(BridgeError::from)
     }),
+    ("mux_angles", |req, _| {
+        let paths: Vec<PathBuf> = req
+            .get_array("anglePaths")
+            .ok_or_else(|| BridgeError::invalid("missing anglePaths array"))?
+            .iter()
+            .filter_map(|v| v.as_str().map(PathBuf::from))
+            .collect();
+        crate::disc::mux_angles_json(&paths, Path::new(req_str(req, "outputPath")?))
+            .map_err(BridgeError::from)
+    }),
+    ("inject_bov", |req, _| {
+        let rect = (
+            req.get_u64("x1").unwrap_or(100) as u16,
+            req.get_u64("y1").unwrap_or(100) as u16,
+            req.get_u64("x2").unwrap_or(300) as u16,
+            req.get_u64("y2").unwrap_or(160) as u16,
+        );
+        crate::disc::inject_bov_json(
+            Path::new(req_str(req, "inputPath")?),
+            Path::new(req_str(req, "outputPath")?),
+            req.get_u64("startPtm").unwrap_or(45_000) as u32,
+            req.get_u64("selectEndPtm").map(|v| v as u32),
+            req.get_u64("endPtm").unwrap_or(450_000) as u32,
+            rect,
+            req.get_str("command").unwrap_or("call_ss_vtsm(3, 1);"),
+        )
+        .map_err(BridgeError::from)
+    }),
+    ("prepare_lpcm", |req, _| {
+        crate::disc::prepare_lpcm_wav_json(
+            Path::new(req_str(req, "inputPath")?),
+            Path::new(req_str(req, "outputPath")?),
+        )
+        .map_err(BridgeError::from)
+    }),
     ("inspect_disc", |req, _| {
         inspect_disc_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
     }),

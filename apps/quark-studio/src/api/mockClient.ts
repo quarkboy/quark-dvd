@@ -406,4 +406,27 @@ export const mockClient: QuarkClient = {
     trackPath: req.trackPath,
     mdsPath: req.mdsPath ?? "",
   }),
+
+  muxAngles: async (anglePaths, outputPath) => ({
+    outputPath,
+    angles: anglePaths.length,
+    sectors: 256,
+    nvPacks: 12,
+    bytes: 256 * 2048,
+  }),
+
+  injectBov: async (req) => ({
+    outputPath: req.outputPath,
+    patchedNvPacks: 8,
+    startPtm: req.startPtm,
+    endPtm: req.endPtm,
+  }),
+
+  prepareLpcm: async (_inputPath, outputPath) => ({
+    outputPath,
+    channels: 2,
+    sampleRateHz: 48000,
+    bitrateKbps: 1536,
+    bytes: 192000,
+  }),
 };

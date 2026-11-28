@@ -268,4 +268,10 @@ export const tauriClient: QuarkClient = {
     callBridge<T>("title_overlay_proof", payload),
 
   exportDdp: (req) => callBridge("export_ddp", req),
+
+  muxAngles: (anglePaths, outputPath) => callBridge("mux_angles", { anglePaths, outputPath }),
+
+  injectBov: (req) => callBridge("inject_bov", req),
+
+  prepareLpcm: (inputPath, outputPath) => callBridge("prepare_lpcm", { inputPath, outputPath }),
 };

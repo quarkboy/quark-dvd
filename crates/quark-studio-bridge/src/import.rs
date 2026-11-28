@@ -262,6 +262,13 @@ fn import_menu_domain(
             still_time: entry.pgc.still_time,
             forced_selected_btn: hli.map_or(0, |h| h.gi.forced_selected_btn),
             forced_activated_btn: hli.map_or(0, |h| h.gi.forced_activated_btn),
+            display_modes: match hli.map(|h| (h.gi.btn_md_groups, h.gi.btn_group_types)) {
+                Some((3, _)) => "wide_lb_ps",
+                Some((2, [_, 4, _])) => "wide_ps",
+                Some((2, _)) => "wide_lb",
+                _ => "single",
+            }
+            .to_string(),
             uop_mask: entry.pgc.prohibited_ops.0,
             video_path,
             navigation_path,

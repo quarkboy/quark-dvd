@@ -1,11 +1,18 @@
 import { useState } from "react";
-import { encodeAudio, type QuarkProject } from "../api/quark";
+import { encodeAudio, quark, type QuarkProject } from "../api/quark";
 import { basename, replaceExt } from "../domain/paths";
 import { useProject } from "../state/ProjectContext";
 import "./AudioEncoderView.css";
 
-type Format = "ac3" | "mp2";
-type EncodeResult = Awaited<ReturnType<typeof encodeAudio>>;
+type Format = "ac3" | "mp2" | "lpcm";
+type EncodeResult = {
+  outputPath: string;
+  channels: number;
+  bitrateKbps: number;
+  sampleRateHz?: number;
+  samples?: number;
+  bytes: number;
+};
 
 interface Props {
   project: QuarkProject;
@@ -30,7 +37,8 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
   const [result, setResult] = useState<EncodeResult>();
   const [error, setError] = useState("");
 
-  const output = destination ?? (source ? replaceExt(source, format) : "");
+  const ext = format === "lpcm" ? "wav" : format;
+  const output = destination ?? (source ? replaceExt(source, ext) : "");
   const hasAsset = !!result && project.assets.some((a) => a.path === result.outputPath);
 
   function reset() {
@@ -41,19 +49,24 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
   function changeFormat(next: Format) {
     setFormat(next);
     setBitrate("");
-    setDestination(destination ? replaceExt(destination, next) : undefined);
+    const nextExt = next === "lpcm" ? "wav" : next;
+    setDestination(destination ? replaceExt(destination, nextExt) : undefined);
     reset();
   }
 
   async function encode() {
     reset();
-    if (!output.toLowerCase().endsWith(`.${format}`)) {
-      setError(`Use a .${format} extension for this output.`);
+    if (!output.toLowerCase().endsWith(`.${ext}`)) {
+      setError(`Use a .${ext} extension for this output.`);
       return;
     }
     setBusy(true);
     try {
-      setResult(await encodeAudio(source, output, bitrate ? Number(bitrate) : undefined));
+      if (format === "lpcm") {
+        setResult(await quark.prepareLpcm(source, output));
+      } else {
+        setResult(await encodeAudio(source, output, bitrate ? Number(bitrate) : undefined));
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -78,8 +91,8 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
             category: "audio",
             probe: {
               kind: "audio",
-              codec: format === "ac3" ? "Ac3" : "Mpeg1",
-              sampleRateHz: 48000,
+              codec: format === "ac3" ? "Ac3" : format === "lpcm" ? "Lpcm" : "Mpeg1",
+              sampleRateHz: result.sampleRateHz ?? 48000,
               channels: result.channels,
               bitrateKbps: result.bitrateKbps,
               compliant: true,
@@ -126,23 +139,30 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
             <select value={format} onChange={(e) => changeFormat(e.target.value as Format)}>
               <option value="ac3">AC-3</option>
               <option value="mp2">MPEG-1 Layer II (MP2)</option>
+              <option value="lpcm">LPCM (Lossless DVD WAV)</option>
             </select>
           </label>
           <label>
             Bitrate
             <select
+              disabled={format === "lpcm"}
               value={bitrate}
               onChange={(e) => {
                 setBitrate(e.target.value);
                 reset();
               }}
             >
-              <option value="">Automatic by channel count</option>
-              {(format === "ac3" ? AC3_BITRATES : MP2_BITRATES).map((n) => (
-                <option key={n} value={n}>
-                  {n} kb/s
-                </option>
-              ))}
+              <option value="">
+                {format === "lpcm"
+                  ? "Uncompressed PCM (≤ 6144 kb/s)"
+                  : "Automatic by channel count"}
+              </option>
+              {format !== "lpcm" &&
+                (format === "ac3" ? AC3_BITRATES : MP2_BITRATES).map((n) => (
+                  <option key={n} value={n}>
+                    {n} kb/s
+                  </option>
+                ))}
             </select>
           </label>
         </div>
@@ -150,7 +170,9 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
         <small>
           {format === "ac3"
             ? "Mono, stereo, or 5.1. Surround WAV files must include speaker assignments."
-            : "Mono or stereo. For an NTSC title, include an AC-3 or LPCM track as well."}
+            : format === "lpcm"
+              ? "Validates 48/96 kHz, 16/20/24-bit PCM WAV for lossless DVD-Video LPCM muxing."
+              : "Mono or stereo. For an NTSC title, include an AC-3 or LPCM track as well."}
         </small>
 
         <label htmlFor="audio-output">Output file</label>
@@ -158,7 +180,7 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
           <input
             id="audio-output"
             value={output}
-            placeholder={`Soundtrack.${format}`}
+            placeholder={`Soundtrack.${ext}`}
             onChange={(e) => {
               setDestination(e.target.value);
               reset();

@@ -1898,6 +1898,31 @@ export function MenuDesignerView({
                     </label>
                   </div>
 
+                  <label>
+                    Display Mode Button Groups (16:9 / 4:3 Projection)
+                    <select
+                      style={{ width: "100%", marginTop: 3 }}
+                      value={activeProjMenu.displayModes ?? "single"}
+                      onChange={(e) =>
+                        patchProjMenu({
+                          displayModes: e.target.value as
+                            "single" | "wide_lb" | "wide_ps" | "wide_lb_ps",
+                        })
+                      }
+                    >
+                      <option value="single">Single Mode (up to 36 buttons)</option>
+                      <option value="wide_lb">
+                        2-Mode: 16:9 Wide + 4:3 Letterbox (up to 18 buttons)
+                      </option>
+                      <option value="wide_ps">
+                        2-Mode: 16:9 Wide + 4:3 Pan &amp; Scan (up to 18 buttons)
+                      </option>
+                      <option value="wide_lb_ps">
+                        3-Mode: 16:9 Wide + 4:3 LB + 4:3 P&amp;S (up to 12 buttons)
+                      </option>
+                    </select>
+                  </label>
+
                   <div>
                     <div className="section-label">Menu video (.m2v)</div>
                     <p>

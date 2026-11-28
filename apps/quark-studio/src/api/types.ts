@@ -258,6 +258,7 @@ export interface ProjectMenu {
   stillTime: number;
   forcedSelectedBtn?: number;
   forcedActivatedBtn?: number;
+  displayModes?: "single" | "wide_lb" | "wide_ps" | "wide_lb_ps";
   uopMask?: number;
   videoPath: string;
   navigationPath?: string;
