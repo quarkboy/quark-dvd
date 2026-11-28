@@ -26,6 +26,18 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "AudioVideo",
+    "shortDescription": "Open-source pure-Rust DVD-Video authoring studio",
+    "longDescription": "Quark DVD Studio is a cross-platform, pure-Rust DVD-Video authoring studio with MPEG-2 encoding/playback, audio encoding, subtitle preparation, menu design, VM debugging, and compliance verification.",
+    "license": "GPL-3.0-or-later",
+    "homepage": "https://github.com/quarkboy/quark-dvd",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
     "resources": {
       "../../../templates/01_feature_film_ntsc/project.quark.json": "templates/01_feature_film_ntsc/project.quark.json",
       "../../../templates/02_feature_film_pal/project.quark.json": "templates/02_feature_film_pal/project.quark.json",

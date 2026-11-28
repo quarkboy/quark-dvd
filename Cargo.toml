@@ -22,6 +22,8 @@ exclude = ["apps/quark-studio/src-tauri"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/quarkboy/quark-dvd"
+homepage = "https://github.com/quarkboy/quark-dvd"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

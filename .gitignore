@@ -27,5 +27,9 @@ heenc/
 sample_videos/
 test_isos/
 demo-disc/
+dvdlabpro-gui/
+CODEBASE-REVIEW.md
+STUDIO-USABILITY-REVIEW.html
+STUDIO-WORKSPACE-PROTOTYPE.html
 .bench_tmp/
 *:Zone.Identifier

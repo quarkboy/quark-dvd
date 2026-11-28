@@ -30,7 +30,18 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
 - **`crates/quark-cli`** — Cross-platform `quark` CLI (`encode-video`, `decode-video`, `build`, `inspect`, `verify`, `probe`, `mux`, `demux`, `build-iso`, `export-ddp`, `vm-sim`, etc.).
 
 ### Desktop Studio
-- **`apps/quark-studio`** — Tauri v2 + React + TypeScript desktop authoring studio featuring a live Navigation Graph, Asset Library, **MPEG-2 Encoder** (interactive 8×8 custom quantization matrix editor, variable open/closed GOPs, cleanup filter pipeline, Line-21 CC tools, and runtime tool setup), **Audio Encoder** (AC-3 / MP2), **Subpicture Preparation** (`.srt`/`.sst`/`.son`/`.qspu.json` → `.sup` with CLUT proofing), Menu & SPU Designer, Titles & Chapters timeline, **Import Disc** (`.iso` / `VIDEO_TS` → editable project + demuxed assets), bundled **Templates**, Build & Test, VM Debugger, and P-STD Verifier.
+- **`apps/quark-studio`** — Tauri v2 + React + TypeScript desktop authoring studio featuring a live Navigation Graph, folder-organized Asset Library with frame-accurate MPEG-2 playback and multi-format previews, **MPEG-2 Encoder** (interactive 8×8 custom quantization matrix editor, variable open/closed GOPs, cleanup filter pipeline, Line-21 CC tools, and runtime tool setup), **Audio Encoder** (AC-3 / MP2 / lossless LPCM), **Subpicture Preparation** (`.srt`/`.ass`/`.ssa`/`.sup`/`.sst`/`.son`/`.qspu.json` → `.sup` with CLUT proofing), Menu & SPU Designer, Titles & Chapters timeline, **Import Disc** (`.iso` / `VIDEO_TS` → editable project + demuxed assets), bundled **Templates**, Build & Test, VM Debugger, and P-STD Verifier.
+
+## Downloads & Installation
+
+Prebuilt binaries for **Windows** (`.exe` / `.msi`), **macOS** (Apple Silicon & Intel `.dmg`), **Linux** (x64 & ARM64 `.AppImage`, `.deb`, `.rpm`), and the standalone **`quark` CLI** are published on the [GitHub Releases](https://github.com/quarkboy/quark-dvd/releases) page whenever a new version tag is pushed.
+
+> **Note on unsigned builds:** Release binaries are currently unsigned.
+> - **Windows:** SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway** to proceed.
+> - **macOS:** Gatekeeper may warn that the app cannot be verified — right-click the app and choose **Open**, or run:
+>   ```bash
+>   xattr -cr "/Applications/Quark DVD Studio.app"
+>   ```
 
 ## Quick Start
 
