@@ -154,6 +154,10 @@ export function normalizeProject(raw: unknown): QuarkProject {
               ? t.chapters.map((c) => ({ ...c }))
               : [{ name: "Chapter 1", gopIndex: 0 }],
           clut: Array.isArray(t.clut) && t.clut.length === 16 ? [...t.clut] : [...DEFAULT_PGC_CLUT],
+          originalClut:
+            Array.isArray(t.originalClut) && t.originalClut.length === 16
+              ? [...t.originalClut]
+              : undefined,
         };
       }),
     };

@@ -110,6 +110,11 @@ export function TimelineView({
   const activeTitle = project.titles.find((t) => t.id === selectedTitleId) ?? project.titles[0];
   const titleClut =
     activeTitle?.clut && activeTitle.clut.length === 16 ? activeTitle.clut : DEFAULT_PGC_CLUT;
+  const originalClut =
+    activeTitle?.originalClut && activeTitle.originalClut.length === 16
+      ? activeTitle.originalClut
+      : undefined;
+  const isClutModified = !!originalClut && originalClut.some((v, i) => v !== titleClut[i]);
   const activeSubTrack =
     activeTitle?.subtitleTracks[selectedSubTrackIdx] ?? activeTitle?.subtitleTracks[0];
   const frameWidth = 720;
@@ -811,11 +816,24 @@ export function TimelineView({
                       style={{ fontSize: 11 }}
                       value=""
                       onChange={(e) => {
+                        if (e.target.value === "__original__" && originalClut) {
+                          patchTitle(activeTitle.id, { clut: [...originalClut] });
+                          return;
+                        }
                         const preset = SUBTITLE_CLUT_PRESETS[e.target.value];
-                        if (preset) patchTitle(activeTitle.id, { clut: [...preset] });
+                        if (preset) {
+                          patchTitle(activeTitle.id, {
+                            clut: [...preset],
+                            originalClut: originalClut ?? [...titleClut],
+                          });
+                        }
                       }}
                     >
                       <option value="">Apply Preset…</option>
+                      {originalClut && <option value="__original__">Original Palette</option>}
+                      {originalClut && (
+                        <option value="__original__">Original Palette</option>
+                      )}
                       {Object.keys(SUBTITLE_CLUT_PRESETS).map((k) => (
                         <option key={k} value={k}>
                           {k}
@@ -872,7 +890,10 @@ export function TimelineView({
                       onChange={(e) => {
                         const next = [...titleClut];
                         next[selectedClutIdx] = cssHexToYcbcr(e.target.value);
-                        patchTitle(activeTitle.id, { clut: next });
+                        patchTitle(activeTitle.id, {
+                          clut: next,
+                          originalClut: originalClut ?? [...titleClut],
+                        });
                       }}
                       style={{
                         width: 38,
@@ -899,9 +920,24 @@ export function TimelineView({
                     <button
                       className="secondary"
                       style={{ fontSize: 11 }}
-                      onClick={() => patchTitle(activeTitle.id, { clut: [...DEFAULT_PGC_CLUT] })}
+                      disabled={originalClut ? !isClutModified : false}
+                      title={
+                        originalClut
+                          ? "Restore the title's original palette before preset or color edits"
+                          : "Reset palette to standard DVD default"
+                      }
+                      onClick={() => {
+                        if (originalClut) {
+                          patchTitle(activeTitle.id, { clut: [...originalClut] });
+                        } else {
+                          patchTitle(activeTitle.id, {
+                            clut: [...DEFAULT_PGC_CLUT],
+                            originalClut: [...titleClut],
+                          });
+                        }
+                      }}
                     >
-                      Reset
+                      {originalClut ? "Restore Original" : "Reset"}
                     </button>
                   </div>
 

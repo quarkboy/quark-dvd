@@ -302,6 +302,7 @@ export interface ProjectTitle {
   subtitleTracks: TrackRef[];
   chapters: NamedChapter[];
   clut?: number[];
+  originalClut?: number[];
   preScript: string;
   postScript: string;
   uopMask?: number;
