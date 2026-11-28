@@ -33,6 +33,22 @@ function frameTimecode(frame: number | undefined, fps: number) {
     .join(":");
 }
 
+function gopForPtsMs(starts: number[], fps: number, ptsMs: number): number {
+  if (starts.length === 0 || fps <= 0 || ptsMs <= 0) return 0;
+  const targetFrame = (ptsMs / 1000) * fps;
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= targetFrame) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo + 1 < starts.length && starts[lo + 1] - targetFrame < targetFrame - starts[lo]) {
+    return lo + 1;
+  }
+  return lo;
+}
+
 const SUBTITLE_CLUT_PRESETS: Record<string, number[]> = {
   "Standard (White + Outline)": [...DEFAULT_PGC_CLUT],
   "Cinema Yellow": [0x00108080, 0x00d29210, 0x00eb8080, 0x00408080, ...DEFAULT_PGC_CLUT.slice(4)],
@@ -192,6 +208,22 @@ export function TimelineView({
       cancelled = true;
     };
   }, [activeSubTrack?.path, subEventIdx, showSubOverlay, titleClut, visible, section]);
+
+  // Seek the video I-frame preview to the GOP where the active subtitle event appears
+  useEffect(() => {
+    if (!visible || section !== "tracks" || !showSubOverlay || !source || !index) return;
+    if (subPreview?.ptsMs === undefined) return;
+    setPreviewGop(gopForPtsMs(index.starts, index.fps, subPreview.ptsMs));
+  }, [
+    visible,
+    section,
+    showSubOverlay,
+    source,
+    index,
+    subPreview?.ptsMs,
+    subPreview?.eventIndex,
+    setPreviewGop,
+  ]);
 
   const patchTitle = (id: string, partial: Partial<ProjectTitle>) =>
     onChangeProject({
