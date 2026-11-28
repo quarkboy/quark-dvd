@@ -175,6 +175,7 @@ function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
         <label>
           Graphed VOB set
           <select
+            title="Select which VOB file set's bitrate and buffer timeline to plot"
             value={timeline.label}
             onChange={(e) => {
               setSelected(e.target.value);
@@ -495,6 +496,7 @@ export function VerifierView({ discPath }: { discPath: string }) {
           <label>
             Scan{" "}
             <select
+              title="Full disc scans every VOB pack for bitrate and buffer issues; Structure checks IFO tables and menu starts quickly"
               disabled={running}
               value={deep ? "full" : "structure"}
               onChange={(e) => {

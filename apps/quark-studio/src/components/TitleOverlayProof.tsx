@@ -83,6 +83,7 @@ export function TitleOverlayProof({
             Title time (ms)
             <input
               type="number"
+              title="Playback timestamp in milliseconds to simulate and render the subtitle track at"
               min={0}
               value={ms}
               onChange={(e) => {
@@ -117,6 +118,7 @@ export function TitleOverlayProof({
           <label>
             Compare with disc
             <input
+              title="Optional path to a built .iso or VIDEO_TS folder to verify the muxed subtitle matches pixel-for-pixel"
               value={disc}
               placeholder="Optional ISO or VIDEO_TS path"
               onChange={(e) => {

@@ -29,8 +29,13 @@ export function OverlayRaster({
   const [native, setNative] = useState(false);
   return (
     <div className="overlay-raster">
-      <label>
-        <input type="checkbox" checked={native} onChange={(e) => setNative(e.target.checked)} />{" "}
+      <label title="Display the DVD overlay at exact 1:1 native pixels instead of scaling to fit">
+        <input
+          type="checkbox"
+          title="Display the DVD overlay at exact 1:1 native pixels instead of scaling to fit"
+          checked={native}
+          onChange={(e) => setNative(e.target.checked)}
+        />{" "}
         Native size (1:1)
       </label>
       <div className="overlay-scroll">

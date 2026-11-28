@@ -239,6 +239,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             <label>
               Editable source file
               <input
+                title="Path to save your editable subtitle cues as a .qspu.json file"
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
                 placeholder="subtitles.qspu.json"
@@ -295,6 +296,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
           <label>
             Editable source file
             <input
+              title="File path for saving and reopening editable subtitle cues (.qspu.json)"
               value={source}
               placeholder="subtitles.qspu.json"
               onChange={(e) => setSource(e.target.value)}
@@ -359,6 +361,11 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                   {k === "startTicks" ? "Start" : "End"} (ms)
                   <input
                     type="number"
+                    title={
+                      k === "startTicks"
+                        ? "When this subtitle appears in milliseconds from the start of the title"
+                        : "When this subtitle disappears in milliseconds from the start of the title"
+                    }
                     min={0}
                     step="any"
                     value={cue[k] / 90}
@@ -377,9 +384,10 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                   />
                 </label>
               ))}
-              <label>
+              <label title="Show this cue even when the viewer has subtitles turned off (used for foreign signs or dialogue)">
                 <input
                   type="checkbox"
+                  title="Show this cue even when the viewer has subtitles turned off (used for foreign signs or dialogue)"
                   checked={cue.forced}
                   onChange={(e) => change({ forced: e.target.checked })}
                 />
@@ -400,6 +408,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                 </button>
               )}
               <textarea
+                title="Text rendered into a DVD subpicture graphic for this cue (long lines wrap automatically)"
                 value={cue.text}
                 disabled={!!cue.image || !!cue.pixels}
                 placeholder={
@@ -416,6 +425,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
               <label>
                 Bitmap artwork
                 <input
+                  title="Optional pre-rendered PNG or BMP image to use instead of rasterized text for this cue"
                   placeholder="Optional PNG or BMP"
                   value={cue.image}
                   onChange={(e) => change({ image: e.target.value })}
@@ -439,6 +449,13 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                   {k === "fontSize" ? "Text size (px)" : `${k.toUpperCase()} (px)`}
                   <input
                     type="number"
+                    title={
+                      k === "x"
+                        ? "Horizontal margin/position in pixels on the 720-px DVD frame"
+                        : k === "y"
+                          ? "Vertical position in pixels from the top of the DVD frame"
+                          : "Font height in pixels for rasterized subtitle text"
+                    }
                     min={0}
                     value={cue[k]}
                     onChange={(e) => {
@@ -452,6 +469,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                 Outline (px)
                 <input
                   type="number"
+                  title="Dark border thickness around text in pixels for readability over bright video (0 = no outline)"
                   min={0}
                   max={8}
                   value={cue.outlineWidth ?? 3}
@@ -469,6 +487,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
               <label>
                 Font family
                 <select
+                  title="Font typeface used when rendering text cues to DVD subpicture bitmaps"
                   value={cue.fontFamily ?? "sans-serif"}
                   onChange={(e) => change({ fontFamily: e.target.value })}
                 >
@@ -486,6 +505,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
               <label>
                 Weight
                 <select
+                  title="Text thickness (Bold is easier to read on interlaced TVs)"
                   value={cue.fontWeight ?? "bold"}
                   onChange={(e) => change({ fontWeight: e.target.value as "bold" | "normal" })}
                 >
@@ -493,9 +513,13 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                   <option value="normal">Normal</option>
                 </select>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <label
+                title="Render this cue's text in italics"
+                style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              >
                 <input
                   type="checkbox"
+                  title="Render this cue's text in italics"
                   checked={Boolean(cue.italic)}
                   onChange={(e) => change({ italic: e.target.checked })}
                 />
@@ -508,6 +532,11 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                 <label key={k}>
                   {k === "colors" ? "Palette indices" : "Opacity"} (codes 3, 2, 1, 0)
                   <input
+                    title={
+                      k === "colors"
+                        ? "Four hex digits (0–F) mapping SPU pixel codes 3, 2, 1, 0 to entries in the Title's 16-color palette"
+                        : "Four hex digits (0=transparent to F=opaque) setting visibility for SPU pixel codes 3, 2, 1, 0"
+                    }
                     maxLength={4}
                     value={cue[k]}
                     onChange={(e) => change({ [k]: e.target.value })}
@@ -570,6 +599,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
           <label>
             Destination and proof palette
             <select
+              title="Choose which title's color palette to preview with and optionally attach the prepared .sup track to"
               value={title}
               onChange={(e) => {
                 setTitle(e.target.value);
@@ -588,6 +618,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             Proof time (ms)
             <input
               type="number"
+              title="Playback time in milliseconds to preview the encoded subtitle cue"
               step="any"
               min={0}
               value={time}
@@ -618,6 +649,7 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
             Prepared .sup file
             <input
               style={{ width: "100%" }}
+              title="Output path for the DVD-ready binary .sup subtitle stream"
               value={output}
               onChange={(e) => setOutput(e.target.value)}
               placeholder="/project/assets/subtitles.sup"

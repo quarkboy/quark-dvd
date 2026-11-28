@@ -57,6 +57,7 @@ export function NumberField({
     <input
       type="number"
       className="mono"
+      title={ariaLabel}
       value={binding.draft}
       min={min}
       max={max}
@@ -88,6 +89,7 @@ export function PathPicker({
     <div className="path-picker">
       <input
         className="mono"
+        title={ariaLabel || placeholder}
         value={value}
         placeholder={placeholder}
         disabled={disabled}

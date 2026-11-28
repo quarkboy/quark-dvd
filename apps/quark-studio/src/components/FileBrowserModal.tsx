@@ -53,6 +53,7 @@ export function FileBrowserModal({ title, initialPath, mode, onSelect, onClose }
           className="mono"
           style={{ flex: 1 }}
           aria-label="Directory path"
+          title="Current folder path — type a path and press Enter to jump directly"
           value={pathInput}
           onChange={(e) => setPathInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && navigate(pathInput)}

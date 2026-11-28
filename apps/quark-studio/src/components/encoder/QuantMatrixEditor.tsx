@@ -103,6 +103,7 @@ function MatrixGrid({
           <textarea
             rows={3}
             className="mono"
+            title="Paste 64 integers (1–255) in row-major order to fill this 8×8 quantization matrix"
             style={{ fontSize: 11 }}
             placeholder="Paste 64 integers (raster order, space/newline/comma separated)…"
             value={pasteText}
@@ -138,6 +139,7 @@ function MatrixGrid({
             <input
               key={idx}
               type="number"
+              title={`Quantization weight [${Math.floor(idx / 8)},${idx % 8}] (1–255; lower keeps more high-frequency detail)`}
               min={1}
               max={255}
               value={val}
@@ -251,7 +253,11 @@ export function QuantMatrixEditor({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <select value={matrixPreset} onChange={(e) => onSelectPreset(e.target.value)}>
+          <select
+            title="Built-in DVD quantization matrix preset controlling how fine detail vs compression is balanced"
+            value={matrixPreset}
+            onChange={(e) => onSelectPreset(e.target.value)}
+          >
             {options.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.label}
@@ -260,6 +266,7 @@ export function QuantMatrixEditor({
           </select>
 
           <label
+            title="Unlock the 8×8 grids below to edit quantization weights manually"
             style={{
               display: "flex",
               alignItems: "center",
@@ -270,6 +277,7 @@ export function QuantMatrixEditor({
           >
             <input
               type="checkbox"
+              title="Unlock the 8×8 grids below to edit quantization weights manually"
               checked={useCustomMatrix}
               onChange={(e) => onToggleCustom(e.target.checked)}
             />

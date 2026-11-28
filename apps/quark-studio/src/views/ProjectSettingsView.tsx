@@ -68,6 +68,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Project Name (Studio Only)
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Display name for this project inside Quark Studio (not written to the disc)"
                 value={project.meta.name}
                 onChange={(e) => patchMeta({ name: e.target.value })}
               />
@@ -76,6 +77,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Volume ID (ISO 9660 / UDF 1.02)
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Disc label shown by computer file browsers and some DVD players (uppercase letters, digits, underscores)"
                 value={project.settings.volumeId}
                 onChange={(e) => patchSettings({ volumeId: e.target.value })}
               />
@@ -84,6 +86,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Default Language
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Two-letter ISO 639-1 language code used by default for new menus and tracks (e.g. en, ja, fr, es)"
                 maxLength={2}
                 value={project.settings.defaultLanguage}
                 onChange={(e) => patchSettings({ defaultLanguage: e.target.value.toLowerCase() })}
@@ -97,6 +100,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               TV Standard
               <select
                 style={{ width: "100%", marginTop: 3 }}
+                title="Video broadcast system for the disc: NTSC (29.97 fps, North America/Japan) or PAL (25 fps, Europe/Australia)"
                 value={project.settings.standard}
                 onChange={(e) => patchSettings({ standard: e.target.value as "NTSC" | "PAL" })}
               >
@@ -108,6 +112,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Aspect Ratio
               <select
                 style={{ width: "100%", marginTop: 3 }}
+                title="Default display shape for titles and menus: 16:9 widescreen or classic 4:3"
                 value={project.settings.aspect}
                 onChange={(e) => patchSettings({ aspect: e.target.value as "16:9" | "4:3" })}
               >
@@ -119,6 +124,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Target Media
               <select
                 style={{ width: "100%", marginTop: 3 }}
+                title="Disc capacity used for bitrate planning and size warnings: single-layer DVD-5 (4.7 GB) or dual-layer DVD-9 (8.5 GB)"
                 value={project.settings.targetMedia}
                 onChange={(e) =>
                   patchSettings({ targetMedia: e.target.value as "DVD-5" | "DVD-9" })
@@ -147,6 +153,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Author
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Creator or studio name stored in the project file"
                 value={project.meta.author}
                 onChange={(e) => patchMeta({ author: e.target.value })}
               />
@@ -155,6 +162,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Provider ID (IFO Header)
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Up to 32-character publisher or studio tag written into VIDEO_TS.IFO"
                 maxLength={32}
                 value={project.settings.providerId}
                 onChange={(e) => patchSettings({ providerId: e.target.value })}
@@ -165,6 +173,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Description (Studio Only)
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Short summary or release note kept in the project file"
                 value={project.meta.description}
                 onChange={(e) => patchMeta({ description: e.target.value })}
                 placeholder="Release notes, mastering batch, etc."
@@ -176,6 +185,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
             <textarea
               rows={2}
               style={{ width: "100%", marginTop: 3 }}
+              title="Free-form authoring notes saved only in this Studio project"
               value={project.meta.notes}
               onChange={(e) => patchMeta({ notes: e.target.value })}
               placeholder="Internal authoring notes…"
@@ -262,10 +272,12 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 return (
                   <label
                     key={bit}
+                    title={`Allow playback on DVD players in ${label}`}
                     style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}
                   >
                     <input
                       type="checkbox"
+                      title={`Allow playback on DVD players in ${label}`}
                       checked={allowed}
                       onChange={(e) => {
                         const next = e.target.checked ? mask & ~(1 << bit) : mask | (1 << bit);
@@ -286,6 +298,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 type="number"
                 min={1}
                 max={99}
+                title="Total number of discs in a multi-disc box set (1 for a standalone disc)"
                 style={{ width: "100%", marginTop: 3 }}
                 value={project.settings.nbrOfVolumes ?? 1}
                 onChange={(e) =>
@@ -301,6 +314,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 type="number"
                 min={1}
                 max={project.settings.nbrOfVolumes ?? 1}
+                title="Which disc number this is inside a multi-disc set"
                 style={{ width: "100%", marginTop: 3 }}
                 value={project.settings.volumeNumber ?? 1}
                 onChange={(e) =>
@@ -314,6 +328,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Disc Side
               <select
                 style={{ width: "100%", marginTop: 3 }}
+                title="Side identifier for double-sided DVDs (Side A for standard single-sided discs)"
                 value={project.settings.discSide ?? 1}
                 onChange={(e) => patchSettings({ discSide: Number(e.target.value) })}
               >
@@ -325,6 +340,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               Parental Country (PTL_MAIT)
               <select
                 style={{ width: "100%", marginTop: 3 }}
+                title="Country rating table written for DVD parental lock controls (only needed if titles have parental ratings)"
                 value={project.settings.parentalCountry ?? ""}
                 onChange={(e) => patchSettings({ parentalCountry: e.target.value })}
               >
@@ -342,17 +358,25 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
 
           {project.settings.aspect === "16:9" && (
             <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <label
+                title="Allow 4:3 TVs to show widescreen video with black bars top and bottom"
+                style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              >
                 <input
                   type="checkbox"
+                  title="Allow 4:3 TVs to show widescreen video with black bars top and bottom"
                   checked={project.settings.permitLetterbox ?? true}
                   onChange={(e) => patchSettings({ permitLetterbox: e.target.checked })}
                 />
                 <span>Permit 4:3 Letterbox (V_ATR)</span>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <label
+                title="Allow 4:3 TVs to crop the sides of widescreen video to fill the screen"
+                style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+              >
                 <input
                   type="checkbox"
+                  title="Allow 4:3 TVs to crop the sides of widescreen video to fill the screen"
                   checked={project.settings.permitPanScan ?? false}
                   onChange={(e) => patchSettings({ permitPanScan: e.target.checked })}
                 />
@@ -390,6 +414,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
             JACKET_P Folder (Optional DVD-Video Stills)
             <div className="path-field" style={{ marginTop: 3 }}>
               <input
+                title="Optional folder containing DVD Jacket Picture cover stills (J00___5L/M/S.MP2) shown when stopped on supported players"
                 value={project.settings.jacketPDir ?? ""}
                 onChange={(e) => patchSettings({ jacketPDir: e.target.value })}
                 placeholder="Optional folder with J00___5L/M/S.MP2"
@@ -414,6 +439,7 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
             DVD-ROM Hybrid Folder (Optional Bonus Files)
             <div className="path-field" style={{ marginTop: 3 }}>
               <input
+                title="Optional folder of computer-accessible bonus files (PDFs, wallpapers, extras) added to the disc root"
                 value={project.settings.dvdRomDir ?? ""}
                 onChange={(e) => patchSettings({ dvdRomDir: e.target.value })}
                 placeholder="Optional PC/Mac bonus files folder"

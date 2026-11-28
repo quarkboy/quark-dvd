@@ -301,12 +301,14 @@ export function AssetLibraryView({
             <input
               type="search"
               aria-label="Search assets"
+              title="Filter library assets by filename, path, format, or assigned title/menu"
               placeholder="Search assets or destinations"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
             <select
               aria-label="Asset type"
+              title="Show only assets in the selected media category"
               value={filter}
               onChange={(e) => setFilter(e.target.value as typeof filter)}
             >
@@ -379,6 +381,7 @@ export function AssetLibraryView({
             <label>
               Category
               <select
+                title="Change how this asset is categorized in the library"
                 value={selected.category}
                 onChange={(e) => updateCategory(selected.id, e.target.value as AssetCategory)}
               >
@@ -393,7 +396,11 @@ export function AssetLibraryView({
               <div className="assignment">
                 <label>
                   Title destination
-                  <select value={titleId ?? ""} onChange={(e) => onTitle(e.target.value)}>
+                  <select
+                    title="Choose which title will receive this video, audio, or subtitle stream"
+                    value={titleId ?? ""}
+                    onChange={(e) => onTitle(e.target.value)}
+                  >
                     {!title && <option value="">Choose a title</option>}
                     {project.titles.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -414,7 +421,11 @@ export function AssetLibraryView({
               <div className="assignment">
                 <label>
                   Menu destination
-                  <select value={menuId ?? ""} onChange={(e) => onMenu(e.target.value)}>
+                  <select
+                    title="Choose which menu will use this video, background image, or highlight overlay"
+                    value={menuId ?? ""}
+                    onChange={(e) => onMenu(e.target.value)}
+                  >
                     <option value="" disabled>
                       Choose a menu
                     </option>

@@ -207,7 +207,11 @@ export function FlowRoutes({
           {sets.length > 1 && (
             <label>
               Title set
-              <select value={vts} onChange={(e) => filter(Number(e.target.value))}>
+              <select
+                title="Filter the navigation graph to a single Video Title Set (VTS) or show all"
+                value={vts}
+                onChange={(e) => filter(Number(e.target.value))}
+              >
                 <option value={0}>All title sets</option>
                 {sets.map((set) => (
                   <option value={set} key={set}>
@@ -221,6 +225,7 @@ export function FlowRoutes({
             Go to
             <select
               aria-label="Go to location"
+              title="Jump directly to any menu or title node in the disc flow"
               value={current.id}
               onChange={(e) => startTrace(index.nodes.get(e.target.value)!)}
             >

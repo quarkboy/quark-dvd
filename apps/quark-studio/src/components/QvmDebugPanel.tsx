@@ -230,6 +230,7 @@ export function QvmDebugPanel({
       </div>
       <select
         aria-label="Add register watch"
+        title="Add a DVD VM register (GPRM or SPRM) to monitor while stepping through this script"
         value=""
         onChange={(e) => changeWatches([...watches, e.target.value])}
       >
@@ -247,13 +248,19 @@ export function QvmDebugPanel({
       {!handoff && (
         <details>
           <summary>Starting registers</summary>
-          <label>
-            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />{" "}
+          <label title="Continue stepping into target menus or titles when the script executes a jump or call">
+            <input
+              type="checkbox"
+              title="Continue stepping into target menus or titles when the script executes a jump or call"
+              checked={follow}
+              onChange={(e) => setFollow(e.target.checked)}
+            />{" "}
             Follow jumps and links
           </label>
           <label>
             Start from
             <select
+              title="Initialize VM registers from default player values or copy them from the live VM Debugger"
               value={fromPlayer ? "player" : "defaults"}
               onChange={(e) => setFromPlayer(e.target.value === "player")}
             >
@@ -271,6 +278,7 @@ export function QvmDebugPanel({
                     type="text"
                     inputMode="numeric"
                     aria-label={"Initial " + name}
+                    title={`Override starting value for ${name} before stepping (leave blank to inherit)`}
                     placeholder="Inherit"
                     value={initial[name] ?? ""}
                     onChange={(e) => setInitial({ ...initial, [name]: e.target.value })}

@@ -125,6 +125,7 @@ export function ImportDiscDialog({
             <input
               className="mono"
               style={{ flex: 1 }}
+              title="Path to an existing DVD .iso image or VIDEO_TS folder to import into an editable project"
               value={importSource}
               onChange={(e) => changeImportSource(e.target.value)}
               placeholder="Select a .iso file or VIDEO_TS folder…"
@@ -170,6 +171,7 @@ export function ImportDiscDialog({
             <input
               className="mono"
               style={{ flex: 1 }}
+              title="Folder where the imported Quark project file and demuxed media assets will be saved"
               value={importTargetDir}
               onChange={(e) => {
                 setImportTargetCustom(true);

@@ -111,6 +111,7 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
         <div className="audio-path">
           <input
             id="audio-master"
+            title="Path to a 48 kHz (or 96 kHz for LPCM) uncompressed PCM WAV audio file"
             value={source}
             placeholder="48 kHz PCM master"
             onChange={(e) => {
@@ -136,7 +137,11 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
         <div className="audio-options">
           <label>
             Format
-            <select value={format} onChange={(e) => changeFormat(e.target.value as Format)}>
+            <select
+              title="Output DVD audio codec: AC-3 (universal, supports 5.1), MP2 (PAL standard stereo/mono), or LPCM (lossless)"
+              value={format}
+              onChange={(e) => changeFormat(e.target.value as Format)}
+            >
               <option value="ac3">AC-3</option>
               <option value="mp2">MPEG-1 Layer II (MP2)</option>
               <option value="lpcm">LPCM (Lossless DVD WAV)</option>
@@ -145,6 +150,7 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
           <label>
             Bitrate
             <select
+              title="Encoded audio bitrate in kb/s (Automatic picks a standard rate based on mono, stereo, or 5.1 channels)"
               disabled={format === "lpcm"}
               value={bitrate}
               onChange={(e) => {
@@ -179,6 +185,7 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
         <div className="audio-path">
           <input
             id="audio-output"
+            title="Destination file path for the prepared DVD audio stream"
             value={output}
             placeholder={`Soundtrack.${ext}`}
             onChange={(e) => {

@@ -41,7 +41,11 @@ export function TitleEndEditor({
         <>
           <label>
             When playback ends
-            <select value={draft} onChange={(e) => setDraft(e.target.value)}>
+            <select
+              title="Choose which menu or next title the DVD player jumps to when this title finishes playing"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            >
               <option value="" disabled>
                 {current.kind === "default" ? "Disc default" : "Choose a replacement"}
               </option>

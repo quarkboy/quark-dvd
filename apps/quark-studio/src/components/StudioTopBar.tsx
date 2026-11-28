@@ -87,6 +87,7 @@ export function StudioTopBar({
         <div className="path-pill">
           <span className="path-pill-label">Reference disc</span>
           <input
+            title="Path to a reference DVD .iso or VIDEO_TS folder for inspection, verification, or VM testing"
             value={discPathDraft}
             onChange={(e) => onDiscPathDraftChange(e.target.value)}
             onBlur={() => onCommitDiscPath(discPathDraft)}

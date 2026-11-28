@@ -527,6 +527,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           <span style={{ color: "var(--muted)", fontWeight: 600 }}>Saved Presets:</span>
           <select
             style={{ minWidth: 170 }}
+            title="Load a previously saved encoder preset"
             value={selectedSavedId}
             onChange={(e) => {
               const id = e.target.value;
@@ -546,6 +547,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </select>
           <input
             style={{ width: 170 }}
+            title="Name for saving the current encoder settings as a reusable preset"
             placeholder="Preset name (e.g. Series Ep)"
             value={presetNameInput}
             onChange={(e) => setPresetNameInput(e.target.value)}
@@ -591,6 +593,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           <input
             ref={importPresetRef}
             type="file"
+            title="Import encoder presets from a JSON file"
             accept=".json,application/json"
             style={{ display: "none" }}
             onChange={(e) => {
@@ -688,6 +691,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   <input
                     className="mono"
                     style={{ flex: 1, fontSize: 11 }}
+                    title="Optional full path to an ffmpeg executable if it is not on your system PATH"
                     placeholder={tools?.ffmpeg.path || "auto-detect on PATH"}
                     value={customFfmpegPath}
                     onChange={(e) => setCustomFfmpegPath(e.target.value)}
@@ -719,6 +723,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   <input
                     className="mono"
                     style={{ flex: 1, fontSize: 11 }}
+                    title="Optional full path to VapourSynth's vspipe executable for .vpy scripts"
                     placeholder={tools?.vspipe.path || "auto-detect on PATH"}
                     value={customVspipePath}
                     onChange={(e) => setCustomVspipePath(e.target.value)}
@@ -774,6 +779,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <input
                 className="mono"
                 style={{ flex: 1 }}
+                title="Source video file to encode into DVD-compliant MPEG-2 (.mp4, .mkv, .mov, .avi, .vpy, .avs, or raw .y4m)"
                 value={inputPath}
                 onChange={(e) => setInputPath(e.target.value)}
                 placeholder="/path/to/source.mov or source.y4m"
@@ -806,6 +812,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <input
                 className="mono"
                 style={{ flex: 1 }}
+                title="Destination path for the encoded MPEG-2 elementary video stream (.m2v)"
                 value={outputPath}
                 onChange={(e) => setOutputPath(e.target.value)}
                 placeholder="/path/to/output.m2v"
@@ -836,27 +843,48 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         </div>
 
         {/* Essential Format & Bitrate Row */}
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr", gap: 10 }}>
-          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-            <span style={{ color: "var(--muted)" }}>DVD Standard &amp; Cadence</span>
-            <select
-              value={standard}
-              onChange={(e) => {
-                const next = e.target.value as "ntsc" | "pal" | "film";
-                setStandard(next);
-                const cap = next === "ntsc" ? 18 : next === "pal" ? 15 : 12;
-                if (gopSize > cap) setGopSize(cap);
-              }}
-            >
-              <option value="film">NTSC Film (23.976p + 3:2 Pulldown)</option>
-              <option value="ntsc">NTSC (29.97 fps)</option>
-              <option value="pal">PAL (25.00 fps)</option>
-            </select>
-          </label>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1.4fr 1fr 1fr 1fr",
+            gap: 10,
+            alignItems: "start",
+          }}
+        >
+          <div style={{ display: "grid", gap: 3 }}>
+            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+              <span style={{ color: "var(--muted)" }}>DVD Standard &amp; Cadence</span>
+              <select
+                title="Target TV standard and frame rate cadence for the encoded MPEG-2 stream"
+                value={standard}
+                onChange={(e) => {
+                  const next = e.target.value as "ntsc" | "pal" | "film";
+                  setStandard(next);
+                  const cap = next === "ntsc" ? 18 : next === "pal" ? 15 : 12;
+                  if (gopSize > cap) setGopSize(cap);
+                }}
+              >
+                <option value="film">NTSC Film (23.976p + 3:2 Pulldown)</option>
+                <option value="ntsc">NTSC (29.97 fps)</option>
+                <option value="pal">PAL (25.00 fps)</option>
+              </select>
+            </label>
+            <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+              {standard === "film"
+                ? "Encodes 23.976p natively with soft pulldown flags — ~20% sharper for movies and anime."
+                : standard === "ntsc"
+                  ? "Native 29.97 fps for NTSC video, camcorders, and interlaced television."
+                  : "Native 25 fps for PAL regions (Europe, Australia, etc.)."}
+            </div>
+          </div>
 
           <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
             <span style={{ color: "var(--muted)" }}>Display Aspect Ratio</span>
-            <select value={aspect} onChange={(e) => setAspect(e.target.value as "16:9" | "4:3")}>
+            <select
+              title="Playback aspect ratio flag written into the MPEG-2 header (16:9 widescreen or 4:3 standard)"
+              value={aspect}
+              onChange={(e) => setAspect(e.target.value as "16:9" | "4:3")}
+            >
               <option value="16:9">16:9 Anamorphic Widescreen</option>
               <option value="4:3">4:3 Standard</option>
             </select>
@@ -866,6 +894,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <span style={{ color: "var(--muted)" }}>Target Bitrate (kbps)</span>
             <input
               type="number"
+              title="Average video bitrate in kilobits per second — higher values improve quality but take more disc space"
               min={200}
               max={maxBitrateKbps}
               step={100}
@@ -878,17 +907,27 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             />
           </label>
 
-          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-            <span style={{ color: "var(--muted)" }}>Psychovisual Tuning</span>
-            <select
-              value={tune}
-              onChange={(e) => setTune(e.target.value as "standard" | "anime" | "film")}
-            >
-              <option value="standard">Standard (Live Action)</option>
-              <option value="film">Film (35mm Grain)</option>
-              <option value="anime">Anime / Cel-Shaded CG</option>
-            </select>
-          </label>
+          <div style={{ display: "grid", gap: 3 }}>
+            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+              <span style={{ color: "var(--muted)" }}>Psychovisual Tuning</span>
+              <select
+                title="Adjusts quantization and detail retention to match your source material"
+                value={tune}
+                onChange={(e) => setTune(e.target.value as "standard" | "anime" | "film")}
+              >
+                <option value="standard">Standard (Live Action)</option>
+                <option value="film">Film (35mm Grain)</option>
+                <option value="anime">Anime / Cel-Shaded CG</option>
+              </select>
+            </label>
+            <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+              {tune === "film"
+                ? "Preserves fine film grain and subtle shadow texture without smoothing."
+                : tune === "anime"
+                  ? "Keeps sharp ink lines and clean flat color gradients free of ringing."
+                  : "Balanced detail and smoothness for general live-action video."}
+            </div>
+          </div>
         </div>
 
         {/* FFmpeg Input Preprocessing Row (hidden for raw .y4m / .vpy) */}
@@ -916,6 +955,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 ):
               </span>
               <select
+                title="How non-DVD source dimensions are fitted to the DVD frame: Stretch (anamorphic), Letterbox/Pillarbox (add black bars), or Center Crop"
                 value={scaleMode}
                 onChange={(e) => setScaleMode(e.target.value as "stretch" | "letterbox" | "crop")}
               >
@@ -924,9 +964,13 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 <option value="crop">Center Crop (Fill Frame)</option>
               </select>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <label
+              title="Convert HD (Rec. 709) colors to standard-definition DVD (Rec. 601) so colors don't shift slightly red/green on TVs"
+              style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Convert HD (Rec. 709) colors to standard-definition DVD (Rec. 601) so colors don't shift slightly red/green on TVs"
                 checked={bt709ToBt601}
                 onChange={(e) => setBt709ToBt601(e.target.checked)}
               />
@@ -970,28 +1014,48 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </span>
         </summary>
         <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>DVD Resolution</span>
-              <select
-                value={resolution}
-                onChange={(e) =>
-                  setResolution(e.target.value as "full" | "cropped" | "half_d1" | "sif")
-                }
-              >
-                <option value="full">Full D1 (720×{standard === "pal" ? 576 : 480})</option>
-                <option value="cropped">Cropped D1 (704×{standard === "pal" ? 576 : 480})</option>
-                <option value="half_d1">
-                  Half-D1 Long-Play (352×{standard === "pal" ? 576 : 480})
-                </option>
-                <option value="sif">SIF Archival (352×{standard === "pal" ? 288 : 240})</option>
-              </select>
-            </label>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr 1fr",
+              gap: 10,
+              alignItems: "start",
+            }}
+          >
+            <div style={{ display: "grid", gap: 3 }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+                <span style={{ color: "var(--muted)" }}>DVD Resolution</span>
+                <select
+                  title="Encoded pixel dimensions (all four choices are legal DVD-Video resolutions)"
+                  value={resolution}
+                  onChange={(e) =>
+                    setResolution(e.target.value as "full" | "cropped" | "half_d1" | "sif")
+                  }
+                >
+                  <option value="full">Full D1 (720×{standard === "pal" ? 576 : 480})</option>
+                  <option value="cropped">Cropped D1 (704×{standard === "pal" ? 576 : 480})</option>
+                  <option value="half_d1">
+                    Half-D1 Long-Play (352×{standard === "pal" ? 576 : 480})
+                  </option>
+                  <option value="sif">SIF Archival (352×{standard === "pal" ? 288 : 240})</option>
+                </select>
+              </label>
+              <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                {resolution === "full"
+                  ? "Standard full-resolution DVD (best sharpness for normal bitrates)."
+                  : resolution === "cropped"
+                    ? "Exact 4:3/16:9 active broadcast width without 8 px overscan padding."
+                    : resolution === "half_d1"
+                      ? "Ideal for 3–5+ hour discs or VHS transfers at lower bitrates."
+                      : "Quarter-resolution archival mode for ultra-long runtime discs."}
+              </div>
+            </div>
 
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Max Bitrate (kbps, ≤ 9800)</span>
               <input
                 type="number"
+                title="Peak video bitrate ceiling (DVD-Video max is 9800 kbps; leave room for audio and subtitles so total stays under 10.08 Mbps)"
                 min={Math.max(500, targetBitrateKbps)}
                 max={9800}
                 step={100}
@@ -1004,22 +1068,33 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               />
             </label>
 
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>Interlacing / Scan Mode</span>
-              <select
-                value={interlace}
-                onChange={(e) => setInterlace(e.target.value as "progressive" | "tff" | "bff")}
-              >
-                <option value="progressive">Progressive (Zig-Zag Scan)</option>
-                <option value="tff">Interlaced TFF (Field MC + Alt Scan)</option>
-                <option value="bff">Interlaced BFF (DV / Field MC + Alt Scan)</option>
-              </select>
-            </label>
+            <div style={{ display: "grid", gap: 3 }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+                <span style={{ color: "var(--muted)" }}>Interlacing / Scan Mode</span>
+                <select
+                  title="Match how your source frames are structured (progressive vs interlaced field order)"
+                  value={interlace}
+                  onChange={(e) => setInterlace(e.target.value as "progressive" | "tff" | "bff")}
+                >
+                  <option value="progressive">Progressive (Zig-Zag Scan)</option>
+                  <option value="tff">Interlaced TFF (Field MC + Alt Scan)</option>
+                  <option value="bff">Interlaced BFF (DV / Field MC + Alt Scan)</option>
+                </select>
+              </label>
+              <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                {interlace === "progressive"
+                  ? "Best for movies, web video, and deinterlaced sources."
+                  : interlace === "tff"
+                    ? "Top Field First — standard for broadcast TV, VHS captures, and most DVDs."
+                    : "Bottom Field First — standard for MiniDV / Digital8 camcorder footage."}
+              </div>
+            </div>
 
             <div style={{ display: "grid", gap: 4, gridColumn: "1 / -1" }}>
-              <label>
+              <label title="Enforces a strict hardware DVD player buffer model to prevent stuttering on high-motion peaks">
                 <input
                   type="checkbox"
+                  title="Enforces a strict hardware DVD player buffer model to prevent stuttering on high-motion peaks"
                   checked={strictBuffer}
                   onChange={(e) => setStrictBuffer(e.target.checked)}
                 />{" "}
@@ -1031,6 +1106,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                     Reserved disc bandwidth (kb/s){" "}
                     <input
                       type="number"
+                      title="Bandwidth held back from the 10,080 kb/s DVD mux limit for all audio tracks, subtitles, and mux overhead"
                       min={0}
                       max={10079}
                       step={1}
@@ -1052,57 +1128,85 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Analyzes the whole video first, then allocates more bitrate to complex scenes and less to quiet ones"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Analyzes the whole video first, then allocates more bitrate to complex scenes and less to quiet ones"
                 checked={twoPass}
                 onChange={(e) => setTwoPass(e.target.checked)}
               />
               <span>2-Pass VBR Bit Allocation</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Optimizes quantized DCT coefficients for sharper detail at the same bitrate (slightly slower)"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Optimizes quantized DCT coefficients for sharper detail at the same bitrate (slightly slower)"
                 checked={trellis}
                 onChange={(e) => setTrellis(e.target.checked)}
               />
               <span>Viterbi Trellis RDO</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Automatically softens or sharpens the quantization matrix based on scene complexity"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Automatically softens or sharpens the quantization matrix based on scene complexity"
                 checked={adaptiveMatrix}
                 onChange={(e) => setAdaptiveMatrix(e.target.checked)}
               />
               <span>Adaptive Matrix Scaling</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Gives extra quality to background blocks that are referenced by many future frames"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Gives extra quality to background blocks that are referenced by many future frames"
                 checked={mbtree}
                 onChange={(e) => setMbtree(e.target.checked)}
               />
               <span>MB-Tree / TPL Temporal AQ</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Refines forward and backward motion vectors together on B-frames for smoother motion"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Refines forward and backward motion vectors together on B-frames for smoother motion"
                 checked={jointBiMe}
                 onChange={(e) => setJointBiMe(e.target.checked)}
               />
               <span>Joint Iterative B-Frame ME</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Adapts the custom quantization matrix per GOP to match each scene's detail spectrum"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Adapts the custom quantization matrix per GOP to match each scene's detail spectrum"
                 checked={spectralCqm}
                 onChange={(e) => setSpectralCqm(e.target.checked)}
               />
               <span>Per-GOP Spectral CQM</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+            <label
+              title="Records per-stage encoding timing stats in the final encode report for diagnostics"
+              style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+            >
               <input
                 type="checkbox"
+                title="Records per-stage encoding timing stats in the final encode report for diagnostics"
                 checked={profile}
                 onChange={(e) => setProfile(e.target.checked)}
               />
@@ -1122,6 +1226,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </div>
             <input
               type="range"
+              title="Biases Trellis toward preserving perceived texture and reducing block edges (requires Viterbi Trellis RDO)"
               min={0}
               max={1.5}
               step={0.05}
@@ -1147,6 +1252,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <span style={{ color: "var(--muted)" }}>GOP Size (≤ {maxGopForStandard})</span>
               <input
                 type="number"
+                title="Maximum frames between keyframes (I-frames); capped to the DVD spec limit for the selected TV standard"
                 min={1}
                 max={maxGopForStandard}
                 value={gopSize}
@@ -1158,7 +1264,11 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
 
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Max B-Frames</span>
-              <select value={bFrames} onChange={(e) => setBFrames(Number(e.target.value))}>
+              <select
+                title="Maximum consecutive bidirectional predicted frames; 2 is the DVD standard for best compression"
+                value={bFrames}
+                onChange={(e) => setBFrames(Number(e.target.value))}
+              >
                 <option value={2}>2 (IBBPBBP…)</option>
                 <option value={1}>1 (IBPBP…)</option>
                 <option value={0}>0 (IPPP…)</option>
@@ -1168,6 +1278,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Intra DC Precision</span>
               <select
+                title="Bit depth of average block brightness on keyframes; 10-bit reduces banding in smooth gradients"
                 value={intraDcPrecision}
                 onChange={(e) => setIntraDcPrecision(Number(e.target.value) as 0 | 1 | 2)}
               >
@@ -1180,6 +1291,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Intra AC VLC Table</span>
               <select
+                title="Huffman coding table for keyframe detail; Auto picks whichever table uses fewer bits per picture"
                 value={intraVlc}
                 onChange={(e) => setIntraVlc(e.target.value as "auto" | "b14" | "b15")}
               >
@@ -1193,6 +1305,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <span style={{ color: "var(--muted)" }}>ME Search Radius (px)</span>
               <input
                 type="number"
+                title="How far (in pixels) motion estimation searches for matching blocks; larger helps fast motion"
                 min={4}
                 max={32}
                 value={searchRange}
@@ -1206,6 +1319,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <span style={{ color: "var(--muted)" }}>Scene-Cut Threshold</span>
               <input
                 type="number"
+                title="Sensitivity for starting a new keyframe at scene changes (lower detects more cuts, higher is stricter)"
                 min={0.05}
                 max={0.95}
                 step={0.01}
@@ -1225,6 +1339,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </div>
             <input
               type="range"
+              title="Shifts bits into dark and flat areas to prevent ugly blockiness and banding in shadows and skies"
               min={0}
               max={2}
               step={0.05}
@@ -1240,6 +1355,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <label style={{ display: "grid", gap: 4 }}>
                 <span>GOP Mode</span>
                 <select
+                  title="Controls whether GOPs can reference the previous GOP for extra compression or stay strictly self-contained"
                   value={closedGop ? "closed" : "auto"}
                   onChange={(e) => setClosedGop(e.target.value === "closed")}
                 >
@@ -1252,6 +1368,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 </select>
               </label>
               <label
+                title="Dynamically chooses fewer B-frames during fast motion or fades where P-frames look cleaner"
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -1262,6 +1379,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               >
                 <input
                   type="checkbox"
+                  title="Dynamically chooses fewer B-frames during fast motion or fades where P-frames look cleaner"
                   checked={adaptiveBFrames}
                   onChange={(e) => setAdaptiveBFrames(e.target.checked)}
                 />
@@ -1294,6 +1412,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <input
                 className="mono"
                 style={{ flex: 1 }}
+                title="Optional Scenarist Closed Caption (.scc) file to embed as Line-21 closed captions during encoding"
                 value={sccPath}
                 onChange={(e) => setSccPath(e.target.value)}
                 placeholder="(Optional) /path/to/captions.scc — auto-injected into encoded .m2v"
@@ -1333,6 +1452,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <textarea
                 rows={4}
                 className="mono"
+                title="Frame numbers (one per line) where the encoder will force a closed keyframe so chapters land cleanly"
                 placeholder="0&#10;3600&#10;7200&#10;10800"
                 value={chapterText}
                 onChange={(e) => setChapterText(e.target.value)}
@@ -1383,6 +1503,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                     >
                       <input
                         type="number"
+                        title="First frame of this bitrate zone"
                         min={0}
                         value={z.startFrame}
                         onChange={(e) => {
@@ -1397,6 +1518,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                       />
                       <input
                         type="number"
+                        title="Last frame of this bitrate zone"
                         min={0}
                         value={z.endFrame}
                         onChange={(e) => {
@@ -1408,6 +1530,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                       />
                       <input
                         type="number"
+                        title="Bitrate multiplier for this range (e.g. 0.5 for end credits, 1.5 for heavy action)"
                         min={0.1}
                         max={4.0}
                         step={0.1}

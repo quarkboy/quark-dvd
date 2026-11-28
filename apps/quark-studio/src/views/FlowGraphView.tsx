@@ -38,9 +38,14 @@ function Scripts({ node }: { node: NavGraphNode }) {
   return (
     <details className="flow-scripts">
       <summary>Navigation commands</summary>
-      <label>
-        <input type="checkbox" checked={qvm} onChange={(e) => setQvm(e.target.checked)} /> Show QVM
-        source
+      <label title="Toggle between disassembled DVD VM instructions and editable QVM source code">
+        <input
+          type="checkbox"
+          title="Toggle between disassembled DVD VM instructions and editable QVM source code"
+          checked={qvm}
+          onChange={(e) => setQvm(e.target.checked)}
+        />{" "}
+        Show QVM source
       </label>
       {sections.map((s) => (
         <section key={s.name}>

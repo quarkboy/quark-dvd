@@ -153,6 +153,7 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         <label>
           Parent menu
           <select
+            title="Existing menu that will link to the generated scene selection pages"
             value={parentId}
             onChange={(e) => {
               setParentId(e.target.value);
@@ -169,7 +170,11 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         </label>
         <label>
           Entry button
-          <select value={buttonId} onChange={(e) => setButtonId(e.target.value)}>
+          <select
+            title="Button on the parent menu that will open the first scene selection page"
+            value={buttonId}
+            onChange={(e) => setButtonId(e.target.value)}
+          >
             <option value="">Choose the button to link</option>
             {parent?.buttons.map((b) => (
               <option key={b.id} value={b.id}>
@@ -186,7 +191,11 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         {parent && authoredFocus(parent) !== null && (
           <label>
             Parent highlight on entry and return
-            <select value={focus} onChange={(e) => setFocus(e.target.value)}>
+            <select
+              title="Which button should be highlighted when returning to the parent menu"
+              value={focus}
+              onChange={(e) => setFocus(e.target.value)}
+            >
               <option value="">Keep current (button {authoredFocus(parent)})</option>
               {parent.buttons.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -201,14 +210,19 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         )}
         <label>
           Chapters per page
-          <select value={perPage} onChange={(e) => setPerPage(Number(e.target.value))}>
+          <select
+            title="Number of chapter buttons placed on each generated scene selection page"
+            value={perPage}
+            onChange={(e) => setPerPage(Number(e.target.value))}
+          >
             <option>4</option>
             <option>6</option>
           </select>
         </label>
-        <label>
+        <label title="Extract a frame thumbnail from each chapter's starting GOP onto the scene menu buttons">
           <input
             type="checkbox"
+            title="Extract a frame thumbnail from each chapter's starting GOP onto the scene menu buttons"
             checked={thumbs}
             disabled={!title.videoPath}
             onChange={(e) => setThumbs(e.target.checked)}
@@ -218,6 +232,7 @@ export function SceneMenuDialog({ project, title, onCreate, onClose }: Props) {
         <label>
           Artwork folder
           <input
+            title="Folder where the generated scene menu background .m2v files will be saved"
             value={folder}
             onChange={(e) => setFolder(e.target.value)}
             placeholder="Folder for generated menu videos"

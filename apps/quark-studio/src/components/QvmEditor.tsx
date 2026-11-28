@@ -303,6 +303,7 @@ export function QvmEditor({
               <textarea
                 ref={input}
                 aria-label="QVM source"
+                title="DVD-Script (.qvm) source code for this navigation slot"
                 autoFocus
                 readOnly={debug}
                 spellCheck={false}

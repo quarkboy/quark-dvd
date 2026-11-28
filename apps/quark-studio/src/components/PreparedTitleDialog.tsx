@@ -38,6 +38,7 @@ function TrackList({
             Language{" "}
             <input
               aria-label={label + " " + (i + 1) + " language"}
+              title="Two-letter ISO 639-1 language code for this track (e.g. en, ja, fr)"
               value={row.language}
               maxLength={2}
               placeholder="e.g. en"
@@ -73,6 +74,7 @@ function TrackList({
       ))}
       <select
         aria-label={"Add " + kind + " track"}
+        title={`Add a prepared ${kind} asset from the library to this new title`}
         value=""
         disabled={chosen.length >= trackLimit(kind)}
         onChange={(e) => {
@@ -191,6 +193,7 @@ export function PreparedTitleDialog({
         <label>
           Video stream
           <select
+            title="Select the prepared MPEG-2 video asset for this new title"
             value={choice.video}
             onChange={(e) => {
               const video = videos.find((a) => a.id === e.target.value);
@@ -213,7 +216,11 @@ export function PreparedTitleDialog({
         {!starter && (
           <label>
             Title set
-            <select value={targetVts} onChange={(e) => setTargetVts(Number(e.target.value))}>
+            <select
+              title="Choose which Video Title Set (VTS) to place this title in, or create a new one"
+              value={targetVts}
+              onChange={(e) => setTargetVts(Number(e.target.value))}
+            >
               {sets.map((n) => (
                 <option value={n} key={n}>
                   VTS {n}
@@ -225,7 +232,11 @@ export function PreparedTitleDialog({
         )}
         <label>
           Title name
-          <input value={name} onChange={(e) => setName(e.target.value)} />
+          <input
+            title="Display name for the new title in Quark Studio"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
         </label>
         <TrackList
           kind="audio"

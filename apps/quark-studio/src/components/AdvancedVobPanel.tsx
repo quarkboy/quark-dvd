@@ -113,6 +113,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
             <div key={idx} style={{ display: "flex", gap: 6 }}>
               <input
                 className="mono"
+                title={`Closed-GOP MPEG-2 video stream (.m2v) for camera angle ${idx + 1} (all angles must match length and GOP structure)`}
                 style={{ flex: 1 }}
                 value={p}
                 placeholder={`Angle ${idx + 1} closed-GOP .m2v path`}
@@ -135,6 +136,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
           <div style={{ display: "flex", gap: 6 }}>
             <input
               className="mono"
+              title="Output path for the interleaved multi-angle .VOB file"
               style={{ flex: 1 }}
               value={angleOut}
               placeholder="Output interleaved .VOB path"
@@ -178,6 +180,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="mono"
+                title="Existing title .VOB file to inject a Button-Over-Video highlight into"
                 style={{ flex: 1 }}
                 value={bovIn}
                 placeholder="Input title .VOB"
@@ -193,6 +196,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="mono"
+                title="Destination .VOB path with the injected Button-Over-Video highlight"
                 style={{ flex: 1 }}
                 value={bovOut}
                 placeholder="Output BOV .VOB"
@@ -214,6 +218,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               Start PTM
               <input
                 type="number"
+                title="Start time of the clickable button in 90 kHz DVD clock ticks (90,000 = 1 second)"
                 style={{ width: "100%" }}
                 value={startPtm}
                 onChange={(e) => setStartPtm(Number(e.target.value) || 0)}
@@ -223,6 +228,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               End PTM
               <input
                 type="number"
+                title="End time of the clickable button in 90 kHz DVD clock ticks"
                 style={{ width: "100%" }}
                 value={endPtm}
                 onChange={(e) => setEndPtm(Number(e.target.value) || 0)}
@@ -232,6 +238,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               X1
               <input
                 type="number"
+                title="Left edge of the button rectangle in pixels"
                 style={{ width: "100%" }}
                 value={x1}
                 onChange={(e) => setX1(Number(e.target.value) || 0)}
@@ -241,6 +248,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               Y1
               <input
                 type="number"
+                title="Top edge of the button rectangle in pixels"
                 style={{ width: "100%" }}
                 value={y1}
                 onChange={(e) => setY1(Number(e.target.value) || 0)}
@@ -250,6 +258,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               X2
               <input
                 type="number"
+                title="Right edge of the button rectangle in pixels"
                 style={{ width: "100%" }}
                 value={x2}
                 onChange={(e) => setX2(Number(e.target.value) || 0)}
@@ -259,6 +268,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
               Y2
               <input
                 type="number"
+                title="Bottom edge of the button rectangle in pixels"
                 style={{ width: "100%" }}
                 value={y2}
                 onChange={(e) => setY2(Number(e.target.value) || 0)}
@@ -268,6 +278,7 @@ export function AdvancedVobPanel({ defaultDir, onBrowse }: Props) {
           <div style={{ display: "flex", gap: 6 }}>
             <input
               className="mono"
+              title="DVD-Script (.qvm) command executed when the viewer presses OK while the button is active"
               style={{ flex: 1 }}
               value={bovCmd}
               placeholder="QVM button command (e.g. call_ss_vtsm(3, 1);)"

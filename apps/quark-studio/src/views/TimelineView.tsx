@@ -324,6 +324,7 @@ export function TimelineView({
           Title
           <select
             aria-label="Selected title"
+            title="Switch between titles in this project"
             value={activeTitle.id}
             onChange={(e) => setSelectedTitleId(e.target.value)}
           >
@@ -357,6 +358,7 @@ export function TimelineView({
               Title Name
               <input
                 style={{ width: "100%", marginTop: 3 }}
+                title="Display name for this title inside Quark Studio"
                 value={activeTitle.name}
                 onChange={(e) => patchTitle(activeTitle.id, { name: e.target.value })}
               />
@@ -365,6 +367,7 @@ export function TimelineView({
               VTS #
               <input
                 type="number"
+                title="Video Title Set number (1–99); titles with different resolutions or audio layouts should use separate VTS numbers"
                 min={1}
                 max={99}
                 style={{ width: "100%", marginTop: 3 }}
@@ -379,6 +382,7 @@ export function TimelineView({
               <div style={{ display: "flex", gap: 6 }}>
                 <input
                   style={{ flex: 1 }}
+                  title="Path to the prepared MPEG-2 (.m2v) or MPEG-1 (.m1v) video stream for this title"
                   data-title-field="video"
                   value={activeTitle.videoPath}
                   onChange={(e) => patchTitle(activeTitle.id, { videoPath: e.target.value })}
@@ -470,6 +474,7 @@ export function TimelineView({
                   PG Playback Mode
                   <select
                     style={{ width: "100%", marginTop: 3 }}
+                    title="Controls chapter playback order: Sequential plays in order, Random picks chapters with repeats, Shuffle plays each once in random order"
                     value={activeTitle.pgPlaybackMode ?? 0}
                     onChange={(e) =>
                       patchTitle(activeTitle.id, { pgPlaybackMode: Number(e.target.value) })
@@ -484,6 +489,7 @@ export function TimelineView({
                   PGC Still Time (s, 255=∞)
                   <input
                     type="number"
+                    title="Seconds to pause on the final frame after this title finishes (0 = no pause, 255 = pause forever)"
                     min={0}
                     max={255}
                     style={{ width: "100%", marginTop: 3 }}
@@ -499,6 +505,7 @@ export function TimelineView({
                   Parental Level (PTL_MAIT)
                   <select
                     style={{ width: "100%", marginTop: 3 }}
+                    title="DVD parental control age rating level for this title (0 = unrated / playable on all players)"
                     value={activeTitle.parentalLevel ?? 0}
                     onChange={(e) =>
                       patchTitle(activeTitle.id, { parentalLevel: Number(e.target.value) })
@@ -521,6 +528,7 @@ export function TimelineView({
                   Next PGC # (0=none)
                   <input
                     type="number"
+                    title="PGC number to jump to when pressing Next at the end of this title (0 = disabled)"
                     min={0}
                     max={65535}
                     style={{ width: "100%", marginTop: 3 }}
@@ -536,6 +544,7 @@ export function TimelineView({
                   Prev PGC # (0=none)
                   <input
                     type="number"
+                    title="PGC number to jump to when pressing Previous at the start of this title (0 = disabled)"
                     min={0}
                     max={65535}
                     style={{ width: "100%", marginTop: 3 }}
@@ -551,6 +560,7 @@ export function TimelineView({
                   GoUp PGC # (0=none)
                   <input
                     type="number"
+                    title="PGC number to jump to when pressing the Return / GoUp button on the remote (0 = disabled)"
                     min={0}
                     max={65535}
                     style={{ width: "100%", marginTop: 3 }}
@@ -664,6 +674,7 @@ export function TimelineView({
                       style={{ display: "grid", gridTemplateColumns: "1fr 76px auto auto", gap: 4 }}
                     >
                       <input
+                        title="Chapter label shown in Quark Studio and generated scene menus"
                         value={ch.name}
                         onChange={(e) => {
                           const next = [...activeTitle.chapters];
@@ -773,6 +784,7 @@ export function TimelineView({
                             >
                               <input
                                 type="checkbox"
+                                title="Play smoothly across the boundary from the previous chapter without a pause"
                                 disabled={idx === 0}
                                 checked={Boolean(ch.seamless)}
                                 onChange={(e) => {
@@ -785,6 +797,7 @@ export function TimelineView({
                             </label>
                             <input
                               className="mono"
+                              title="Optional single QVM command executed when this chapter cell finishes"
                               placeholder="Optional cell QVM cmd (e.g. link_cn(1);)"
                               value={ch.cellCmd ?? ""}
                               onChange={(e) => {
@@ -814,6 +827,7 @@ export function TimelineView({
                     <strong>Title Subtitle Palette (PGC_CLUT)</strong>
                     <select
                       style={{ fontSize: 11 }}
+                      title="Apply a built-in subtitle color palette preset or restore this title's original palette"
                       value=""
                       onChange={(e) => {
                         if (e.target.value === "__original__" && originalClut) {
@@ -884,6 +898,7 @@ export function TimelineView({
                   >
                     <input
                       type="color"
+                      title={`Pick a new color for subtitle palette entry #${selectedClutIdx}`}
                       value={ycbcrToCssHex(titleClut[selectedClutIdx])}
                       onChange={(e) => {
                         const next = [...titleClut];
@@ -1086,6 +1101,7 @@ export function TimelineView({
                     <input
                       type="range"
                       aria-label="Scrub title"
+                      title="Scrub through the title's MPEG-2 keyframes (GOPs)"
                       min={0}
                       max={index.starts.length - 1}
                       value={Math.min(previewGop, index.starts.length - 1)}
@@ -1136,6 +1152,7 @@ export function TimelineView({
                 {section === "tracks" && (
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                     <label
+                      title="Show or hide the live decoded subtitle graphic over the video preview"
                       style={{
                         display: "flex",
                         alignItems: "center",
@@ -1146,6 +1163,7 @@ export function TimelineView({
                     >
                       <input
                         type="checkbox"
+                        title="Show or hide the live decoded subtitle graphic over the video preview"
                         checked={showSubOverlay}
                         onChange={(e) => setShowSubOverlay(e.target.checked)}
                       />
@@ -1155,6 +1173,7 @@ export function TimelineView({
                       <>
                         <select
                           style={{ fontSize: 11 }}
+                          title="Choose which subtitle track to preview over the video"
                           value={selectedSubTrackIdx}
                           onChange={(e) => {
                             setSelectedSubTrackIdx(Number(e.target.value));

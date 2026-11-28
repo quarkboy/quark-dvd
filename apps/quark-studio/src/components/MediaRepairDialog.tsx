@@ -127,6 +127,7 @@ export function MediaRepairDialog({ project, findings, onChange, onClose }: Prop
                 <select
                   value={current}
                   aria-label={`Replacement for ${path}`}
+                  title="Pick a relocated file on disk to replace this missing media reference"
                   onChange={(e) => choose(path, e.target.value)}
                 >
                   <option value="">

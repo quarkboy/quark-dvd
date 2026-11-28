@@ -45,6 +45,7 @@ export function ClosedCaptionsPanel({
             <input
               className="mono"
               style={{ flex: 1, fontSize: 11 }}
+              title="Existing MPEG-2 .m2v video file to inject closed captions into or extract them from"
               value={ccM2vPath}
               onChange={(e) => setCcM2vPath(e.target.value)}
             />
@@ -63,6 +64,7 @@ export function ClosedCaptionsPanel({
             <input
               className="mono"
               style={{ flex: 1, fontSize: 11 }}
+              title="Scenarist Closed Caption (.scc) file to inject or write when extracting"
               value={ccSccPath}
               onChange={(e) => setCcSccPath(e.target.value)}
             />
@@ -80,6 +82,7 @@ export function ClosedCaptionsPanel({
           <input
             className="mono"
             style={{ fontSize: 11 }}
+            title="Destination .m2v file created when injecting closed captions (original video is not overwritten)"
             value={ccOutPath}
             onChange={(e) => setCcOutPath(e.target.value)}
           />

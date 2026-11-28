@@ -57,6 +57,7 @@ export function ChapterMarks({ title, standard, apply }: Props) {
         Frame numbers or source timecodes, one per line
         <textarea
           rows={4}
+          title="Paste CellTimes.txt frame numbers or HH:MM:SS:FF / HH:MM:SS.mmm timecodes, one per line"
           placeholder={"0\n00:01:30:00"}
           value={input}
           onChange={(e) => {
@@ -98,6 +99,7 @@ export function ChapterMarks({ title, standard, apply }: Props) {
           <label>
             Chapter list
             <select
+              title="Choose whether imported marks merge into existing chapters or replace the entire chapter list"
               value={merge ? "merge" : "replace"}
               onChange={(e) => setMerge(e.target.value === "merge")}
             >

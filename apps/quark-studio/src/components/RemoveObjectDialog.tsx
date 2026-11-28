@@ -49,6 +49,7 @@ export function RemoveObjectDialog({
               <label>
                 Replacement destination
                 <select
+                  title="Choose a replacement destination for links that pointed to the deleted item"
                   value={choices.get(i.key) ?? ""}
                   onChange={(e) => setChoices(new Map(choices).set(i.key, e.target.value))}
                 >
@@ -75,9 +76,10 @@ export function RemoveObjectDialog({
               <li key={s}>{s}</li>
             ))}
           </ul>
-          <label>
+          <label title="Confirm you have checked imported navigation scripts affected by renumbering">
             <input
               type="checkbox"
+              title="Confirm you have checked imported navigation scripts affected by renumbering"
               checked={reviewed}
               onChange={(e) => setReviewed(e.target.checked)}
             />

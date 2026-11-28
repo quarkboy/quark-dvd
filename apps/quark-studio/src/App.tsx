@@ -872,6 +872,7 @@ function StudioShell() {
               <label>
                 Inspect disc{" "}
                 <select
+                  title="Choose whether the Verifier and VM Debugger inspect the reference disc or your latest build"
                   value={analysisTarget}
                   onChange={(e) => setAnalysisTarget(e.target.value as AnalysisTarget)}
                 >

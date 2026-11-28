@@ -691,6 +691,7 @@ export function MenuDesignerView({
             Menu
           </span>
           <select
+            title="Choose which project menu or reference disc menu to view and edit"
             value={sourceId}
             onChange={(e) => {
               const nextId = e.target.value;
@@ -726,7 +727,11 @@ export function MenuDesignerView({
           {activeDiscMenu && (
             <label>
               Copy destination
-              <select value={activeProjMenu?.id} onChange={(e) => setCopyTarget(e.target.value)}>
+              <select
+                title="Choose which editable project menu will be replaced by this imported disc menu"
+                value={activeProjMenu?.id}
+                onChange={(e) => setCopyTarget(e.target.value)}
+              >
                 {project.menus.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name} · {m.buttons.length} buttons to replace
@@ -1134,6 +1139,7 @@ export function MenuDesignerView({
                 <label>
                   Selected button{" "}
                   <select
+                    title="Select a button on this menu to inspect or move"
                     value={active?.id ?? ""}
                     onChange={(e) => {
                       setSelectedId(Number(e.target.value));
@@ -1431,6 +1437,7 @@ export function MenuDesignerView({
                       Button name
                       <input
                         style={{ width: "100%", marginTop: 3 }}
+                        title="Label shown on the menu button and in Quark Studio"
                         value={active.label}
                         onChange={(e) => updateButton(active.id, { label: e.target.value })}
                       />
@@ -1439,6 +1446,7 @@ export function MenuDesignerView({
                       Highlight Scheme
                       <select
                         style={{ width: "100%", marginTop: 3 }}
+                        title="Which of the menu's 3 highlight color/opacity schemes is used when this button is selected or pressed"
                         value={active.scheme}
                         onChange={(e) =>
                           updateButton(active.id, { scheme: Number(e.target.value) as 1 | 2 | 3 })
@@ -1470,6 +1478,7 @@ export function MenuDesignerView({
                         Action Type
                         <select
                           style={{ width: "100%", marginTop: 3 }}
+                          title="What happens when the viewer presses OK/Enter on this button"
                           value={activeLinkKind}
                           onChange={(e) => {
                             const k = e.target.value as LinkKind;
@@ -1518,6 +1527,7 @@ export function MenuDesignerView({
                           Target Title
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            title="Title to start playing when this button is pressed"
                             value={
                               titleChoices.findIndex(
                                 (t) => t.id === playTitles[playNumber - 1]?.id
@@ -1546,6 +1556,7 @@ export function MenuDesignerView({
                           <label>
                             Target title
                             <select
+                              title="Title containing the chapter to jump to"
                               value={targetTitle ? target?.title : ""}
                               onChange={(e) =>
                                 updateButton(active.id, {
@@ -1567,6 +1578,7 @@ export function MenuDesignerView({
                             <label>
                               Target chapter
                               <select
+                                title="Chapter (scene) to start playback from"
                                 value={target.part}
                                 onChange={(e) =>
                                   updateButton(active.id, {
@@ -1588,6 +1600,7 @@ export function MenuDesignerView({
                         <label>
                           Target menu
                           <select
+                            title="Menu page to navigate to when this button is pressed"
                             value={menuJump(active.command) ?? ""}
                             onChange={(e) =>
                               updateButton(active.id, { command: `link_pgcn(${e.target.value});` })
@@ -1610,6 +1623,7 @@ export function MenuDesignerView({
                           Audio Track Index
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            title="Audio stream number (0–7) to switch to when this button is pressed"
                             value={(() => {
                               const m = active.command.match(/set_audio\(\s*(\d+)/i);
                               return m ? Number(m[1]) : 0;
@@ -1632,6 +1646,7 @@ export function MenuDesignerView({
                           Subtitle Track
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            title="Turn subtitles off or switch to a specific subtitle stream (0–31)"
                             value={(() => {
                               const m = active.command.match(/set_subp\(\s*(\d+)\s*,\s*(on|off)/i);
                               if (!m) return "set_subp(0, on);";
@@ -1654,10 +1669,12 @@ export function MenuDesignerView({
 
                     {!activeDiscMenu && (
                       <label
+                        title="Run this button's action automatically as soon as the viewer highlights it with the remote (no OK press needed)"
                         style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
                       >
                         <input
                           type="checkbox"
+                          title="Run this button's action automatically as soon as the viewer highlights it with the remote (no OK press needed)"
                           checked={!!active.autoAction}
                           onChange={(e) =>
                             updateButton(active.id, { autoAction: e.target.checked })
@@ -1690,6 +1707,7 @@ export function MenuDesignerView({
                       )}
                       <input
                         style={{ width: "100%", marginTop: 3 }}
+                        title="Underlying DVD VM / QVM command executed when this button is activated"
                         readOnly={!activeDiscMenu}
                         aria-label="DVD VM command"
                         value={active.command}
@@ -1705,6 +1723,7 @@ export function MenuDesignerView({
                       <div style={{ display: "flex", gap: 6 }}>
                         <select
                           style={{ flex: 1 }}
+                          title="Optional image baked onto the menu background inside this button's rectangle"
                           value={active.imagePath ?? ""}
                           onChange={(e) =>
                             updateButton(active.id, { imagePath: e.target.value || undefined })
@@ -1743,6 +1762,15 @@ export function MenuDesignerView({
                           {field.toUpperCase()}
                           <input
                             type="number"
+                            title={
+                              field === "x1"
+                                ? "Left edge of the button highlight rectangle (pixels)"
+                                : field === "y1"
+                                  ? "Top edge of the button highlight rectangle (pixels)"
+                                  : field === "x2"
+                                    ? "Right edge of the button highlight rectangle (pixels)"
+                                    : "Bottom edge of the button highlight rectangle (pixels)"
+                            }
                             step={2}
                             style={{ width: "100%", marginTop: 3 }}
                             value={active[field]}
@@ -1760,6 +1788,7 @@ export function MenuDesignerView({
                           {dir.toUpperCase()}
                           <input
                             type="number"
+                            title={`Button number to highlight when pressing ${dir.toUpperCase()} on the DVD remote`}
                             min={1}
                             max={activeButtons.length}
                             style={{ width: "100%", marginTop: 3 }}
@@ -1787,6 +1816,7 @@ export function MenuDesignerView({
                       Menu Name
                       <input
                         style={{ width: "100%", marginTop: 3 }}
+                        title="Display name for this menu inside Quark Studio"
                         value={activeProjMenu.name}
                         onChange={(e) => patchProjMenu({ name: e.target.value })}
                       />
@@ -1795,6 +1825,7 @@ export function MenuDesignerView({
                       Entry Type
                       <select
                         style={{ width: "100%", marginTop: 3 }}
+                        title="DVD remote shortcut assigned to this menu (e.g. Root Menu, Title Menu, Chapters, Audio, or Subtitles)"
                         value={activeProjMenu.menuId}
                         onChange={(e) => patchProjMenu({ menuId: Number(e.target.value) })}
                       >
@@ -1889,6 +1920,7 @@ export function MenuDesignerView({
                     <div style={{ display: "flex", gap: 6 }}>
                       <select
                         style={{ flex: 1 }}
+                        title="MPEG-2 video stream (.m2v) played as this menu's motion or still background"
                         value={activeProjMenu.videoPath}
                         onChange={(e) => patchProjMenu({ videoPath: e.target.value })}
                       >
@@ -1926,6 +1958,7 @@ export function MenuDesignerView({
                     <div style={{ display: "flex", gap: 6 }}>
                       <select
                         style={{ flex: 1 }}
+                        title="Optional background music or audio stream played while this menu is active"
                         value={activeProjMenu.audioPath ?? ""}
                         onChange={(e) => patchProjMenu({ audioPath: e.target.value })}
                       >
@@ -1963,6 +1996,7 @@ export function MenuDesignerView({
                     <div style={{ display: "flex", gap: 6 }}>
                       <select
                         style={{ flex: 1 }}
+                        title="Still image artwork used when preparing this menu's background"
                         value={activeProjMenu.backgroundImagePath}
                         onChange={(e) => patchProjMenu({ backgroundImagePath: e.target.value })}
                       >
@@ -2024,6 +2058,7 @@ export function MenuDesignerView({
                           Domain
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            title="VMGM menus can jump to any title set on the disc; VTSM menus belong to one specific VTS"
                             value={activeProjMenu.domain}
                             onChange={(e) =>
                               patchProjMenu({ domain: e.target.value as "VMGM" | "VTSM" })
@@ -2043,7 +2078,7 @@ export function MenuDesignerView({
                             title={
                               activeProjMenu.domain === "VMGM"
                                 ? "VMGM menus belong to the Video Manager, not a VTS"
-                                : undefined
+                                : "Video Title Set number (1–99) that owns this VTSM menu"
                             }
                             style={{ width: "100%", marginTop: 3 }}
                             value={activeProjMenu.vts}
@@ -2056,6 +2091,7 @@ export function MenuDesignerView({
                           Still Time (255=∞)
                           <input
                             type="number"
+                            title="How many seconds to pause on the menu's last frame (0 = loop/end immediately, 255 = hold forever)"
                             min={0}
                             max={255}
                             style={{ width: "100%", marginTop: 3 }}
@@ -2074,6 +2110,7 @@ export function MenuDesignerView({
                           Forced Selected Button (0=auto)
                           <input
                             type="number"
+                            title="Always highlight this button number when the menu opens (0 lets the player keep the previous selection)"
                             min={0}
                             max={36}
                             style={{ width: "100%", marginTop: 3 }}
@@ -2092,6 +2129,7 @@ export function MenuDesignerView({
                           Forced Activated Button (0=none)
                           <input
                             type="number"
+                            title="Automatically activate this button if the menu timer expires without user input (0 = none)"
                             min={0}
                             max={36}
                             style={{ width: "100%", marginTop: 3 }}
@@ -2108,36 +2146,49 @@ export function MenuDesignerView({
                         </label>
                       </div>
 
-                      <label>
-                        Display Mode Button Groups (16:9 / 4:3 Projection)
-                        <select
-                          style={{ width: "100%", marginTop: 3 }}
-                          value={activeProjMenu.displayModes ?? "single"}
-                          onChange={(e) =>
-                            patchProjMenu({
-                              displayModes: e.target.value as
-                                "single" | "wide_lb" | "wide_ps" | "wide_lb_ps",
-                            })
-                          }
-                        >
-                          <option value="single">Single Mode (up to 36 buttons)</option>
-                          <option value="wide_lb">
-                            2-Mode: 16:9 Wide + 4:3 Letterbox (up to 18 buttons)
-                          </option>
-                          <option value="wide_ps">
-                            2-Mode: 16:9 Wide + 4:3 Pan &amp; Scan (up to 18 buttons)
-                          </option>
-                          <option value="wide_lb_ps">
-                            3-Mode: 16:9 Wide + 4:3 LB + 4:3 P&amp;S (up to 12 buttons)
-                          </option>
-                        </select>
-                      </label>
+                      <div style={{ display: "grid", gap: 3 }}>
+                        <label>
+                          Display Mode Button Groups (16:9 / 4:3 Projection)
+                          <select
+                            style={{ width: "100%", marginTop: 3 }}
+                            title="Controls whether extra highlight groups are generated so 16:9 menu buttons line up on 4:3 TVs"
+                            value={activeProjMenu.displayModes ?? "single"}
+                            onChange={(e) =>
+                              patchProjMenu({
+                                displayModes: e.target.value as
+                                  "single" | "wide_lb" | "wide_ps" | "wide_lb_ps",
+                              })
+                            }
+                          >
+                            <option value="single">Single Mode (up to 36 buttons)</option>
+                            <option value="wide_lb">
+                              2-Mode: 16:9 Wide + 4:3 Letterbox (up to 18 buttons)
+                            </option>
+                            <option value="wide_ps">
+                              2-Mode: 16:9 Wide + 4:3 Pan &amp; Scan (up to 18 buttons)
+                            </option>
+                            <option value="wide_lb_ps">
+                              3-Mode: 16:9 Wide + 4:3 LB + 4:3 P&amp;S (up to 12 buttons)
+                            </option>
+                          </select>
+                        </label>
+                        <small style={{ color: "var(--muted)" }}>
+                          {(activeProjMenu.displayModes ?? "single") === "single"
+                            ? "One button group shared across all displays (standard for 4:3 menus or simple 16:9 discs)."
+                            : activeProjMenu.displayModes === "wide_lb"
+                              ? "Adds a letterboxed 4:3 highlight overlay so widescreen buttons still align on 4:3 TVs."
+                              : activeProjMenu.displayModes === "wide_ps"
+                                ? "Adds a pan-and-scan 4:3 highlight overlay for cropped widescreen playback."
+                                : "Generates separate highlight groups for 16:9, 4:3 letterbox, and 4:3 pan-and-scan TVs."}
+                        </small>
+                      </div>
 
                       <div>
                         <div className="section-label">SPU Highlight Overlay (PNG/BMP/.sup)</div>
                         <div style={{ display: "flex", gap: 6 }}>
                           <select
                             style={{ flex: 1 }}
+                            title="Optional 4-color highlight mask image or .sup stream (leave blank to auto-draw button boxes)"
                             value={activeProjMenu.overlayImagePath}
                             onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
                           >
@@ -2219,6 +2270,7 @@ export function MenuDesignerView({
                         >
                           <input
                             type="color"
+                            title={`Edit palette color #${idx}`}
                             value={ycbcrToCssHex(entry)}
                             onChange={(e) => {
                               const next = [...clut];
@@ -2267,6 +2319,7 @@ export function MenuDesignerView({
                                   <td key={kind}>
                                     <select
                                       aria-label={kind + " palette for code " + pixel}
+                                      title={`Palette color index used for ${["Background", "Pattern", "Emphasis 1", "Emphasis 2"][pixel]} when button is ${kind === "select" ? "highlighted" : "pressed"}`}
                                       value={getSchemeColorIndex(schemes[si][k], pixel)}
                                       onChange={(e) =>
                                         setSchemeField(si, kind, "color", pixel, +e.target.value)
@@ -2280,6 +2333,7 @@ export function MenuDesignerView({
                                     </select>
                                     <input
                                       aria-label={kind + " opacity for code " + pixel}
+                                      title={`Opacity (0 = transparent, 15 = solid) for ${["Background", "Pattern", "Emphasis 1", "Emphasis 2"][pixel]} when button is ${kind === "select" ? "highlighted" : "pressed"}`}
                                       type="number"
                                       min={0}
                                       max={15}

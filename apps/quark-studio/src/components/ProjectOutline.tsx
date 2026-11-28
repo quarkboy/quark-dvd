@@ -67,6 +67,7 @@ export function ProjectOutline({
         autoFocus={!docked}
         type="search"
         aria-label="Find a title or menu"
+        title="Quickly filter titles and menus in the project outline"
         placeholder="Find a title or menu"
         value={query}
         onChange={(e) => setQuery(e.target.value)}

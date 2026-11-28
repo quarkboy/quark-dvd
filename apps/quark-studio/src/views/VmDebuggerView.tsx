@@ -327,7 +327,11 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
           <h3>Project scripts</h3>
           <label>
             Script
-            <select value={JSON.stringify(selected)} onChange={(e) => setKey(e.target.value)}>
+            <select
+              title="Choose a project navigation script (First-Play, menu, or title) to inspect or edit"
+              value={JSON.stringify(selected)}
+              onChange={(e) => setKey(e.target.value)}
+            >
               {scripts.map((s) => (
                 <option key={JSON.stringify(s)} value={JSON.stringify(s)}>
                   {scriptInfo(project, s)?.label}
@@ -343,7 +347,11 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h3 style={{ margin: 0 }}>DVD-Script (.qvm) Compiler</h3>
             <div style={{ display: "flex", gap: 6 }}>
-              <select value={domain} onChange={(e) => setDomain(e.target.value)}>
+              <select
+                title="DVD domain context that determines which jump and call instructions are legal"
+                value={domain}
+                onChange={(e) => setDomain(e.target.value)}
+              >
                 <option value="fp">First-Play (FP_PGC)</option>
                 <option value="vmgm">VMGM Menu</option>
                 <option value="vtsm">VTSM Menu</option>
@@ -356,6 +364,7 @@ export function VmDebuggerView({ discPath }: { discPath: string }) {
           </div>
           <textarea
             rows={11}
+            title="Test-compile DVD-Script (.qvm) commands into 64-bit DVD VM bytecode without modifying the project"
             style={{ width: "100%", resize: "vertical", lineHeight: 1.5 }}
             value={script}
             onChange={(e) => setScript(e.target.value)}

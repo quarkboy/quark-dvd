@@ -99,9 +99,15 @@ export function PuoMaskEditor({
             return (
               <label
                 key={f.bit}
+                title={`Prohibit the viewer from using "${f.label}" during playback (UOP bit ${f.bit})`}
                 style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
               >
-                <input type="checkbox" checked={checked} onChange={() => toggle(f.bit)} />
+                <input
+                  type="checkbox"
+                  title={`Prohibit the viewer from using "${f.label}" during playback (UOP bit ${f.bit})`}
+                  checked={checked}
+                  onChange={() => toggle(f.bit)}
+                />
                 <span>{f.label}</span>
               </label>
             );

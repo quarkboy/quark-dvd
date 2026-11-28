@@ -90,11 +90,16 @@ export function TitleTracks({
           <>
             <label>
               Track name
-              <input value={active.label} onChange={(e) => patch({ label: e.target.value })} />
+              <input
+                title="Display label for this track inside Quark Studio"
+                value={active.label}
+                onChange={(e) => patch({ label: e.target.value })}
+              />
             </label>
             <label>
               Language code{" "}
               <input
+                title="Two-letter ISO 639-1 language code written to the DVD IFO (e.g. en, ja, es, fr)"
                 list="track-languages"
                 maxLength={2}
                 value={active.language}
@@ -155,6 +160,7 @@ export function TitleTracks({
                     <label>
                       Code extension (IFO)
                       <select
+                        title="Describes the audio track's role (Normal, Visually Impaired, or Director's Commentary) for DVD player menus"
                         value={active.codeExtension ?? 1}
                         onChange={(e) => patch({ codeExtension: Number(e.target.value) })}
                       >
@@ -168,6 +174,7 @@ export function TitleTracks({
                     <label>
                       Application mode
                       <select
+                        title="Optional DVD audio application flag (Unspecified for normal tracks, Karaoke, or Surround)"
                         value={active.applicationMode ?? 0}
                         onChange={(e) => patch({ applicationMode: Number(e.target.value) })}
                       >
@@ -182,6 +189,7 @@ export function TitleTracks({
                     <label>
                       Code extension (IFO)
                       <select
+                        title="Describes the subtitle track type (Normal, Captions, Forced, or Commentary) shown by DVD players"
                         value={active.codeExtension ?? 1}
                         onChange={(e) => patch({ codeExtension: Number(e.target.value) })}
                       >
@@ -201,6 +209,7 @@ export function TitleTracks({
                     <label>
                       Display mode mapping
                       <select
+                        title="Which TV aspect modes use this subtitle stream (leave on All display modes unless authoring separate wide/letterbox streams)"
                         value={active.subpModes ?? "all"}
                         onChange={(e) =>
                           patch({
@@ -223,7 +232,15 @@ export function TitleTracks({
             <label>
               Media file
               <div className="path-field">
-                <input value={active.path} onChange={(e) => patch({ path: e.target.value })} />
+                <input
+                  title={
+                    kind === "audio"
+                      ? "Path to the prepared DVD audio stream (.ac3, .mp2, .dts, or .wav)"
+                      : "Path to the prepared DVD subtitle stream (.sup)"
+                  }
+                  value={active.path}
+                  onChange={(e) => patch({ path: e.target.value })}
+                />
                 <button
                   className="secondary"
                   onClick={async () => {
@@ -243,6 +260,7 @@ export function TitleTracks({
               <label>
                 Use project asset
                 <select
+                  title="Pick a media file already imported into the Asset Library"
                   value={candidates.some((a) => a.path === active.path) ? active.path : ""}
                   onChange={(e) => patch({ path: e.target.value })}
                 >

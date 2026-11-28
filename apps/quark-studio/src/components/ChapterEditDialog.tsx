@@ -90,6 +90,7 @@ export function ChapterEditDialog({ review: initial, onApply, onCancel }: Props)
               <label>
                 Replacement chapter
                 <select
+                  title="Choose which remaining chapter this button should jump to after the deleted chapter is removed"
                   value={choices.get(impactKey(row)) ?? ""}
                   onChange={(e) => {
                     const next = new Map(choices);

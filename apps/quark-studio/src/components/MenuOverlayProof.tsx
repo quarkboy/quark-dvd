@@ -179,7 +179,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
           <div className="spu-controls">
             <label>
               Pixel code
-              <select value={ink} onChange={(e) => setInk(+e.target.value)}>
+              <select
+                title="DVD 2-bit highlight mask ink (0–3) to paint with"
+                value={ink}
+                onChange={(e) => setInk(+e.target.value)}
+              >
                 {["0 · Background", "1 · Pattern", "2 · Emphasis 1", "3 · Emphasis 2"].map(
                   (v, i) => (
                     <option key={v} value={i}>
@@ -191,7 +195,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
             </label>
             <label>
               Brush size
-              <select value={brush} onChange={(e) => setBrush(+e.target.value)}>
+              <select
+                title="Square brush size in pixels for painting the highlight mask"
+                value={brush}
+                onChange={(e) => setBrush(+e.target.value)}
+              >
                 {[1, 2, 4, 8, 16].map((n) => (
                   <option key={n}>{n}</option>
                 ))}
@@ -224,6 +232,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
           <label>
             New mask .sup file
             <input
+              title="Output .sup file path for the painted menu highlight overlay"
               value={output}
               onChange={(e) => setOutput(e.target.value)}
               placeholder="/project/assets/menu-mask.sup"
@@ -243,7 +252,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
           <div className="spu-controls">
             <label>
               Display mode
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+              <select
+                title="TV display aspect mode to preview (4:3, 16:9 Wide, Letterbox, or Pan & Scan)"
+                value={mode}
+                onChange={(e) => setMode(e.target.value)}
+              >
                 {Object.entries({
                   standard: "4:3",
                   wide: "Wide",
@@ -260,6 +273,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
               Button
               <input
                 type="number"
+                title="Button number (1–36) to preview in the selected or activated state"
                 min={1}
                 max={36}
                 value={focus}
@@ -268,7 +282,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
             </label>
             <label>
               State
-              <select value={state} onChange={(e) => setState(e.target.value)}>
+              <select
+                title="Preview the menu overlay unselected (normal), highlighted (selected), or pressed (activated)"
+                value={state}
+                onChange={(e) => setState(e.target.value)}
+              >
                 {["normal", "selected", "activated"].map((s) => (
                   <option key={s}>{s}</option>
                 ))}
@@ -278,6 +296,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
               Menu time (ms)
               <input
                 type="number"
+                title="Playback timestamp in milliseconds for motion menus with timed button highlights"
                 min={0}
                 value={ms}
                 onChange={(e) => setMs(Math.max(0, +e.target.value))}
@@ -285,9 +304,10 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
             </label>
           </div>
           <OverlayRaster frame={frame} height={height} background={background} />
-          <label>
+          <label title="Compare the rendered menu overlay pixel-for-pixel against a built ISO or VIDEO_TS folder">
             <input
               type="checkbox"
+              title="Compare the rendered menu overlay pixel-for-pixel against a built ISO or VIDEO_TS folder"
               checked={compare}
               onChange={(e) => setCompare(e.target.checked)}
             />{" "}
@@ -296,7 +316,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
           {compare && (
             <label>
               Disc path
-              <input value={path} onChange={(e) => setPath(e.target.value)} />
+              <input
+                title="Path to a built .iso image or VIDEO_TS folder to compare against"
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+              />
             </label>
           )}
           {frame && (

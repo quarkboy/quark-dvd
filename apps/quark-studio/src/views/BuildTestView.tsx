@@ -259,6 +259,7 @@ export function BuildTestView({
             <div className="path-field">
               <input
                 ref={output}
+                title="Folder where VIDEO_TS and AUDIO_TS will be authored"
                 value={project.settings.outputDir}
                 onChange={(e) => paths({ outputDir: e.target.value })}
               />
@@ -277,6 +278,7 @@ export function BuildTestView({
             ISO file <small>(optional)</small>
             <div className="path-field">
               <input
+                title="Optional path to also package a burnable .iso disc image (leave blank for VIDEO_TS folder only)"
                 value={project.settings.isoPath}
                 placeholder="Folder only"
                 onChange={(e) => paths({ isoPath: e.target.value })}
@@ -295,6 +297,7 @@ export function BuildTestView({
           <label>
             Target media
             <select
+              title="Disc capacity used for size checks and dual-layer break planning"
               value={project.settings.targetMedia}
               onChange={(e) => paths({ targetMedia: e.target.value as "DVD-5" | "DVD-9" })}
             >
@@ -303,31 +306,40 @@ export function BuildTestView({
             </select>
           </label>
           {project.settings.targetMedia === "DVD-9" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              <label>
-                Track Path
-                <select
-                  value={project.settings.layerBreakPath ?? "otp"}
-                  onChange={(e) => paths({ layerBreakPath: e.target.value as "otp" | "ptp" })}
-                >
-                  <option value="otp">OTP (Opposite Track Path)</option>
-                  <option value="ptp">PTP (Parallel Track Path)</option>
-                </select>
-              </label>
-              <label>
-                Pre-Gap ECC Pad (sectors)
-                <input
-                  type="number"
-                  min={0}
-                  step={16}
-                  value={project.settings.layerBreakPadSectors ?? 0}
-                  onChange={(e) =>
-                    paths({
-                      layerBreakPadSectors: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                />
-              </label>
+            <div style={{ display: "grid", gap: 6 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <label>
+                  Track Path
+                  <select
+                    title="How a dual-layer DVD reads Layer 1 after Layer 0"
+                    value={project.settings.layerBreakPath ?? "otp"}
+                    onChange={(e) => paths({ layerBreakPath: e.target.value as "otp" | "ptp" })}
+                  >
+                    <option value="otp">OTP (Opposite Track Path)</option>
+                    <option value="ptp">PTP (Parallel Track Path)</option>
+                  </select>
+                </label>
+                <label>
+                  Pre-Gap ECC Pad (sectors)
+                  <input
+                    type="number"
+                    min={0}
+                    step={16}
+                    title="Optional sector padding (multiple of 16) to align the dual-layer break on an ECC block boundary"
+                    value={project.settings.layerBreakPadSectors ?? 0}
+                    onChange={(e) =>
+                      paths({
+                        layerBreakPadSectors: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <small style={{ color: "var(--muted)" }}>
+                {(project.settings.layerBreakPath ?? "otp") === "otp"
+                  ? "OTP: Standard for movies and DVD+R DL — Layer 1 reads from outer edge back inward for a faster layer break."
+                  : "PTP: Both layers read inner-to-outer — mainly used for independent dual-layer sides or factory replication."}
+              </small>
             </div>
           )}
           {check === "ready" && streamBytes > 0 && (
@@ -653,6 +665,7 @@ export function BuildTestView({
         <label>
           Test
           <select
+            title="Choose whether to test a menu button's navigation or where a title goes when playback ends"
             value={endTest ? "end" : "button"}
             onChange={(e) =>
               onEndTest(e.target.value === "end" ? { id: project.titles[0]?.id ?? "" } : null)
@@ -665,7 +678,11 @@ export function BuildTestView({
         {endTest ? (
           <label>
             Title
-            <select value={title?.id ?? ""} onChange={(e) => onEndTest({ id: e.target.value })}>
+            <select
+              title="Select which title's post-playback destination to test"
+              value={title?.id ?? ""}
+              onChange={(e) => onEndTest({ id: e.target.value })}
+            >
               {project.titles.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name} · VTS {t.vts}
@@ -678,6 +695,7 @@ export function BuildTestView({
             <label>
               Menu
               <select
+                title="Select the menu containing the button you want to test"
                 value={menu?.id ?? ""}
                 onChange={(e) => {
                   const m = project.menus.find((p) => p.id === e.target.value);
@@ -699,6 +717,7 @@ export function BuildTestView({
             <label>
               Button
               <select
+                title="Select which button on this menu to activate in the built-disc VM"
                 disabled={!menu}
                 value={btn?.id ?? ""}
                 onChange={(e) =>

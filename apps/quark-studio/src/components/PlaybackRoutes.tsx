@@ -270,6 +270,7 @@ export function PlaybackRoutes({
           <label>
             Route name
             <input
+              title="Descriptive name for this saved remote-control navigation test route"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Play All continues to Episode 2"
@@ -317,7 +318,11 @@ export function PlaybackRoutes({
             <div className="route-checks">
               <label>
                 Check at step
-                <select value={selected} onChange={(e) => setSelected(Number(e.target.value))}>
+                <select
+                  title="Select which recorded remote-control step to add or review assertions for"
+                  value={selected}
+                  onChange={(e) => setSelected(Number(e.target.value))}
+                >
                   {draft.steps.map((s, i) => (
                     <option key={i} value={i}>
                       {i + 1}. {actionLabels[s.action]}
@@ -327,9 +332,13 @@ export function PlaybackRoutes({
                 </select>
               </label>
               {Object.entries(facts).map(([key, fact]) => (
-                <label key={key}>
+                <label
+                  key={key}
+                  title={`Assert that ${checkpointLabels[key as Checkpoint].toLowerCase()} matches "${fact.label}" when replaying this route`}
+                >
                   <input
                     type="checkbox"
+                    title={`Assert that ${checkpointLabels[key as Checkpoint].toLowerCase()} matches "${fact.label}" when replaying this route`}
                     disabled={busy || stale}
                     checked={!!checks[key as Checkpoint]}
                     onChange={() => toggle(key as Checkpoint)}
