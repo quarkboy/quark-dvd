@@ -849,8 +849,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               }}
             >
               <option value="film">NTSC Film (23.976p + 3:2 Pulldown)</option>
-              <option value="ntsc">NTSC (29.97 fps, 720×480)</option>
-              <option value="pal">PAL (25.00 fps, 720×576)</option>
+              <option value="ntsc">NTSC (29.97 fps)</option>
+              <option value="pal">PAL (25.00 fps)</option>
             </select>
           </label>
 
