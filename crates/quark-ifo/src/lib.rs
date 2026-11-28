@@ -987,7 +987,7 @@ pub fn compile_disc_with_progress(
         vmg_last_sector: 0,
         vmgi_last_sector: 0,
         spec_version: DVD_SPEC_VERSION_1_1,
-        vmg_category: u32::from(spec.region_mask),
+        vmg_category: u32::from(spec.region_mask) << 16,
         nbr_of_volumes,
         volume_number,
         disc_side,

@@ -757,7 +757,7 @@ fn extract_project(
             iso_path: format!("./{slug}.iso"),
             layer_break_pad_sectors: 0,
             layer_break_path: "otp".to_string(),
-            region_mask: (vmg.vmg_category & 0xFF) as u8,
+            region_mask: ((vmg.vmg_category >> 16) & 0xFF) as u8,
             nbr_of_volumes: vmg.nbr_of_volumes.max(1),
             volume_number: vmg.volume_number.max(1),
             disc_side: vmg.disc_side.clamp(1, 2),

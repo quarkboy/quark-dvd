@@ -224,14 +224,15 @@ impl VideoAttributes {
         let permit_letterbox = ((raw >> 8) & 1) == 0;
         let line21_cc_field1 = ((raw >> 7) & 1) != 0;
         let line21_cc_field2 = ((raw >> 6) & 1) != 0;
-        let cbr = ((raw >> 5) & 1) != 0;
-        let picture_size = match (raw >> 3) & 0x03 {
+        // Bit 5 is reserved in DVD-Video Book B V_ATR.
+        let cbr = ((raw >> 4) & 1) != 0;
+        let picture_size = match (raw >> 2) & 0x03 {
             0 => PictureSize::Full720,
             1 => PictureSize::Cropped704,
             2 => PictureSize::HalfD1,
             _ => PictureSize::Sif352,
         };
-        let letterboxed = ((raw >> 2) & 1) != 0;
+        let letterboxed = ((raw >> 1) & 1) != 0;
         let film_mode = (raw & 1) != 0;
 
         Self {
@@ -279,7 +280,7 @@ impl VideoAttributes {
             raw |= 1 << 6;
         }
         if self.cbr {
-            raw |= 1 << 5;
+            raw |= 1 << 4;
         }
         let ps = match self.picture_size {
             PictureSize::Full720 => 0,
@@ -287,9 +288,9 @@ impl VideoAttributes {
             PictureSize::HalfD1 => 2,
             PictureSize::Sif352 => 3,
         };
-        raw |= ps << 3;
+        raw |= ps << 2;
         if self.letterboxed {
-            raw |= 1 << 2;
+            raw |= 1 << 1;
         }
         if self.film_mode {
             raw |= 1;

@@ -810,7 +810,7 @@ fn p1_p2_commercial_spec_roundtrip_and_verification() {
     // Inspect compiled IFO binary structures
     let mut disc = DiscSource::open(&iso_path).unwrap();
     let vmg = disc.read_vmg_ifo().unwrap();
-    assert_eq!(vmg.vmg_category, 0xFE);
+    assert_eq!(vmg.vmg_category, 0x00FE_0000);
     assert_eq!(vmg.nbr_of_volumes, 2);
     assert_eq!(vmg.volume_number, 2);
     assert_eq!(vmg.disc_side, 2);
