@@ -1,0 +1,194 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  create-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+    steps:
+      - name: Resolve tag name
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag_name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag_name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or reuse draft release
+        id: release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag_name }}
+          name: "Quark DVD Studio ${{ steps.tag.outputs.tag_name }}"
+          draft: true
+          generate_release_notes: true
+
+  studio:
+    name: Studio (${{ matrix.label }})
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64 (NSIS + MSI)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: "--target x86_64-pc-windows-msvc --bundles nsis,msi"
+          - label: macOS Apple Silicon (DMG + App)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin --bundles dmg,app"
+          - label: macOS Intel (DMG + App)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin --bundles dmg,app"
+          - label: Linux x64 (AppImage + deb + rpm)
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb,rpm"
+          - label: Linux ARM64 (AppImage + deb + rpm)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            args: "--target aarch64-unknown-linux-gnu --bundles appimage,deb,rpm"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/quark-studio/package-lock.json
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo (Tauri)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/quark-studio/src-tauri -> target"
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2
+
+      - name: Install Studio frontend dependencies
+        working-directory: apps/quark-studio
+        run: npm ci
+
+      - name: Build and upload Quark DVD Studio bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        with:
+          projectPath: apps/quark-studio
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+  cli:
+    name: CLI (${{ matrix.label }})
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - label: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - label: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - label: Linux x64 (glibc)
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - label: Linux x64 (static musl)
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+          - label: Linux ARM64 (glibc)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo (CLI)
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install musl tools (Linux static build)
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build quark CLI
+        run: cargo build --release --locked -p quark-cli --target ${{ matrix.target }}
+
+      - name: Package CLI (Unix)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          TAG="${{ needs.create-release.outputs.tag_name }}"
+          NAME="quark-cli-${TAG}-${{ matrix.target }}.tar.gz"
+          tar -czf "${NAME}" -C "target/${{ matrix.target }}/release" quark
+          echo "asset=${NAME}" >> "$GITHUB_OUTPUT"
+        id: pkg_unix
+
+      - name: Package CLI (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.create-release.outputs.tag_name }}"
+          $name = "quark-cli-$tag-${{ matrix.target }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/quark.exe" -DestinationPath $name
+          echo "asset=$name" >> $env:GITHUB_OUTPUT
+        id: pkg_win
+
+      - name: Upload CLI asset to draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.create-release.outputs.tag_name }}
+          files: ${{ steps.pkg_unix.outputs.asset || steps.pkg_win.outputs.asset }}
