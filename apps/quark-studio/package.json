@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test --test-concurrency=1 tests/authoringRepairs.test.mjs tests/sceneMenus.test.mjs tests/preparedTitle.test.mjs tests/qvm.test.mjs tests/subpictures.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/authoringRepairs.test.mjs tests/sceneMenus.test.mjs tests/preparedTitle.test.mjs tests/qvm.test.mjs tests/subpictures.test.mjs tests/encoderPresets.test.mjs",
     "build": "tsc && vite build",
     "lint": "eslint src",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\"",

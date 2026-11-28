@@ -700,3 +700,300 @@ fn scrambled_cell_does_not_publish_a_partial_editable_project() {
     assert!(!dest.join(".quark-import-staging").exists());
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn p1_p2_commercial_spec_roundtrip_and_verification() {
+    use quark_es::audio::build_synthetic_ac3_stream;
+    use quark_es::mpeg2::build_synthetic_mpeg2_stream;
+    use quark_project::{NamedChapter, TrackRef};
+    use quark_spec::types::VideoStandard;
+
+    let tmp = std::env::temp_dir().join(format!("quark_p1_p2_e2e_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let video_path = tmp.join("movie.m2v");
+    let audio_path = tmp.join("commentary.ac3");
+    let jacket_dir = tmp.join("jacket_p");
+    let rom_dir = tmp.join("dvd_rom");
+    fs::create_dir_all(&jacket_dir).unwrap();
+    fs::create_dir_all(&rom_dir).unwrap();
+    fs::write(
+        &video_path,
+        build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 4, 12),
+    )
+    .unwrap();
+    fs::write(&audio_path, build_synthetic_ac3_stream(40)).unwrap();
+    fs::write(jacket_dir.join("J00___5L.MP2"), vec![0x5Au8; 1024]).unwrap();
+    fs::write(rom_dir.join("README.TXT"), b"Hybrid DVD-ROM readme").unwrap();
+
+    let mut proj = QuarkProject::default();
+    proj.settings.volume_id = "COMMERCIAL_P2".into();
+    proj.settings.provider_id = "QUARK QA LABS".into();
+    proj.settings.region_mask = 0xFE; // Region 1 only
+    proj.settings.nbr_of_volumes = 2;
+    proj.settings.volume_number = 2;
+    proj.settings.disc_side = 2;
+    proj.settings.parental_country = "US".into();
+    proj.settings.permit_letterbox = true;
+    proj.settings.permit_pan_scan = true;
+    proj.settings.jacket_p_dir = jacket_dir.to_string_lossy().into_owned();
+    proj.settings.dvd_rom_dir = rom_dir.to_string_lossy().into_owned();
+
+    // Menu: 2-mode 16:9 + 4:3 LB, auto-action button, forced selection, PUO mask
+    proj.menus[0].display_modes = "wide_lb".into();
+    proj.menus[0].forced_selected_btn = 2;
+    proj.menus[0].uop_mask = 0x0000_0005;
+    proj.menus[0].buttons[0].auto_action = true;
+
+    // Title: 2 chapters with per-cell still time, Random playback, Parental Level 3, PUO, Audio/SPU extensions
+    let t = &mut proj.titles[0];
+    t.video_path = video_path.to_string_lossy().into_owned();
+    t.uop_mask = 0x0000_0003;
+    t.pg_playback_mode = 2; // Random (valid for 2+ programs)
+    t.still_time = 0;
+    t.parental_level = 3;
+    t.chapters = vec![
+        NamedChapter {
+            name: "Intro".into(),
+            gop_index: 0,
+            still_time: 5,
+            seamless: false,
+            cell_cmd: String::new(),
+        },
+        NamedChapter {
+            name: "Main".into(),
+            gop_index: 2,
+            still_time: 0,
+            seamless: true, // must be auto-cleared because prev cell has still_time = 5
+            cell_cmd: String::new(),
+        },
+    ];
+    t.audio_tracks = vec![TrackRef {
+        physical_index: None,
+        label: "Director Commentary".into(),
+        language: "en".into(),
+        path: audio_path.to_string_lossy().into_owned(),
+        code_extension: 3,   // Director's Comments
+        application_mode: 2, // Surround
+        subp_modes: "all".into(),
+    }];
+    t.subtitle_tracks = vec![TrackRef {
+        physical_index: Some(0),
+        label: "Forced Subs".into(),
+        language: "en".into(),
+        path: String::new(),
+        code_extension: 9, // Forced
+        application_mode: 0,
+        subp_modes: "wide_lb".into(),
+    }];
+
+    // Verify JSON roundtrip preserves every P1/P2 field
+    let roundtripped = QuarkProject::from_json_str(&proj.to_json_pretty()).unwrap();
+    assert_eq!(roundtripped, proj);
+
+    let out_dir = tmp.join("build");
+    let iso_path = tmp.join("commercial.iso");
+    let build = build_project(&roundtripped, Some(&out_dir), Some(&iso_path)).unwrap();
+    assert!(
+        build
+            .verification
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != quark_verify::Severity::Error),
+        "verifier diagnostics: {:?}",
+        build.verification.diagnostics
+    );
+    assert!(out_dir.join("JACKET_P/J00___5L.MP2").exists());
+    assert!(out_dir.join("DVD_ROM/README.TXT").exists());
+
+    // Inspect compiled IFO binary structures
+    let mut disc = DiscSource::open(&iso_path).unwrap();
+    let vmg = disc.read_vmg_ifo().unwrap();
+    assert_eq!(vmg.vmg_category, 0xFE);
+    assert_eq!(vmg.nbr_of_volumes, 2);
+    assert_eq!(vmg.volume_number, 2);
+    assert_eq!(vmg.disc_side, 2);
+    assert_eq!(vmg.titles[0].parental_id, 3);
+    let ptl = vmg.ptl_mait.expect("PTL_MAIT should be emitted");
+    assert_eq!(ptl.countries[0].country_code, *b"US");
+
+    let vts = disc.read_vts_ifo(1).unwrap();
+    assert!(vts.vts_video_attr.permit_letterbox);
+    assert!(vts.vts_video_attr.permit_pan_scan);
+    assert_eq!(vts.vts_audio_attrs[0].code_extension, 3);
+    assert_eq!(vts.vts_audio_attrs[0].application_mode, 2);
+    assert_eq!(vts.vts_subp_attrs[0].code_extension, 9);
+
+    let title_entry = &vts.pgcit.entries[0];
+    assert_eq!(title_entry.parental_mask, 1 << 2);
+    assert_eq!(title_entry.pgc.prohibited_ops.0, 0x0000_0003);
+    assert_eq!(title_entry.pgc.pg_playback_mode, 2);
+    assert_eq!(title_entry.pgc.cell_playback[0].cell_still_time, 5);
+    assert!(
+        !title_entry.pgc.cell_playback[1].seamless_play,
+        "seamless_play must be cleared after a still cell"
+    );
+
+    // Re-import into Studio project and verify key P1/P2 metadata roundtrips
+    let imp_dir = tmp.join("imported");
+    import_disc_to_project_json(&iso_path, &imp_dir).unwrap();
+    let imported = QuarkProject::load(&imp_dir.join("project.quark.json")).unwrap();
+    assert_eq!(imported.settings.region_mask, 0xFE);
+    assert_eq!(imported.settings.nbr_of_volumes, 2);
+    assert_eq!(imported.settings.volume_number, 2);
+    assert_eq!(imported.settings.disc_side, 2);
+    assert_eq!(imported.settings.parental_country, "US");
+    let imported_vtsm = imported
+        .menus
+        .iter()
+        .find(|m| m.domain == "VTSM")
+        .expect("imported VTSM root menu");
+    assert_eq!(imported_vtsm.display_modes, "wide_lb");
+    assert_eq!(imported_vtsm.uop_mask, 0x0000_0005);
+    assert_eq!(imported.titles[0].uop_mask, 0x0000_0003);
+    assert_eq!(imported.titles[0].pg_playback_mode, 2);
+    assert_eq!(imported.titles[0].parental_level, 3);
+    assert_eq!(imported.titles[0].audio_tracks[0].code_extension, 3);
+    assert_eq!(imported.titles[0].audio_tracks[0].application_mode, 2);
+    assert_eq!(imported.titles[0].subtitle_tracks[0].code_extension, 9);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn p1_p2_bridge_endpoints_lpcm_angles_bov_ddp_and_half_d1() {
+    use quark_es::lpcm::LpcmFormat;
+    use quark_es::mpeg2::{analyze_mpeg2_video, build_synthetic_mpeg2_stream};
+    use quark_json::parse_json;
+    use quark_spec::types::{PictureSize, VideoStandard};
+    use quark_studio_bridge::{StudioState, dispatch};
+
+    let tmp = std::env::temp_dir().join(format!("quark_p1_p2_bridge_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let state = StudioState::new();
+    let q = |p: &Path| {
+        quark_json::to_json_string(&quark_json::JsonValue::String(
+            p.to_string_lossy().into_owned(),
+        ))
+    };
+
+    // 1. prepare_lpcm
+    let wav_in = tmp.join("in.wav");
+    let wav_out = tmp.join("out_lpcm.wav");
+    let fmt = LpcmFormat {
+        rate: 48_000,
+        bits: 16,
+        channels: 2,
+    };
+    let pcm = vec![0u8; 48_000 * 4 / 10]; // 0.1s stereo 16-bit
+    let mut wav = fmt.wave_header(pcm.len() as u32).unwrap();
+    wav.extend_from_slice(&pcm);
+    fs::write(&wav_in, &wav).unwrap();
+    let lpcm_res = dispatch(
+        "prepare_lpcm",
+        &format!(
+            r#"{{"inputPath":{},"outputPath":{}}}"#,
+            q(&wav_in),
+            q(&wav_out)
+        ),
+        &state,
+    )
+    .unwrap();
+    let lpcm_json = parse_json(&lpcm_res).unwrap();
+    assert_eq!(lpcm_json.get_u64("sampleRateHz"), Some(48_000));
+    assert_eq!(lpcm_json.get_u64("channels"), Some(2));
+    assert!(wav_out.exists());
+
+    // 2. mux_angles (2 angles)
+    let a1 = tmp.join("angle1.m2v");
+    let a2 = tmp.join("angle2.m2v");
+    let ilvu_vob = tmp.join("ilvu.vob");
+    let m2v = build_synthetic_mpeg2_stream(VideoStandard::Ntsc, 2, 12);
+    fs::write(&a1, &m2v).unwrap();
+    fs::write(&a2, &m2v).unwrap();
+    let ang_res = dispatch(
+        "mux_angles",
+        &format!(
+            r#"{{"anglePaths":[{},{}],"outputPath":{}}}"#,
+            q(&a1),
+            q(&a2),
+            q(&ilvu_vob)
+        ),
+        &state,
+    )
+    .unwrap();
+    let ang_json = parse_json(&ang_res).unwrap();
+    assert_eq!(ang_json.get_u64("angles"), Some(2));
+    assert!(ang_json.get_u64("nvPacks").unwrap_or(0) >= 2);
+    assert!(ilvu_vob.exists());
+
+    // 3. inject_bov on the muxed VOB
+    let bov_vob = tmp.join("bov.vob");
+    let bov_res = dispatch(
+        "inject_bov",
+        &format!(
+            r#"{{"inputPath":{},"outputPath":{},"startPtm":45000,"endPtm":450000,"x1":40,"y1":40,"x2":200,"y2":100,"command":"jump_vts_ptt(1, 1);"}}"#,
+            q(&ilvu_vob),
+            q(&bov_vob)
+        ),
+        &state,
+    )
+    .unwrap();
+    let bov_json = parse_json(&bov_res).unwrap();
+    assert!(bov_json.get_u64("patchedNvPacks").unwrap_or(0) >= 1);
+    assert!(bov_vob.exists());
+
+    // 4. export_ddp from a quick built ISO
+    let iso_path = tmp.join("ddp_src.iso");
+    let ddp_dir = tmp.join("ddp_out");
+    let mds_path = tmp.join("ddp_out/DISC.mds");
+    let proj = QuarkProject::default();
+    build_project(&proj, Some(&tmp.join("ddp_build")), Some(&iso_path)).unwrap();
+    let ddp_res = dispatch(
+        "export_ddp",
+        &format!(
+            r#"{{"isoPath":{},"outputDir":{},"volumeId":"DDP_TEST","trackPath":"otp","layer0Sectors":0,"mdsPath":{}}}"#,
+            q(&iso_path),
+            q(&ddp_dir),
+            q(&mds_path)
+        ),
+        &state,
+    )
+    .unwrap();
+    let ddp_json = parse_json(&ddp_res).unwrap();
+    assert!(ddp_json.get_u64("totalSectors").unwrap_or(0) > 0);
+    assert!(ddp_dir.join("DDPID").exists());
+    assert!(mds_path.exists());
+
+    // 5. encode_mpeg2_video with Half-D1 (352x480) .y4m input
+    let y4m_path = tmp.join("half_d1.y4m");
+    let m2v_half = tmp.join("half_d1.m2v");
+    let mut y4m = b"YUV4MPEG2 W352 H480 F30000:1001 Ip A8:9 C420mpeg2\n".to_vec();
+    let y_plane = vec![128u8; 352 * 480];
+    let uv_plane = vec![128u8; 176 * 240];
+    for _ in 0..4 {
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.extend_from_slice(&y_plane);
+        y4m.extend_from_slice(&uv_plane);
+        y4m.extend_from_slice(&uv_plane);
+    }
+    fs::write(&y4m_path, &y4m).unwrap();
+    let enc_res = dispatch(
+        "encode_mpeg2_video",
+        &format!(
+            r#"{{"inputPath":{},"outputPath":{},"standard":"ntsc","aspect":"4:3","resolution":"half_d1","targetBitrateKbps":1800,"maxBitrateKbps":4000,"gopSize":12,"bFrames":0,"twoPass":false,"trellis":false}}"#,
+            q(&y4m_path),
+            q(&m2v_half)
+        ),
+        &state,
+    )
+    .unwrap();
+    let enc_json = parse_json(&enc_res).unwrap();
+    assert_eq!(enc_json.get_u64("framesEncoded"), Some(4));
+    let info = analyze_mpeg2_video(&fs::read(&m2v_half).unwrap()).unwrap();
+    assert_eq!(info.to_video_attributes().picture_size, PictureSize::HalfD1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

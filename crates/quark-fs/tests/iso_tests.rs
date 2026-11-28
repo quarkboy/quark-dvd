@@ -383,3 +383,127 @@ fn large_video_directory_lists_every_payload_in_both_filesystems() {
     }
     assert_eq!(pos, length);
 }
+
+#[test]
+fn hybrid_jacket_p_and_dvd_rom_iso_preserves_video_ts_and_extra_dirs() {
+    use quark_fs::{collect_extra_dir, reader::IsoReader, write_dvd_iso_hybrid};
+    use quark_ifo::{CompiledDisc, DiscFile};
+
+    let tmp = std::env::temp_dir().join(format!("quark_hybrid_iso_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let jacket_dir = tmp.join("jacket_src");
+    let rom_dir = tmp.join("rom_src");
+    fs::create_dir_all(&jacket_dir).unwrap();
+    fs::create_dir_all(&rom_dir).unwrap();
+
+    let jacket_payload = vec![0xA5u8; 3000];
+    let rom_payload = b"Quark DVD-ROM Bonus Booklet PDF payload".to_vec();
+    fs::write(jacket_dir.join("J00___5L.MP2"), &jacket_payload).unwrap();
+    fs::write(rom_dir.join("booklet.pdf"), &rom_payload).unwrap();
+
+    let extra_dirs = vec![
+        collect_extra_dir("JACKET_P", &jacket_dir).unwrap().unwrap(),
+        collect_extra_dir("DVD_ROM", &rom_dir).unwrap().unwrap(),
+    ];
+
+    let disc = CompiledDisc {
+        volume_id: "HYBRID_TEST".into(),
+        files: vec![
+            DiscFile {
+                name: "VIDEO_TS.IFO".into(),
+                data: vec![0x11; SECTOR_SIZE],
+                pre_gap_sectors: 0,
+            },
+            DiscFile {
+                name: "VIDEO_TS.BUP".into(),
+                data: vec![0x11; SECTOR_SIZE],
+                pre_gap_sectors: 15,
+            },
+        ],
+        total_sectors: 17,
+    };
+
+    let iso_path = tmp.join("hybrid.iso");
+    let layout = write_dvd_iso_hybrid(&disc, 0, &extra_dirs, &iso_path).unwrap();
+
+    // Verify VIDEO_TS files via IsoReader
+    let mut reader = IsoReader::open(&iso_path).unwrap();
+    assert_eq!(reader.video_ts_files.len(), 2);
+    assert_eq!(
+        reader.read_file("VIDEO_TS.IFO").unwrap(),
+        disc.files[0].data
+    );
+    assert_eq!(
+        reader.read_file("VIDEO_TS.BUP").unwrap(),
+        disc.files[1].data
+    );
+    drop(reader);
+
+    // Verify ISO 9660 root dir lists JACKET_P and DVD_ROM, and UDF 1.02 LVID records 4 files / 5 dirs
+    let iso_bytes = fs::read(&iso_path).unwrap();
+    let sector = |lba: usize| &iso_bytes[lba * SECTOR_SIZE..(lba + 1) * SECTOR_SIZE];
+    let le32 = |b: &[u8], off: usize| u32::from_le_bytes(b[off..off + 4].try_into().unwrap());
+    let lvid = sector(64);
+    assert_eq!(
+        le32(lvid, 120),
+        4,
+        "UDF LVID file count (2 VIDEO_TS + 2 hybrid)"
+    );
+    assert_eq!(
+        le32(lvid, 124),
+        5,
+        "UDF LVID dir count (root + AUDIO_TS + VIDEO_TS + JACKET_P + DVD_ROM)"
+    );
+
+    // Locate JACKET_P and DVD_ROM in ISO root dir (sector 259) and verify file payloads live after VIDEO_TS
+    let vts_last_lba = layout
+        .file_extents
+        .iter()
+        .map(|(_, lba, sz)| lba + sz.div_ceil(SECTOR_SIZE as u32))
+        .max()
+        .unwrap();
+    let root_sec = sector(259);
+    let mut found_dirs = std::collections::BTreeMap::new();
+    let mut off = 0usize;
+    while off < SECTOR_SIZE && root_sec[off] > 0 {
+        let len = usize::from(root_sec[off]);
+        let name_len = usize::from(root_sec[off + 32]);
+        let name = String::from_utf8_lossy(&root_sec[off + 33..off + 33 + name_len]).into_owned();
+        let lba = le32(root_sec, off + 2) as usize;
+        found_dirs.insert(name, lba);
+        off += len;
+    }
+    assert!(found_dirs.contains_key("JACKET_P"));
+    assert!(found_dirs.contains_key("DVD_ROM"));
+
+    let read_first_iso_file = |dir_lba: usize| -> (String, u32, Vec<u8>) {
+        let ds = sector(dir_lba);
+        let mut p = 0usize;
+        while p < SECTOR_SIZE && ds[p] > 0 {
+            let len = usize::from(ds[p]);
+            let is_dir = (ds[p + 25] & 2) != 0;
+            if !is_dir {
+                let nl = usize::from(ds[p + 32]);
+                let name = String::from_utf8_lossy(&ds[p + 33..p + 33 + nl]).into_owned();
+                let lba = le32(ds, p + 2);
+                let sz = le32(ds, p + 10) as usize;
+                let start = lba as usize * SECTOR_SIZE;
+                return (name, lba, iso_bytes[start..start + sz].to_vec());
+            }
+            p += len;
+        }
+        panic!("no file found in dir lba {dir_lba}");
+    };
+
+    let (j_name, j_lba, j_data) = read_first_iso_file(found_dirs["JACKET_P"]);
+    assert_eq!(j_name, "J00___5L.MP2;1");
+    assert!(j_lba >= vts_last_lba);
+    assert_eq!(j_data, jacket_payload);
+
+    let (r_name, r_lba, r_data) = read_first_iso_file(found_dirs["DVD_ROM"]);
+    assert_eq!(r_name, "BOOKLET.PDF;1");
+    assert!(r_lba >= vts_last_lba);
+    assert_eq!(r_data, rom_payload);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
