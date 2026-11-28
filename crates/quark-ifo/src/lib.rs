@@ -1,4 +1,9 @@
-//! Multi-VTS DVD-Video IFO/BUP compiler, 1 GiB VOB splitter, and 32 KiB ECC layout engine.
+//! Multi-VTS DVD-Video IFO/BUP compiler, 1 GiB VOB splitter, 32 KiB ECC layout engine,
+//! `CellTimes.txt` GOP snapper, and `Get VTS Sectors` repair utility.
+//!
+//! Supports commercial DVD-Video mastering metadata: Region Mask (`VMG_CAT`), Box-Set
+//! volumes/side, Parental Management (`PTL_MAIT`), multi-mode 16:9+4:3 menu button groups,
+//! PGC Random/Shuffle playback, per-cell still/seamless/commands, and audio/SPU IFO attributes.
 
 pub mod celltimes;
 pub mod fix_sectors;

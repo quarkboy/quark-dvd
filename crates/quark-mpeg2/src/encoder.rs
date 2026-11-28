@@ -1,16 +1,26 @@
 //! Broadcast-grade ISO/IEC 13818-2 MP@ML DVD-Video MPEG-2 software encoder.
 //!
 //! Features:
-//! - Full **I / P / B** GOP structure with closed-GOP DVD chapter compliance & display-to-coding reordering
-//! - Automatic **scene-change detection** (starts clean closed GOPs on hard cuts)
-//! - **3:2 soft telecine pulldown** (`NtscFilm23976Pulldown` with `tff`/`rff` cadence)
-//! - **Hierarchical diamond + half-pel motion estimation** (forward, backward, bidirectional)
-//! - **Closed-loop macroblock reconstruction** (bit-exact reference frames, zero drift)
-//! - **Custom & Preset Quantization Matrices** (`MpegDefault`, `Fox1`, `Avamat6`, `Qlb`, `Anime`)
-//! - **Perceptual Adaptive Quantization (`LumGain` / AQ)**: lowers Q in smooth/dark regions to eliminate
-//!   blocking & banding while redistributing bits from high-variance textures
-//! - **True 2-Pass VBR Rate Control + Strict 1,835,008-bit (224 KiB) VBV Compliance**: automatically
-//!   re-encodes any picture that threatens VBV underflow or exceeds DVD-Video bitrate limits.
+//! - Full **I / P / B** GOP structure with **Variable Open/Closed GOP** mode (open GOPs during
+//!   continuous video, automatic closed GOPs at GOP 0, scene cuts, and forced chapter stops) or
+//!   strict closed-GOP mode for multi-angle / arbitrary chapter entry
+//! - All DVD-Video resolutions: **Full D1** (`720×480/576`), **Cropped D1** (`704×480/576`),
+//!   **Half-D1** (`352×480/576`), and **SIF** (`352×240/288`)
+//! - **Progressive & Interlaced encoding** (Field-MC, Field-DCT, Alternate Scan, TFF/BFF) and
+//!   **3:2 soft telecine pulldown** (`NtscFilm23976Pulldown` with `tff`/`rff` cadence)
+//! - **Hierarchical diamond + half-pel motion estimation** with **Adaptive B-Frames** and
+//!   **Joint Iterative Bidirectional ME**, plus bit-exact closed-loop macroblock reconstruction
+//! - **Viterbi Trellis RDO quantization**, **Psy-Trellis & boundary pre-deblocking**,
+//!   **per-picture Auto-VLC** (Table B.14 / B.15), and **8/9/10-bit Intra DC precision**
+//! - **Custom & Preset 8×8 Quantization Matrices** (`HcMpeg`, `MpegDefault`, `Fox1`, `Avamat6`,
+//!   `Qlb`, `Anime`, etc.), **Adaptive Matrix Scaling**, and **Per-GOP Spectral CQM**
+//! - **Perceptual Adaptive Quantization** (`LumGain` AQ + **MB-Tree / TPL Temporal AQ**) and
+//!   psychovisual tuning profiles (`Standard`, `Film`, `Anime`)
+//! - **True 2-Pass VBR Rate Control**, **VBR Bitrate Zones**, **Forced Chapter I-Frames**,
+//!   strict **224 KiB VBV compliance**, and optional **mux-bandwidth P-STD burst shaping**
+//! - **Streaming ingest** (`.y4m`, `ffmpeg` pipe, VapourSynth `vspipe`) with pure-Rust cleanup
+//!   filters (`Stab`, `DeSpot`, `MDegrain1`, `LSFmod`, `Deband`, `Levels`/`Limiter`/`ChromaShift`)
+//!   and optional **Line-21 EIA-608 (`.scc`)** closed-caption injection.
 
 #![allow(
     clippy::cast_sign_loss,

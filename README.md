@@ -11,18 +11,18 @@ Binary structures, offsets, and DVD-VM semantics are implemented against public,
 ## Workspace Architecture
 
 ### Core Rust Crates (`unsafe_code = "forbid"`)
-- **`crates/quark-audio`** — Streams prepared 48 kHz integer PCM WAV into AC-3 or MP2 using the OxideAV Rust codecs. Studio exposes Audio Encoder alongside MPEG-2 Encoder.
+- **`crates/quark-audio`** — Streams prepared 48 kHz integer PCM WAV into AC-3 or MP2 using the OxideAV Rust codecs (plus lossless 48/96 kHz LPCM WAV validation in `quark-es`). Studio exposes Audio Encoder alongside MPEG-2 Encoder.
 - **`crates/quark-mpeg2`** — Pure-Rust ISO/IEC 13818-2 MP@ML MPEG-2 software encoder & decoder:
-  - 2-pass VBR rate control, strict 224 KiB VBV compliance, Viterbi Trellis RDO quantization, per-picture Auto-VLC (Table B.14 / B.15), adaptive B-frame placement, interlaced Field-MC + Field-DCT, 3:2 soft telecine pulldown, custom & preset 8×8 quantization matrices, LumGain AQ, forced chapter I-frames, and VBR rate zones.
+  - 2-pass VBR rate control, strict 224 KiB VBV compliance & optional mux-bandwidth burst shaping, Viterbi Trellis RDO + Psy-Trellis, per-picture Auto-VLC (Table B.14 / B.15), 8/9/10-bit Intra DC precision, adaptive B-frames + joint iterative bidirectional ME, variable open/closed GOPs, interlaced Field-MC + Field-DCT, 3:2 soft telecine pulldown, Full/Cropped/Half-D1/SIF resolutions, custom & preset 8×8 quantization matrices + Adaptive Matrix Scaling + Per-GOP Spectral CQM, LumGain + MB-Tree/TPL AQ, forced chapter I-frames, and VBR rate zones.
   - Constant-memory streaming ingest (native `.y4m`, VapourSynth `.vpy` via `vspipe`, and `.mp4`/`.mkv`/`.mov`/`.avi`/`.avs` via streaming `ffmpeg` pipe with zero temporary disk files).
   - Pure-Rust AviSynth-inspired streaming cleanup filters (`Stab` stabilization, `DeSpot`, `MDegrain1` motion-compensated degraining, `LSF` halo-free limited sharpening, `f3kdb`-style debanding, and BT.601 Levels/Limiter/ChromaShift).
 - **`crates/quark-json`** — Zero-dependency RFC 8259 JSON parser, streaming writer, and serialization traits shared across project I/O, CLI, and Studio IPC.
-- **`crates/quark-spec`** — Bit-exact binary parsers and serializers for `VIDEO_TS.IFO`, `VTS_xx_0.IFO`, `PGC`, `NV_PCK`/`PCI`/`DSI`, `SPU` subpictures, and 64-bit DVD-VM instructions.
-- **`crates/quark-es`** — Elementary stream analyzers & subtitle encoders (`.m2v`, `.ac3`, `.dts`, `.lpcm`, `.mp2`, `.sup`, `.sst`, `.son`, `.png`/`.bmp` → SPU).
-- **`crates/quark-mux`** — DVD-Video Program Stream (`.VOB`) muxer, demuxer, multi-angle interleaver, and Button-Over-Video (BOV) injector.
+- **`crates/quark-spec`** — Bit-exact binary parsers and serializers for `VIDEO_TS.IFO`, `VTS_xx_0.IFO`, `PGC`, `PTL_MAIT`, `NV_PCK`/`PCI`/`DSI`, `SPU` subpictures, and 64-bit DVD-VM instructions.
+- **`crates/quark-es`** — Elementary stream analyzers, MPEG-2 frame decoding, lossless LPCM WAV prep, Line-21 `.scc` closed captions, multi-mode 16:9+4:3 menu SPU projection, and subtitle encoders (`.m2v`, `.ac3`, `.dts`, `.lpcm`/`.wav`, `.mp2`, `.sup`, `.sst`, `.son`, `.png`/`.bmp` → SPU).
+- **`crates/quark-mux`** — DVD-Video Program Stream (`.VOB`) muxer, demuxer, lossless LPCM packer, multi-angle ILVU interleaver, and Button-Over-Video (BOV) injector.
 - **`crates/quark-vm`** — DVD-VM assembler/compiler (`QVM` / DVD-Script), disassembler, and interactive player simulator. [QVM syntax reference](crates/quark-vm/qvm-syntax.html).
-- **`crates/quark-ifo`** — Disc/IFO compiler, `CellTimes.txt` GOP chapter snapper, and `Get VTS Sectors` repair utility.
-- **`crates/quark-fs`** — UDF 1.02 / ISO 9660 bridge `.iso` mastering engine, DVD-9 ECC-aligned layer-break planner, and DDP 2.00 / `.mds` exporter.
+- **`crates/quark-ifo`** — Multi-VTS Disc/IFO compiler (Region Mask, Box-Set volumes/side, `PTL_MAIT` Parental Management, multi-mode menus, PGC Random/Shuffle), `CellTimes.txt` GOP chapter snapper, and `Get VTS Sectors` repair utility.
+- **`crates/quark-fs`** — UDF 1.02 / ISO 9660 bridge `.iso` mastering engine (with hybrid `JACKET_P` & `DVD-ROM` support), DVD-9 ECC-aligned OTP/PTP layer-break planner, and DDP 2.00 / `.mds` exporter.
 - **`crates/quark-verify`** — Standalone DVD-Video compliance verifier and P-STD hardware buffer simulator.
 - **`crates/quark-project`** — `.quark.json` project schema and full disc build orchestrator.
 - **`crates/quark-fixtures`** — Synthetic, copyright-free NTSC/PAL DVD-Video fixture generator for deterministic testing.

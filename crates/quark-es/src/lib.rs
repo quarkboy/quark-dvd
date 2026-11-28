@@ -1,4 +1,6 @@
-//! DVD-Video elementary stream parsers, compliance validators, and SPU packet encoder.
+//! DVD-Video elementary stream parsers, compliance validators, MPEG-2 frame decoding,
+//! lossless LPCM WAV preparation, Line-21 EIA-608 `.scc` closed captions, and SPU / multi-mode
+//! 16:9+4:3 menu subpicture encoding.
 
 pub mod audio;
 pub mod cc;

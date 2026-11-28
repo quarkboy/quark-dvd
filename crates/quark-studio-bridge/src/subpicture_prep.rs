@@ -1,3 +1,7 @@
+//! Subtitle & subpicture preparation backend: reads `.qspu.json`, `.srt`, `.ass`/`.ssa`,
+//! `.sst`/`.son`, and binary `.sup` streams, proofs cues with a title's `PGC_CLUT`, and
+//! compiles DVD-compliant `.sup` subpicture streams.
+
 use std::{fs, io::Write, path::Path};
 
 use crate::util::encode_base64;

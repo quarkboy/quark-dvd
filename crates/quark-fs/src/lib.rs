@@ -1,8 +1,10 @@
-//! Native **ISO 9660 + UDF 1.02 (ECMA-167) Bridge** DVD-Video `.iso` disc image builder.
+//! Native **ISO 9660 + UDF 1.02 (ECMA-167) Bridge** DVD-Video `.iso` disc image builder,
+//! DVD-9 ECC-aligned layer-break planner (OTP/PTP), and DDP 2.00 / `.mds` mastering exporter.
 //!
 //! Produces hardware-compliant DVD-Video `.iso` images with zero external dependencies,
 //! sharing exact physical file extents between ISO 9660 and UDF 1.02 in strict DVD-Video
-//! sector order (`VIDEO_TS.IFO` -> `VIDEO_TS.VOB` -> `VIDEO_TS.BUP` -> `VTS_xx_0.IFO` ...).
+//! sector order (`VIDEO_TS.IFO` -> `VIDEO_TS.VOB` -> `VIDEO_TS.BUP` -> `VTS_xx_0.IFO` ...),
+//! with optional hybrid `JACKET_P` stills and `DVD_ROM` bonus content.
 
 pub mod ddp;
 pub mod layer_break;

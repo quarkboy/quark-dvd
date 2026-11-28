@@ -1,4 +1,5 @@
-//! Incremental GOP index for chapter stills from a prepared title video.
+//! Incremental GOP indexer, chapter-still decoder, and GOP-cached frame-accurate MPEG-2
+//! playback engine (full I/P/B display-order decoding with open-GOP anchor handling).
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;

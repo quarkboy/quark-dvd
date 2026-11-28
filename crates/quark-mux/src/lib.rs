@@ -1,4 +1,5 @@
-//! Deterministic P-STD-accurate DVD-Video Program Stream (`.VOB`) multiplexer.
+//! Deterministic P-STD-accurate DVD-Video Program Stream (`.VOB`) multiplexer, demuxer,
+//! lossless LPCM packer, multi-angle ILVU interleaver, and Button-Over-Video (BOV) injector.
 
 pub mod bov;
 pub mod demux;

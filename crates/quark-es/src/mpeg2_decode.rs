@@ -1,7 +1,7 @@
-//! Spec-accurate pure-Rust ISO/IEC 13818-2 MPEG-2 Intra-Picture (I-frame) decoder facade.
+//! Spec-accurate pure-Rust ISO/IEC 13818-2 MPEG-2 video decoder facade (I-frames and full I/P/B).
 //!
-//! Delegates directly to `quark-mpeg2::decoder` (our full I/P/B software MPEG-2 decoder)
-//! so `quark-es` and Studio previews share a single verified codec implementation.
+//! Delegates directly to `quark-mpeg2::decoder` so `quark-es` and Studio previews/playback
+//! share a single verified codec implementation (`decode_mpeg2_iframe` and `decode_mpeg2_frames`).
 
 use quark_mpeg2::decoder::{Mpeg2Decoder, extract_video_es_if_vob as mpeg2_extract_es};
 
