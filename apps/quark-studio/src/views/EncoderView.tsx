@@ -61,6 +61,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     project.settings.standard === "PAL" ? "pal" : "film"
   );
   const [aspect, setAspect] = useState<"16:9" | "4:3">(project.settings.aspect);
+  const [resolution, setResolution] = useState<"full" | "cropped" | "half_d1" | "sif">("full");
   useEffect(() => {
     setStandard(project.settings.standard === "PAL" ? "pal" : "film");
   }, [project.settings.standard]);
@@ -205,6 +206,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         outputPath: outputPath.trim(),
         standard,
         aspect,
+        resolution,
         targetBitrateKbps,
         maxBitrateKbps,
         strictMuxReserveKbps: strictBuffer ? muxReserveKbps : undefined,
@@ -629,7 +631,15 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           >
             <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ color: "var(--muted)" }}>
-                DVD Scaling (720×{standard === "pal" ? 576 : 480}):
+                DVD Scaling (
+                {resolution === "cropped"
+                  ? `704×${standard === "pal" ? 576 : 480}`
+                  : resolution === "half_d1"
+                    ? `352×${standard === "pal" ? 576 : 480}`
+                    : resolution === "sif"
+                      ? `352×${standard === "pal" ? 288 : 240}`
+                      : `720×${standard === "pal" ? 576 : 480}`}
+                ):
               </span>
               <select
                 value={scaleMode}
@@ -697,6 +707,23 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <select value={aspect} onChange={(e) => setAspect(e.target.value as "16:9" | "4:3")}>
                 <option value="16:9">16:9 Anamorphic Widescreen</option>
                 <option value="4:3">4:3 Standard</option>
+              </select>
+            </label>
+
+            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+              <span style={{ color: "var(--muted)" }}>DVD Resolution</span>
+              <select
+                value={resolution}
+                onChange={(e) =>
+                  setResolution(e.target.value as "full" | "cropped" | "half_d1" | "sif")
+                }
+              >
+                <option value="full">Full D1 (720×{standard === "pal" ? 576 : 480})</option>
+                <option value="cropped">Cropped D1 (704×{standard === "pal" ? 576 : 480})</option>
+                <option value="half_d1">
+                  Half-D1 Long-Play (352×{standard === "pal" ? 576 : 480})
+                </option>
+                <option value="sif">SIF Archival (352×{standard === "pal" ? 288 : 240})</option>
               </select>
             </label>
 

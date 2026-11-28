@@ -68,6 +68,7 @@ pub struct StudioEncodeRequest {
     pub output_path: String,
     pub standard: String,
     pub aspect: String,
+    pub resolution: String,
     pub target_bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
     pub strict_mux_reserve_kbps: Option<u32>,
@@ -208,6 +209,7 @@ impl FromJson for StudioEncodeRequest {
             output_path,
             standard: v.get_str("standard").unwrap_or("ntsc").to_string(),
             aspect: v.get_str("aspect").unwrap_or("16:9").to_string(),
+            resolution: v.get_str("resolution").unwrap_or("full").to_string(),
             target_bitrate_kbps: v.get_u64("targetBitrateKbps").unwrap_or(4500) as u32,
             max_bitrate_kbps: v.get_u64("maxBitrateKbps").unwrap_or(8500) as u32,
             strict_mux_reserve_kbps: v
@@ -366,15 +368,21 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
         "crop" | "fill" => ScaleMode::Crop,
         _ => ScaleMode::Stretch,
     };
-    let target_h = match standard {
-        EncStandard::Pal25 => 576,
-        EncStandard::Ntsc2997 | EncStandard::NtscFilm23976Pulldown => 480,
+    let (target_w, target_h) = match (req.resolution.to_ascii_lowercase().as_str(), standard) {
+        ("cropped" | "704" | "704x480" | "704x576", EncStandard::Pal25) => (704, 576),
+        ("cropped" | "704" | "704x480" | "704x576", _) => (704, 480),
+        ("half_d1" | "half" | "352" | "352x480" | "352x576", EncStandard::Pal25) => (352, 576),
+        ("half_d1" | "half" | "352" | "352x480" | "352x576", _) => (352, 480),
+        ("sif" | "352x240" | "352x288", EncStandard::Pal25) => (352, 288),
+        ("sif" | "352x240" | "352x288", _) => (352, 240),
+        (_, EncStandard::Pal25) => (720, 576),
+        (_, _) => (720, 480),
     };
 
     let t0 = Instant::now();
     let mut reader = AutoFrameSource::open_auto(
         input_path,
-        720,
+        target_w,
         target_h,
         scale_mode,
         req.bt709_to_bt601,

@@ -16,8 +16,8 @@ use std::path::Path;
 
 use quark_es::mpeg2::analyze_mpeg2_video;
 use quark_es::spu::{SpuEncodeConfig, encode_image_to_spu, encode_spu_packet, parse_sup_stream};
-use quark_fs::write_dvd_iso;
-use quark_ifo::{DiscSpec, MenuSpec, TitleSpec, VtsSpec, compile_disc_with_progress};
+use quark_fs::{collect_extra_dir, write_dvd_iso_hybrid};
+use quark_ifo::{CellSpec, DiscSpec, MenuSpec, TitleSpec, VtsSpec, compile_disc_with_progress};
 use quark_mux::MuxSpuEvent;
 use quark_spec::types::{PuoMask, VideoStandard};
 use quark_spec::vm::VmCommand;
@@ -68,6 +68,21 @@ pub struct ProjectSettings {
     pub iso_path: String,
     pub layer_break_pad_sectors: u32,
     pub layer_break_path: String,
+    /// Region prohibition bitmask (`0x00` = Region-Free; bit `i` prohibits Region `i+1`).
+    pub region_mask: u8,
+    pub nbr_of_volumes: u16,
+    pub volume_number: u16,
+    pub disc_side: u8,
+    /// Optional 2-letter ISO-3166 country code for `PTL_MAIT` (empty = omit unless a title sets a level).
+    pub parental_country: String,
+    /// Permit 4:3 Letterbox display on 16:9 video (`V_ATR`).
+    pub permit_letterbox: bool,
+    /// Permit 4:3 Pan-Scan display on 16:9 video (`V_ATR`).
+    pub permit_pan_scan: bool,
+    /// Optional host directory containing DVD-Video `JACKET_P` still pictures (`J00___5L/M/S.MP2`).
+    pub jacket_p_dir: String,
+    /// Optional host directory containing hybrid `DVD_ROM` files to include in the ISO/UDF image.
+    pub dvd_rom_dir: String,
 }
 
 impl Default for ProjectSettings {
@@ -84,6 +99,15 @@ impl Default for ProjectSettings {
             iso_path: "./authored-disc.iso".to_string(),
             layer_break_pad_sectors: 0,
             layer_break_path: "otp".to_string(),
+            region_mask: 0,
+            nbr_of_volumes: 1,
+            volume_number: 1,
+            disc_side: 1,
+            parental_country: String::new(),
+            permit_letterbox: true,
+            permit_pan_scan: false,
+            jacket_p_dir: String::new(),
+            dvd_rom_dir: String::new(),
         }
     }
 }
@@ -200,6 +224,12 @@ pub struct TrackRef {
     pub label: String,
     pub language: String,
     pub path: String,
+    /// DVD-Video `code_extension` (`1` = Normal, `2` = Visually Impaired / Large, `3` = Director's Comments / Children, `9` = Forced SPU, etc.).
+    pub code_extension: u8,
+    /// Audio `application_mode` (`0` = Unspecified, `1` = Karaoke, `2` = Surround).
+    pub application_mode: u8,
+    /// Subpicture display mode mapping (`"all"` | `"wide"` | `"letterbox"` | `"panscan"` | `"wide_lb"`).
+    pub subp_modes: String,
 }
 
 /// Named chapter stop inside a title.
@@ -207,6 +237,12 @@ pub struct TrackRef {
 pub struct NamedChapter {
     pub name: String,
     pub gop_index: usize,
+    /// Per-cell still pause in seconds (`0` = none, `1..=254` = seconds, `255` = infinite).
+    pub still_time: u8,
+    /// Seamless playback flag across the cell boundary.
+    pub seamless: bool,
+    /// Optional single DVD-VM command executed at the end of this cell.
+    pub cell_cmd: String,
 }
 
 /// Named Title inside a VTS.
@@ -224,6 +260,12 @@ pub struct ProjectTitle {
     pub pre_script: String,
     pub post_script: String,
     pub uop_mask: u32,
+    pub still_time: u8,
+    pub pg_playback_mode: u8,
+    pub next_pgc_nr: u16,
+    pub prev_pgc_nr: u16,
+    pub goup_pgc_nr: u16,
+    pub parental_level: u8,
     pub notes: String,
 }
 
@@ -345,11 +387,20 @@ impl Default for QuarkProject {
                 chapters: vec![NamedChapter {
                     name: "Chapter 1".to_string(),
                     gop_index: 0,
+                    still_time: 0,
+                    seamless: false,
+                    cell_cmd: String::new(),
                 }],
                 clut: DEFAULT_PGC_CLUT,
                 pre_script: String::new(),
                 post_script: "call_ss_vtsm(3, 1);".to_string(),
                 uop_mask: 0,
+                still_time: 0,
+                pg_playback_mode: 0,
+                next_pgc_nr: 0,
+                prev_pgc_nr: 0,
+                goup_pgc_nr: 0,
+                parental_level: 0,
                 notes: String::new(),
             }],
             links: vec![ProjectLinkAnnotation {
@@ -608,8 +659,45 @@ impl QuarkProject {
         );
         let _ = writeln!(
             out,
-            "    \"layerBreakPath\": \"{}\"",
+            "    \"layerBreakPath\": \"{}\",",
             json_escape(&self.settings.layer_break_path)
+        );
+        let _ = writeln!(out, "    \"regionMask\": {},", self.settings.region_mask);
+        let _ = writeln!(
+            out,
+            "    \"nbrOfVolumes\": {},",
+            self.settings.nbr_of_volumes
+        );
+        let _ = writeln!(
+            out,
+            "    \"volumeNumber\": {},",
+            self.settings.volume_number
+        );
+        let _ = writeln!(out, "    \"discSide\": {},", self.settings.disc_side);
+        let _ = writeln!(
+            out,
+            "    \"parentalCountry\": \"{}\",",
+            json_escape(&self.settings.parental_country)
+        );
+        let _ = writeln!(
+            out,
+            "    \"permitLetterbox\": {},",
+            self.settings.permit_letterbox
+        );
+        let _ = writeln!(
+            out,
+            "    \"permitPanScan\": {},",
+            self.settings.permit_pan_scan
+        );
+        let _ = writeln!(
+            out,
+            "    \"jacketPDir\": \"{}\",",
+            json_escape(&self.settings.jacket_p_dir)
+        );
+        let _ = writeln!(
+            out,
+            "    \"dvdRomDir\": \"{}\"",
+            json_escape(&self.settings.dvd_rom_dir)
         );
         let _ = writeln!(out, "  }},");
 
@@ -746,7 +834,7 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"uopMask\":{},\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"uopMask\":{},\"stillTime\":{},\"pgPlaybackMode\":{},\"nextPgcNr\":{},\"prevPgcNr\":{},\"goupPgcNr\":{},\"parentalLevel\":{},\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
                 json_escape(&t.id),
                 json_escape(&t.name),
                 t.vts,
@@ -755,6 +843,12 @@ impl QuarkProject {
                 json_escape(&t.pre_script),
                 json_escape(&t.post_script),
                 t.uop_mask,
+                t.still_time,
+                t.pg_playback_mode,
+                t.next_pgc_nr,
+                t.prev_pgc_nr,
+                t.goup_pgc_nr,
+                t.parental_level,
                 json_escape(&t.notes),
                 t.clut
                     .iter()
@@ -768,11 +862,14 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\",\"codeExtension\":{},\"applicationMode\":{},\"subpModes\":\"{}\"}}",
                     tr.physical_index.map_or("null".into(), |n| n.to_string()),
                     json_escape(&tr.label),
                     json_escape(&tr.language),
-                    json_escape(&tr.path)
+                    json_escape(&tr.path),
+                    tr.code_extension,
+                    tr.application_mode,
+                    json_escape(&tr.subp_modes)
                 );
             }
             out.push_str("],\"subtitleTracks\":[");
@@ -782,11 +879,14 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\"}}",
+                    "{{\"physicalIndex\":{},\"label\":\"{}\",\"language\":\"{}\",\"path\":\"{}\",\"codeExtension\":{},\"applicationMode\":{},\"subpModes\":\"{}\"}}",
                     tr.physical_index.map_or("null".into(), |n| n.to_string()),
                     json_escape(&tr.label),
                     json_escape(&tr.language),
-                    json_escape(&tr.path)
+                    json_escape(&tr.path),
+                    tr.code_extension,
+                    tr.application_mode,
+                    json_escape(&tr.subp_modes)
                 );
             }
             out.push_str("],\"chapters\":[");
@@ -796,9 +896,12 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"name\":\"{}\",\"gopIndex\":{}}}",
+                    "{{\"name\":\"{}\",\"gopIndex\":{},\"stillTime\":{},\"seamless\":{},\"cellCmd\":\"{}\"}}",
                     json_escape(&ch.name),
-                    ch.gop_index
+                    ch.gop_index,
+                    ch.still_time,
+                    ch.seamless,
+                    json_escape(&ch.cell_cmd)
                 );
             }
             out.push_str("]}");
@@ -883,6 +986,9 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
                 label: "Main Audio".to_string(),
                 language: "en".to_string(),
                 path: s.to_string(),
+                code_extension: 1,
+                application_mode: 0,
+                subp_modes: "all".to_string(),
             });
         }
         if let Some(s) = root.get_str("subpPath")
@@ -893,6 +999,9 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
                 label: "Subtitles 1".to_string(),
                 language: "en".to_string(),
                 path: s.to_string(),
+                code_extension: 1,
+                application_mode: 0,
+                subp_modes: "all".to_string(),
             });
         }
     }
@@ -1037,6 +1146,15 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
             iso_path: s.get_str("isoPath").unwrap_or_default().to_string(),
             layer_break_pad_sectors: s.get_u64("layerBreakPadSectors").unwrap_or(0) as u32,
             layer_break_path: s.get_str("layerBreakPath").unwrap_or("otp").to_string(),
+            region_mask: s.get_u64("regionMask").unwrap_or(0) as u8,
+            nbr_of_volumes: s.get_u64("nbrOfVolumes").unwrap_or(1).max(1) as u16,
+            volume_number: s.get_u64("volumeNumber").unwrap_or(1).max(1) as u16,
+            disc_side: s.get_u64("discSide").unwrap_or(1).clamp(1, 2) as u8,
+            parental_country: s.get_str("parentalCountry").unwrap_or_default().to_string(),
+            permit_letterbox: s.get_bool("permitLetterbox").unwrap_or(true),
+            permit_pan_scan: s.get_bool("permitPanScan").unwrap_or(false),
+            jacket_p_dir: s.get_str("jacketPDir").unwrap_or_default().to_string(),
+            dvd_rom_dir: s.get_str("dvdRomDir").unwrap_or_default().to_string(),
         };
     }
     if let Some(assets) = root.get("assets").and_then(JsonValue::as_array) {
@@ -1205,6 +1323,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                                 label: tr.get_str("label").unwrap_or("Audio").to_string(),
                                 language: tr.get_str("language").unwrap_or("en").to_string(),
                                 path: tr.get_str("path").unwrap_or_default().to_string(),
+                                code_extension: tr.get_u64("codeExtension").unwrap_or(1) as u8,
+                                application_mode: tr.get_u64("applicationMode").unwrap_or(0) as u8,
+                                subp_modes: tr.get_str("subpModes").unwrap_or("all").to_string(),
                             })
                             .collect()
                     }),
@@ -1220,6 +1341,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                                 label: tr.get_str("label").unwrap_or("Subtitles").to_string(),
                                 language: tr.get_str("language").unwrap_or("en").to_string(),
                                 path: tr.get_str("path").unwrap_or_default().to_string(),
+                                code_extension: tr.get_u64("codeExtension").unwrap_or(1) as u8,
+                                application_mode: tr.get_u64("applicationMode").unwrap_or(0) as u8,
+                                subp_modes: tr.get_str("subpModes").unwrap_or("all").to_string(),
                             })
                             .collect()
                     }),
@@ -1228,6 +1352,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                         vec![NamedChapter {
                             name: "Chapter 1".to_string(),
                             gop_index: 0,
+                            still_time: 0,
+                            seamless: false,
+                            cell_cmd: String::new(),
                         }]
                     },
                     |arr| {
@@ -1238,6 +1365,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                                     .get_str("name")
                                     .map_or_else(|| format!("Chapter {}", ci + 1), str::to_string),
                                 gop_index: ch.get_u64("gopIndex").unwrap_or(0) as usize,
+                                still_time: ch.get_u64("stillTime").unwrap_or(0) as u8,
+                                seamless: ch.get_bool("seamless").unwrap_or(false),
+                                cell_cmd: ch.get_str("cellCmd").unwrap_or_default().to_string(),
                             })
                             .collect()
                     },
@@ -1260,6 +1390,12 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                     .unwrap_or("call_ss_vtsm(3, 1);")
                     .to_string(),
                 uop_mask: t.get_u64("uopMask").unwrap_or(0) as u32,
+                still_time: t.get_u64("stillTime").unwrap_or(0) as u8,
+                pg_playback_mode: t.get_u64("pgPlaybackMode").unwrap_or(0) as u8,
+                next_pgc_nr: t.get_u64("nextPgcNr").unwrap_or(0) as u16,
+                prev_pgc_nr: t.get_u64("prevPgcNr").unwrap_or(0) as u16,
+                goup_pgc_nr: t.get_u64("goupPgcNr").unwrap_or(0) as u16,
+                parental_level: t.get_u64("parentalLevel").unwrap_or(0) as u8,
                 notes: t.get_str("notes").unwrap_or_default().to_string(),
             })
             .collect();
@@ -1612,12 +1748,14 @@ pub fn build_project_with_progress(
             };
             let mut audio_tracks = Vec::new();
             let mut audio_ids = Vec::new();
+            let mut audio_extensions = Vec::new();
             for tr in &t.audio_tracks {
                 if !tr.path.trim().is_empty() {
                     let bytes = fs::read(tr.path.trim())
                         .map_err(|e| format!("read audio `{}`: {e}", tr.path))?;
                     audio_ids.push(tr.physical_index.unwrap_or(audio_tracks.len() as u8));
                     audio_tracks.push((track_language(&tr.language), bytes));
+                    audio_extensions.push((tr.code_extension, tr.application_mode));
                 }
             }
             let mut spu_events = Vec::new();
@@ -1636,11 +1774,34 @@ pub fn build_project_with_progress(
                     }
                 }
             }
+            let subp_extensions: Vec<(u8, u8)> = t
+                .subtitle_tracks
+                .iter()
+                .map(|tr| {
+                    let mask = match tr.subp_modes.as_str() {
+                        "wide" => 1,
+                        "letterbox" => 2,
+                        "panscan" => 4,
+                        "wide_lb" => 3,
+                        _ => 0,
+                    };
+                    (tr.code_extension, mask)
+                })
+                .collect();
             let chapter_gops: Vec<usize> = if t.chapters.is_empty() {
                 vec![0]
             } else {
                 t.chapters.iter().map(|c| c.gop_index).collect()
             };
+            let chapter_cells: Vec<CellSpec> = t
+                .chapters
+                .iter()
+                .map(|c| CellSpec {
+                    still_time: c.still_time,
+                    seamless: c.seamless,
+                    cell_cmd: c.cell_cmd.clone(),
+                })
+                .collect();
             titles.push(TitleSpec {
                 audio_ids,
                 subp_ids: t
@@ -1657,12 +1818,21 @@ pub fn build_project_with_progress(
                     .collect(),
                 video_es,
                 audio_tracks,
+                audio_extensions,
+                subp_extensions,
                 spu_events,
                 chapter_gops,
+                chapter_cells,
                 clut: Some(t.clut),
                 pre_script: t.pre_script.clone(),
                 post_script: t.post_script.clone(),
                 uop_ctl: PuoMask(t.uop_mask),
+                still_time: t.still_time,
+                pg_playback_mode: t.pg_playback_mode,
+                next_pgc_nr: t.next_pgc_nr,
+                prev_pgc_nr: t.prev_pgc_nr,
+                goup_pgc_nr: t.goup_pgc_nr,
+                parental_level: t.parental_level,
             });
         }
         if titles.is_empty() {
@@ -1678,6 +1848,15 @@ pub fn build_project_with_progress(
         });
     }
 
+    let parental_country = {
+        let b = project.settings.parental_country.trim().as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1].is_ascii_alphabetic() {
+            Some([b[0].to_ascii_uppercase(), b[1].to_ascii_uppercase()])
+        } else {
+            None
+        }
+    };
+
     let disc_spec = DiscSpec {
         volume_id: volume_id.clone(),
         provider_id: project.settings.provider_id.clone(),
@@ -1686,6 +1865,13 @@ pub fn build_project_with_progress(
         vmgm_language: menu_language(project, "VMGM", 0)?,
         vmgm_menus,
         title_sets,
+        region_mask: project.settings.region_mask,
+        nbr_of_volumes: project.settings.nbr_of_volumes,
+        volume_number: project.settings.volume_number,
+        disc_side: project.settings.disc_side,
+        parental_country,
+        permit_letterbox: project.settings.permit_letterbox,
+        permit_pan_scan: project.settings.permit_pan_scan,
     };
 
     let order: Vec<_> = project.titles.iter().map(|t| t.vts.max(1)).collect();
@@ -1722,6 +1908,27 @@ pub fn build_project_with_progress(
         .map_err(|e| format!("write VIDEO_TS to {}: {e}", out_root.display()))?;
     let video_ts_dir = out_root.join("VIDEO_TS");
 
+    // Collect optional hybrid JACKET_P and DVD_ROM directories and mirror them to out_root.
+    let mut extra_dirs = Vec::new();
+    for (dir_name, host_str) in [
+        ("JACKET_P", project.settings.jacket_p_dir.trim()),
+        ("DVD_ROM", project.settings.dvd_rom_dir.trim()),
+    ] {
+        if !host_str.is_empty()
+            && let Some(ed) = collect_extra_dir(dir_name, Path::new(host_str))
+                .map_err(|e| format!("collect {dir_name}: {e}"))?
+        {
+            let dest_dir = out_root.join(&ed.name);
+            fs::create_dir_all(&dest_dir)
+                .map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+            for (fname, src, _) in &ed.files {
+                fs::copy(src, dest_dir.join(fname))
+                    .map_err(|e| format!("copy {dir_name}/{fname}: {e}"))?;
+            }
+            extra_dirs.push(ed);
+        }
+    }
+
     let iso_written = if let Some(iso_path) = iso_target {
         progress(BuildStep::MasterIso);
         if let Some(parent) = iso_path.parent()
@@ -1729,9 +1936,10 @@ pub fn build_project_with_progress(
         {
             fs::create_dir_all(parent).map_err(|e| format!("create iso dir: {e}"))?;
         }
-        write_dvd_iso(
+        write_dvd_iso_hybrid(
             &compiled,
             project.settings.layer_break_pad_sectors,
+            &extra_dirs,
             iso_path,
         )
         .map_err(|e| format!("write ISO {}: {e}", iso_path.display()))?;

@@ -514,11 +514,15 @@ fn extract_project(
                     path: rel.clone(),
                     notes: format!("Language: {lang}"),
                 });
+                let a_attr = vts.vts_audio_attrs.get(idx);
                 audio_tracks.push(TrackRef {
                     physical_index: Some(id & 7),
                     label: format!("Audio {} ({})", idx + 1, ext.to_ascii_uppercase()),
                     language: lang,
                     path: rel,
+                    code_extension: a_attr.map_or(1, |a| a.code_extension),
+                    application_mode: a_attr.map_or(0, |a| a.application_mode),
+                    subp_modes: "all".to_string(),
                 });
             }
 
@@ -550,11 +554,17 @@ fn extract_project(
                     path: rel.clone(),
                     notes: format!("Language: {lang}"),
                 });
+                let s_code_ext = logical_slot
+                    .and_then(|slot| vts.vts_subp_attrs.get(slot))
+                    .map_or(1, |s| s.code_extension);
                 subtitle_tracks.push(TrackRef {
                     physical_index: Some(sub_id & 31),
                     label: format!("Subtitle {}", idx + 1),
                     language: lang,
                     path: rel,
+                    code_extension: s_code_ext,
+                    application_mode: 0,
+                    subp_modes: "all".to_string(),
                 });
             }
 
@@ -585,11 +595,15 @@ fn extract_project(
                     .get(slot)
                     .filter(|a| a.language_present)
                     .map_or_else(String::new, |a| lang_code_str(a.language_code));
+                let s_code_ext = vts.vts_subp_attrs.get(slot).map_or(1, |a| a.code_extension);
                 subtitle_tracks.push(TrackRef {
                     physical_index: Some(physical),
                     label: format!("Subtitle {}", slot + 1),
                     language,
                     path: String::new(),
+                    code_extension: s_code_ext,
+                    application_mode: 0,
+                    subp_modes: "all".to_string(),
                 });
             }
 
@@ -607,9 +621,18 @@ fn extract_project(
                             idx + 1
                         )
                     })?;
+                let cell_pb = part
+                    .pgn
+                    .checked_sub(1)
+                    .and_then(|p| entry.pgc.program_map.get(usize::from(p)))
+                    .and_then(|c| c.checked_sub(1))
+                    .and_then(|c| entry.pgc.cell_playback.get(usize::from(c)));
                 chapters.push(NamedChapter {
                     name: format!("Chapter {}", idx + 1),
                     gop_index: *gop_index,
+                    still_time: cell_pb.map_or(0, |c| c.cell_still_time),
+                    seamless: cell_pb.is_some_and(|c| c.seamless_play),
+                    cell_cmd: String::new(),
                 });
             }
             let pre_script =
@@ -647,6 +670,18 @@ fn extract_project(
                     pre_script,
                     post_script,
                     uop_mask: entry.pgc.prohibited_ops.0,
+                    still_time: entry.pgc.still_time,
+                    pg_playback_mode: entry.pgc.pg_playback_mode,
+                    next_pgc_nr: entry.pgc.next_pgc_nr,
+                    prev_pgc_nr: entry.pgc.prev_pgc_nr,
+                    goup_pgc_nr: entry.pgc.goup_pgc_nr,
+                    parental_level: entry
+                        .parental_mask
+                        .trailing_zeros()
+                        .checked_add(1)
+                        .filter(|_| entry.parental_mask != 0)
+                        .unwrap_or(0)
+                        .min(8) as u8,
                     notes: format!("Imported from VTS_{vts_nr:02} PGC {pgcn}"),
                 },
             );
@@ -722,6 +757,19 @@ fn extract_project(
             iso_path: format!("./{slug}.iso"),
             layer_break_pad_sectors: 0,
             layer_break_path: "otp".to_string(),
+            region_mask: (vmg.vmg_category & 0xFF) as u8,
+            nbr_of_volumes: vmg.nbr_of_volumes.max(1),
+            volume_number: vmg.volume_number.max(1),
+            disc_side: vmg.disc_side.clamp(1, 2),
+            parental_country: vmg
+                .ptl_mait
+                .as_ref()
+                .and_then(|p| p.countries.first())
+                .map_or_default(|c| String::from_utf8_lossy(&c.country_code).into_owned()),
+            permit_letterbox: true,
+            permit_pan_scan: false,
+            jacket_p_dir: String::new(),
+            dvd_rom_dir: String::new(),
         },
         assets,
         scripts: vec![NamedScript {

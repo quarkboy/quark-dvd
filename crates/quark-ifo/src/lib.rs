@@ -114,6 +114,17 @@ pub struct MenuSpec {
     pub uop_ctl: PuoMask,
 }
 
+/// Optional per-chapter/cell playback flags for authored titles.
+#[derive(Debug, Clone, Default)]
+pub struct CellSpec {
+    /// Per-cell still time in seconds (`0` = none, `1..=254` = seconds, `255` = infinite).
+    pub still_time: u8,
+    /// Seamless playback joint with previous cell (automatically cleared if previous cell has a still pause or cell command).
+    pub seamless: bool,
+    /// Optional single DVD-VM command executed at the end of this cell.
+    pub cell_cmd: String,
+}
+
 /// Specification for a single Title inside a VTS.
 #[derive(Debug, Clone)]
 pub struct TitleSpec {
@@ -124,17 +135,30 @@ pub struct TitleSpec {
     pub video_es: Vec<u8>,
     /// Elementary audio tracks (`(language_code, bytes)`).
     pub audio_tracks: Vec<([u8; 2], Vec<u8>)>,
+    /// Optional `(code_extension, application_mode)` per audio track.
+    pub audio_extensions: Vec<(u8, u8)>,
     /// Language of each logical subtitle track in stream-index order.
     pub subtitle_languages: Vec<[u8; 2]>,
+    /// Optional `(code_extension, display_mode_mask)` per subtitle track.
+    pub subp_extensions: Vec<(u8, u8)>,
     /// Pre-encoded SPU events.
     pub spu_events: Vec<MuxSpuEvent>,
     /// 0-based GOP indices where chapters/cells begin (defaults to `[0]`).
     pub chapter_gops: Vec<usize>,
+    /// Optional per-chapter cell settings (aligned with `chapter_gops`).
+    pub chapter_cells: Vec<CellSpec>,
     /// Optional 16-entry YCbCr PGC Color Look-Up Table (`0x00YYCbCr`) for subtitle streams.
     pub clut: Option<[u32; 16]>,
     pub pre_script: String,
     pub post_script: String,
     pub uop_ctl: PuoMask,
+    pub still_time: u8,
+    pub pg_playback_mode: u8,
+    pub next_pgc_nr: u16,
+    pub prev_pgc_nr: u16,
+    pub goup_pgc_nr: u16,
+    /// Parental level (`0` = none/unrated, `1..=8` = G..NC-17/Adult).
+    pub parental_level: u8,
 }
 
 /// Specification for one Video Title Set (`VTS_xx`).
@@ -155,6 +179,17 @@ pub struct DiscSpec {
     pub vmgm_language: [u8; 2],
     pub vmgm_menus: Vec<MenuSpec>,
     pub title_sets: Vec<VtsSpec>,
+    /// Region prohibition bitmask (`0x00` = Region-Free; bit `i` prohibits Region `i+1`).
+    pub region_mask: u8,
+    pub nbr_of_volumes: u16,
+    pub volume_number: u16,
+    pub disc_side: u8,
+    /// Optional 2-letter ISO-3166 country code (e.g. `*b"US"`) to emit `PTL_MAIT`.
+    pub parental_country: Option<[u8; 2]>,
+    /// Permit 4:3 Letterbox display on 16:9 video (`V_ATR`).
+    pub permit_letterbox: bool,
+    /// Permit 4:3 Pan-Scan display on 16:9 video (`V_ATR`).
+    pub permit_pan_scan: bool,
 }
 
 /// A single physical file inside `VIDEO_TS` in strict DVD-Video sector order.
@@ -480,7 +515,11 @@ pub fn compile_disc_with_progress(
                 }
                 let info = analyze_audio_auto(bytes)?;
                 check_stream_issues(&info.issues)?;
-                let attr = info.to_audio_attributes(*lang);
+                let mut attr = info.to_audio_attributes(*lang);
+                if let Some(&(code_ext, app_mode)) = title.audio_extensions.get(i) {
+                    attr.code_extension = code_ext;
+                    attr.application_mode = app_mode;
+                }
                 for slot in logical_audio_slots(source, physical) {
                     audio_control[slot] = 0x8000 | u16::from(physical) << 8;
                     if slot > vts_audio_attrs.len() {
@@ -502,9 +541,17 @@ pub fn compile_disc_with_progress(
                         };
                         *existing = AudioAttributes {
                             channels,
-                            code_extension: existing.code_extension,
+                            code_extension: if source.is_some() {
+                                existing.code_extension
+                            } else {
+                                attr.code_extension
+                            },
                             application_info: existing.application_info,
-                            application_mode: existing.application_mode,
+                            application_mode: if source.is_some() {
+                                existing.application_mode
+                            } else {
+                                attr.application_mode
+                            },
                             ..attr
                         };
                     } else {
@@ -542,10 +589,18 @@ pub fn compile_disc_with_progress(
                                 .any(|s| ((c >> s) & 31) == u32::from(physical))
                     })
                     .collect();
-                let fallback = [(
-                    usize::from(physical),
-                    0x8000_0000 | (u32::from(physical) * 0x0101_0101),
-                )];
+                let (subp_code_ext, subp_disp_mask) =
+                    title.subp_extensions.get(i).copied().unwrap_or((1, 0));
+                let fallback_word = if subp_disp_mask == 0 {
+                    0x8000_0000 | (u32::from(physical) * 0x0101_0101)
+                } else {
+                    let p = u32::from(physical);
+                    let wide = if (subp_disp_mask & 1) != 0 { p } else { 0 };
+                    let lb = if (subp_disp_mask & 2) != 0 { p } else { 0 };
+                    let ps = if (subp_disp_mask & 4) != 0 { p } else { 0 };
+                    0x8000_0000 | (p << 24) | (wide << 16) | (lb << 8) | ps
+                };
+                let fallback = [(usize::from(physical), fallback_word)];
                 let mapped = if slots.is_empty() {
                     &fallback[..]
                 } else {
@@ -571,7 +626,8 @@ pub fn compile_disc_with_progress(
                             "gap in logical subtitle table".into(),
                         ));
                     }
-                    let attr = SubpictureAttributes::rle(lang);
+                    let mut attr = SubpictureAttributes::rle(lang);
+                    attr.code_extension = subp_code_ext;
                     if let Some(existing) = vts_subp_attrs.get_mut(slot) {
                         if sub_seen[slot] && existing.language_code != lang {
                             return Err(IfoError::InvalidSpec(format!(
@@ -581,6 +637,9 @@ pub fn compile_disc_with_progress(
                         }
                         existing.language_code = lang;
                         existing.language_present = attr.language_present;
+                        if source.is_none() {
+                            existing.code_extension = attr.code_extension;
+                        }
                     } else {
                         vts_subp_attrs.push(attr);
                     }
@@ -651,6 +710,12 @@ pub fn compile_disc_with_progress(
                 pgc.pg_playback_mode = layout.pgc.pg_playback_mode;
                 pgc.still_time = layout.pgc.still_time;
                 pgc.prohibited_ops = layout.pgc.prohibited_ops;
+            } else {
+                pgc.next_pgc_nr = title.next_pgc_nr;
+                pgc.prev_pgc_nr = title.prev_pgc_nr;
+                pgc.goup_pgc_nr = title.goup_pgc_nr;
+                pgc.pg_playback_mode = title.pg_playback_mode;
+                pgc.still_time = title.still_time;
             }
             pgc.audio_control = audio_control;
             pgc.subp_control = subp_control;
@@ -719,6 +784,21 @@ pub fn compile_disc_with_progress(
                         cell_info.cell_still_time = 0;
                     }
                     playback = cell_info;
+                } else if let Some(cs) = title.chapter_cells.get(c_idx) {
+                    playback.cell_still_time = cs.still_time;
+                    let prev_allows_seamless = pgc
+                        .cell_playback
+                        .last()
+                        .is_some_and(|p| p.cell_still_time == 0 && p.cell_cmd_nr == 0);
+                    playback.seamless_play = cs.seamless && prev_allows_seamless;
+                    let cmd_src = cs.cell_cmd.trim();
+                    if !cmd_src.is_empty() {
+                        let compiled = compile_script(cmd_src, VmDomain::VtsTitle)?;
+                        if let Some(&first_cmd) = compiled.first() {
+                            pgc.commands.cell_commands.push(first_cmd);
+                            playback.cell_cmd_nr = pgc.commands.cell_commands.len() as u8;
+                        }
+                    }
                 }
                 playback.last_vobu_start_sector = base_sector + mux_out.vobu_sectors[end - 1];
                 pgc.cell_playback.push(playback);
@@ -742,10 +822,15 @@ pub fn compile_disc_with_progress(
 
             title_chapter_counts.push(ptts.len() as u16);
             ptt_titles.push(ptts);
+            let parental_mask = if title.parental_level > 0 {
+                1u16 << (title.parental_level.clamp(1, 8) - 1)
+            } else {
+                0
+            };
             pgcit_entries.push(PgcEntry {
                 category_byte0: 0x80 | ((t_idx + 1) as u8 & 0x7F),
                 block_mode: 0,
-                parental_mask: 0,
+                parental_mask,
                 pgc,
             });
             tmaps.push(TimeMap {
@@ -764,6 +849,11 @@ pub fn compile_disc_with_progress(
             return Err(IfoError::InvalidSpec(format!(
                 "VTS {vts_nr} exceeds 9 VOB segments (9 GiB max per VTS)"
             )));
+        }
+
+        if vts_video_attr.aspect_ratio == quark_spec::types::AspectRatio::Ratio16x9 {
+            vts_video_attr.permit_letterbox = spec.permit_letterbox;
+            vts_video_attr.permit_pan_scan = spec.permit_pan_scan;
         }
 
         let mut vts_ifo = VtsIfo {
@@ -832,13 +922,26 @@ pub fn compile_disc_with_progress(
     provider_id[..copy_len].copy_from_slice(&prov_bytes[..copy_len]);
 
     let mut titles = Vec::new();
-    for vts in &compiled_vts_list {
+    let mut any_parental = spec.parental_country.is_some();
+    for (vts_idx, vts) in compiled_vts_list.iter().enumerate() {
         for (tt_idx, &nr_of_ptts) in vts.title_chapter_counts.iter().enumerate() {
+            let level = spec
+                .title_sets
+                .get(vts_idx)
+                .and_then(|vs| vs.titles.get(tt_idx))
+                .map_or(0, |t| t.parental_level);
+            if level > 0 {
+                any_parental = true;
+            }
             titles.push(TitleInfo {
                 playback_type: 0x3C,
                 nr_of_angles: 1,
                 nr_of_ptts,
-                parental_id: 0,
+                parental_id: if level > 0 {
+                    u16::from(level.clamp(1, 8))
+                } else {
+                    0
+                },
                 vts_nr: vts.vts_nr,
                 vts_title_nr: (tt_idx + 1) as u8,
                 vts_start_sector: 0, // patched below
@@ -868,14 +971,26 @@ pub fn compile_disc_with_progress(
         titles = ordered;
     }
 
+    let nbr_of_volumes = spec.nbr_of_volumes.max(1);
+    let volume_number = spec.volume_number.clamp(1, nbr_of_volumes);
+    let disc_side = spec.disc_side.clamp(1, 2);
+    let ptl_mait = if any_parental {
+        Some(quark_spec::ifo::PtlMait::standard_country(
+            spec.parental_country.unwrap_or(*b"US"),
+            compiled_vts_list.len() as u16,
+        ))
+    } else {
+        None
+    };
+
     let mut vmg_ifo = VmgIfo {
         vmg_last_sector: 0,
         vmgi_last_sector: 0,
         spec_version: DVD_SPEC_VERSION_1_1,
-        vmg_category: 0,
-        nbr_of_volumes: 1,
-        volume_number: 1,
-        disc_side: 1,
+        vmg_category: u32::from(spec.region_mask),
+        nbr_of_volumes,
+        volume_number,
+        disc_side,
         nr_of_title_sets: compiled_vts_list.len() as u16,
         provider_id,
         vmg_pos_code: 0,
@@ -888,6 +1003,7 @@ pub fn compile_disc_with_progress(
         first_play_pgc: fp_pgc,
         titles,
         vmgm_pgci_ut,
+        ptl_mait,
         vmgm_c_adt,
         vmgm_vobu_admap,
     };

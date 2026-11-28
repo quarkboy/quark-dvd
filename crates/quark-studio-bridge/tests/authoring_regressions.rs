@@ -49,6 +49,9 @@ fn shared_slot_conflicts_name_every_assignment_and_duration_cache_tracks_revisio
         language: "en".into(),
         path: audio.to_str().unwrap().into(),
         physical_index: None,
+        code_extension: 1,
+        application_mode: 0,
+        subp_modes: "all".into(),
     }];
     let mut next = p.titles[0].clone();
     next.id = "two".into();

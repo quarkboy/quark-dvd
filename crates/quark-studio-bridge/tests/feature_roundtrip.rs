@@ -178,6 +178,9 @@ fn lpcm_import_rebuild_preserves_packed_samples_and_global_title_order() {
         label: "PCM".into(),
         language: "fr".into(),
         path: path.to_string_lossy().into_owned(),
+        code_extension: 1,
+        application_mode: 0,
+        subp_modes: "all".into(),
     }];
     let mut second = source.titles[0].clone();
     second.vts = 2;
@@ -451,6 +454,9 @@ fn studio_roundtrip_preserves_compound_buttons_per_program_and_resume_cells() {
         .map(|g| quark_project::NamedChapter {
             name: format!("Scene {g}"),
             gop_index: g,
+            still_time: 0,
+            seamless: false,
+            cell_cmd: String::new(),
         })
         .to_vec();
     let restored = QuarkProject::from_json_str(&project.to_json_pretty()).unwrap();
@@ -501,12 +507,18 @@ fn studio_keeps_raw_domain_languages_and_unlabelled_audio() {
         label: "Stereo".into(),
         language: String::new(),
         path: audio.to_string_lossy().into_owned(),
+        code_extension: 1,
+        application_mode: 0,
+        subp_modes: "all".into(),
     }];
     project.titles[0].subtitle_tracks = vec![TrackRef {
         physical_index: Some(0),
         language: "fr".into(),
         path: String::new(),
         label: "French".into(),
+        code_extension: 1,
+        application_mode: 0,
+        subp_modes: "all".into(),
     }];
     let source = dir.join("source.iso");
     build_project(&project, Some(&dir.join("source")), Some(&source)).unwrap();

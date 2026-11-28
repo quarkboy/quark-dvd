@@ -476,6 +476,108 @@ impl VtsTmapti {
     }
 }
 
+/// One country's 8-level parental management bitmask table inside `PTL_MAIT`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PtlMaitCountry {
+    /// Two-letter ISO-3166 country code (e.g. `*b"US"`, `*b"GB"`, `*b"JP"`).
+    pub country_code: [u8; 2],
+    /// 8 parental levels (index 0 = level 8 / highest, index 7 = level 1 / lowest).
+    /// Each level holds `(1 + nr_of_vtss)` `u16` bitmasks: `[vmg_mask, vts_1_mask, ..., vts_n_mask]`.
+    pub level_masks: [Vec<u16>; 8],
+}
+
+/// `PTL_MAIT` — Parental Management Information Table in `VIDEO_TS.IFO`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PtlMait {
+    pub nr_of_vtss: u16,
+    pub countries: Vec<PtlMaitCountry>,
+}
+
+impl PtlMait {
+    /// Builds a standard single-country `PTL_MAIT` where each level `L` (`1..=8`) allows
+    /// titles with parental level `<= L` (bitmask `(1u16 << L) - 1`).
+    pub fn standard_country(country_code: [u8; 2], nr_of_vtss: u16) -> Self {
+        let slots = 1 + usize::from(nr_of_vtss);
+        let level_masks: [Vec<u16>; 8] = std::array::from_fn(|idx| {
+            let level = 8 - idx; // idx 0 => level 8, idx 7 => level 1
+            let mask = ((1u32 << level) - 1) as u16;
+            vec![mask; slots]
+        });
+        Self {
+            nr_of_vtss,
+            countries: vec![PtlMaitCountry {
+                country_code,
+                level_masks,
+            }],
+        }
+    }
+
+    pub fn parse(data: &[u8]) -> SpecResult<Self> {
+        let mut r = Reader::new(data);
+        let nr_countries = usize::from(r.read_u16("PTL_MAIT.nr_of_countries")?);
+        let nr_of_vtss = r.read_u16("PTL_MAIT.nr_of_vtss")?;
+        let _last_byte = r.read_u32("PTL_MAIT.last_byte")?;
+        let mut headers = Vec::with_capacity(nr_countries);
+        for _ in 0..nr_countries {
+            let country_code = r.read_array::<2>("PTL_MAIT.country_code")?;
+            let _reserved1 = r.read_u16("PTL_MAIT.reserved1")?;
+            let start_byte = usize::from(r.read_u16("PTL_MAIT.pf_ptl_mai_start_byte")?);
+            let _reserved2 = r.read_u16("PTL_MAIT.reserved2")?;
+            headers.push((country_code, start_byte));
+        }
+        let slots = 1 + usize::from(nr_of_vtss);
+        let mut countries = Vec::with_capacity(nr_countries);
+        for (country_code, start_byte) in headers {
+            let mut cr = r.sub_reader(start_byte, "PTL_MAIT.pf_ptl_mai")?;
+            let mut levels: Vec<Vec<u16>> = Vec::with_capacity(8);
+            for _ in 0..8 {
+                let mut row = Vec::with_capacity(slots);
+                for _ in 0..slots {
+                    row.push(cr.read_u16("PTL_MAIT.mask")?);
+                }
+                levels.push(row);
+            }
+            let level_masks: [Vec<u16>; 8] = levels.try_into().unwrap();
+            countries.push(PtlMaitCountry {
+                country_code,
+                level_masks,
+            });
+        }
+        Ok(Self {
+            nr_of_vtss,
+            countries,
+        })
+    }
+
+    pub fn serialize(&self) -> Vec<u8> {
+        let nr_countries = self.countries.len();
+        let slots = 1 + usize::from(self.nr_of_vtss);
+        let mut w = Writer::with_capacity(8 + nr_countries * (8 + 8 * slots * 2));
+        w.write_u16(nr_countries as u16);
+        w.write_u16(self.nr_of_vtss);
+        w.write_u32(0); // last_byte patched at end
+        let hdr_start = w.len();
+        for c in &self.countries {
+            w.write_bytes(&c.country_code);
+            w.write_u16(0);
+            w.write_u16(0); // pf_ptl_mai_start_byte patched below
+            w.write_u16(0);
+        }
+        for (idx, c) in self.countries.iter().enumerate() {
+            let start_off = w.len() as u16;
+            w.patch_u16(hdr_start + idx * 8 + 4, start_off);
+            for row in &c.level_masks {
+                for s in 0..slots {
+                    w.write_u16(row.get(s).copied().unwrap_or(0));
+                }
+            }
+        }
+        let last_byte = w.len().saturating_sub(1) as u32;
+        w.patch_u32(4, last_byte);
+        w.into_vec()
+    }
+}
+
 /// Complete parsed `VIDEO_TS.IFO` (`VMG`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmgIfo {
@@ -496,6 +598,7 @@ pub struct VmgIfo {
     pub first_play_pgc: Pgc,
     pub titles: Vec<TitleInfo>,
     pub vmgm_pgci_ut: Option<PgciUt>,
+    pub ptl_mait: Option<PtlMait>,
     pub vmgm_c_adt: Option<CellAddrTable>,
     pub vmgm_vobu_admap: Option<VobuAddrMap>,
 }
@@ -540,7 +643,7 @@ impl VmgIfo {
         let vmgm_vobs_sector = r.read_u32("VmgIfo.vmgm_vobs")?;
         let tt_srpt_sector = r.read_u32("VmgIfo.tt_srpt")? as usize;
         let vmgm_pgci_ut_sector = r.read_u32("VmgIfo.vmgm_pgci_ut")? as usize;
-        let _ptl_mait_sector = r.read_u32("VmgIfo.ptl_mait")?;
+        let ptl_mait_sector = r.read_u32("VmgIfo.ptl_mait")? as usize;
         let _vts_atrt_sector = r.read_u32("VmgIfo.vts_atrt")?;
         let _txtdt_mgi_sector = r.read_u32("VmgIfo.txtdt_mgi")?;
         let vmgm_c_adt_sector = r.read_u32("VmgIfo.vmgm_c_adt")? as usize;
@@ -600,6 +703,20 @@ impl VmgIfo {
             None
         };
 
+        let ptl_mait = if ptl_mait_sector != 0 {
+            let off = ptl_mait_sector * SECTOR_SIZE;
+            if off >= data.len() {
+                return Err(SpecError::OutOfBounds {
+                    context: "VmgIfo.ptl_mait",
+                    offset: off,
+                    len: data.len(),
+                });
+            }
+            Some(PtlMait::parse(&data[off..])?)
+        } else {
+            None
+        };
+
         let vmgm_c_adt = if vmgm_c_adt_sector != 0 {
             let off = vmgm_c_adt_sector * SECTOR_SIZE;
             if off >= data.len() {
@@ -646,6 +763,7 @@ impl VmgIfo {
             first_play_pgc,
             titles,
             vmgm_pgci_ut,
+            ptl_mait,
             vmgm_c_adt,
             vmgm_vobu_admap,
         })
@@ -697,6 +815,7 @@ impl VmgIfo {
         w.write_u32(0);
         let ptr_pgci_ut = w.len();
         w.write_u32(0);
+        let ptr_ptl_mait = w.len();
         w.write_u32(0); // ptl_mait
         let ptr_vts_atrt = w.len();
         w.write_u32(0);
@@ -744,6 +863,14 @@ impl VmgIfo {
             let sec = (w.len() / SECTOR_SIZE) as u32;
             w.patch_u32(ptr_pgci_ut, sec);
             w.write_bytes(&ut.serialize()?);
+            w.pad_to_sector();
+        }
+
+        // PTL_MAIT (Parental Management Information Table)
+        if let Some(ptl) = &self.ptl_mait {
+            let sec = (w.len() / SECTOR_SIZE) as u32;
+            w.patch_u32(ptr_ptl_mait, sec);
+            w.write_bytes(&ptl.serialize());
             w.pad_to_sector();
         }
 

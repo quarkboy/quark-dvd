@@ -279,11 +279,17 @@ export interface TrackRef {
   label: string;
   language: string;
   path: string;
+  codeExtension?: number;
+  applicationMode?: number;
+  subpModes?: "all" | "wide" | "letterbox" | "panscan" | "wide_lb";
 }
 
 export interface NamedChapter {
   name: string;
   gopIndex: number;
+  stillTime?: number;
+  seamless?: boolean;
+  cellCmd?: string;
 }
 
 export interface ProjectTitle {
@@ -299,6 +305,12 @@ export interface ProjectTitle {
   preScript: string;
   postScript: string;
   uopMask?: number;
+  stillTime?: number;
+  pgPlaybackMode?: number;
+  nextPgcNr?: number;
+  prevPgcNr?: number;
+  goupPgcNr?: number;
+  parentalLevel?: number;
   notes: string;
 }
 
@@ -331,6 +343,15 @@ export interface QuarkProject {
     isoPath: string;
     layerBreakPadSectors?: number;
     layerBreakPath?: "otp" | "ptp";
+    regionMask?: number;
+    nbrOfVolumes?: number;
+    volumeNumber?: number;
+    discSide?: number;
+    parentalCountry?: string;
+    permitLetterbox?: boolean;
+    permitPanScan?: boolean;
+    jacketPDir?: string;
+    dvdRomDir?: string;
   };
   assets: ProjectAsset[];
   scripts: NamedScript[];
@@ -617,6 +638,7 @@ export interface Mpeg2EncodeRequest {
   outputPath: string;
   standard: "ntsc" | "pal" | "film";
   aspect: "16:9" | "4:3";
+  resolution?: "full" | "cropped" | "half_d1" | "sif";
   targetBitrateKbps: number;
   maxBitrateKbps: number;
   strictMuxReserveKbps?: number;

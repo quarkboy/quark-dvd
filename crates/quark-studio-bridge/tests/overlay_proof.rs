@@ -74,6 +74,9 @@ fn prepared_mask_survives_iso_and_only_focused_rectangle_changes() {
         physical_index: None,
         label: "English".into(),
         language: "en".into(),
+        code_extension: 1,
+        application_mode: 0,
+        subp_modes: "all".into(),
     });
     let m = &mut p.menus[0];
     m.overlay_image_path = path.to_str().unwrap().into();

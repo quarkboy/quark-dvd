@@ -286,6 +286,7 @@ pub fn write_synthetic_disc(root: &Path, standard: VideoStandard) -> io::Result<
                 },
             }],
         }),
+        ptl_mait: None,
         vmgm_c_adt: None,
         vmgm_vobu_admap: None,
     };

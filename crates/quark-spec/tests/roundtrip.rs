@@ -259,6 +259,7 @@ fn vmg_and_vts_ifo_roundtrip() {
                 },
             }],
         }),
+        ptl_mait: Some(quark_spec::ifo::PtlMait::standard_country(*b"US", 1)),
         vmgm_c_adt: None,
         vmgm_vobu_admap: None,
     };
@@ -268,6 +269,7 @@ fn vmg_and_vts_ifo_roundtrip() {
     let parsed_vmg = VmgIfo::parse(&bytes).unwrap();
     assert_eq!(parsed_vmg.titles, vmg.titles);
     assert_eq!(parsed_vmg.first_play_pgc, vmg.first_play_pgc);
+    assert_eq!(parsed_vmg.ptl_mait, vmg.ptl_mait);
 
     let mut title_pgc = Pgc::dummy(DvdTime {
         hours: 0,

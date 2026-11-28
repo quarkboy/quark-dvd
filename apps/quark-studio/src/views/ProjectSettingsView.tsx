@@ -7,6 +7,18 @@ import {
   type LayerBreakReport,
   type QuarkProject,
 } from "../api/quark";
+import { useFileBrowser } from "../state/FileBrowserContext";
+
+const REGION_LABELS = [
+  "R1 (US/CA)",
+  "R2 (EU/JP)",
+  "R3 (SE Asia)",
+  "R4 (AU/LATAM)",
+  "R5 (RU/IN/AF)",
+  "R6 (China)",
+  "R7 (Reserved)",
+  "R8 (Air/Sea)",
+];
 
 interface Props {
   project: QuarkProject;
@@ -14,6 +26,7 @@ interface Props {
   onChangeProject: (project: QuarkProject) => void;
 }
 export function ProjectSettingsView({ project, discPath, onChangeProject }: Props) {
+  const { pick } = useFileBrowser();
   const [activeDisc, setActiveDisc] = useState<DiscInspect | null>(null);
   const [lbReport, setLbReport] = useState<LayerBreakReport | null>(null);
   useEffect(() => {
@@ -158,6 +171,221 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               placeholder="Internal authoring notes…"
             />
           </label>
+        </div>
+      </div>
+
+      {/* Commercial DVD-Video Mastering: Region Mask, Multi-Disc, Parental, Hybrid Content */}
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Mastering, Regions &amp; Hybrid Content</h3>
+        <div className="mono" style={{ display: "grid", gap: 12, fontSize: 12 }}>
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 6,
+                flexWrap: "wrap",
+                gap: 6,
+              }}
+            >
+              <span>
+                Allowed Regions{" "}
+                <span className="badge ok">
+                  VMG 0x23: 0x
+                  {(project.settings.regionMask ?? 0).toString(16).toUpperCase().padStart(2, "0")}
+                  {(project.settings.regionMask ?? 0) === 0 ? " (Region-Free)" : ""}
+                </span>
+              </span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => patchSettings({ regionMask: 0 })}
+                >
+                  All (Region-Free)
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => patchSettings({ regionMask: 0xfe })}
+                >
+                  Region 1 Only
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => patchSettings({ regionMask: 0xfd })}
+                >
+                  Region 2 Only
+                </button>
+              </div>
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(4, minmax(120px, 1fr))",
+                gap: 6,
+              }}
+            >
+              {REGION_LABELS.map((label, bit) => {
+                const mask = project.settings.regionMask ?? 0;
+                const allowed = (mask & (1 << bit)) === 0;
+                return (
+                  <label
+                    key={bit}
+                    style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={allowed}
+                      onChange={(e) => {
+                        const next = e.target.checked ? mask & ~(1 << bit) : mask | (1 << bit);
+                        patchSettings({ regionMask: next & 0xff });
+                      }}
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1.5fr", gap: 8 }}>
+            <label>
+              Total Volumes (Box-Set)
+              <input
+                type="number"
+                min={1}
+                max={99}
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.settings.nbrOfVolumes ?? 1}
+                onChange={(e) =>
+                  patchSettings({
+                    nbrOfVolumes: Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)),
+                  })
+                }
+              />
+            </label>
+            <label>
+              Volume Number
+              <input
+                type="number"
+                min={1}
+                max={project.settings.nbrOfVolumes ?? 1}
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.settings.volumeNumber ?? 1}
+                onChange={(e) =>
+                  patchSettings({
+                    volumeNumber: Math.max(1, Math.min(99, parseInt(e.target.value, 10) || 1)),
+                  })
+                }
+              />
+            </label>
+            <label>
+              Disc Side
+              <select
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.settings.discSide ?? 1}
+                onChange={(e) => patchSettings({ discSide: Number(e.target.value) })}
+              >
+                <option value={1}>Side A (1)</option>
+                <option value={2}>Side B (2)</option>
+              </select>
+            </label>
+            <label>
+              Parental Country (PTL_MAIT)
+              <select
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.settings.parentalCountry ?? ""}
+                onChange={(e) => patchSettings({ parentalCountry: e.target.value })}
+              >
+                <option value="">Auto (only if title rated)</option>
+                <option value="US">US — United States (MPAA)</option>
+                <option value="CA">CA — Canada</option>
+                <option value="GB">GB — United Kingdom (BBFC)</option>
+                <option value="JP">JP — Japan (EIRIN)</option>
+                <option value="DE">DE — Germany (FSK)</option>
+                <option value="FR">FR — France (CNC)</option>
+                <option value="AU">AU — Australia (ACB)</option>
+              </select>
+            </label>
+          </div>
+
+          {project.settings.aspect === "16:9" && (
+            <div style={{ display: "flex", gap: 18, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={project.settings.permitLetterbox ?? true}
+                  onChange={(e) => patchSettings({ permitLetterbox: e.target.checked })}
+                />
+                <span>Permit 4:3 Letterbox (V_ATR)</span>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={project.settings.permitPanScan ?? false}
+                  onChange={(e) => patchSettings({ permitPanScan: e.target.checked })}
+                />
+                <span>Permit 4:3 Pan-Scan (V_ATR)</span>
+              </label>
+            </div>
+          )}
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <label>
+              JACKET_P Folder (Optional DVD-Video Stills)
+              <div className="path-field" style={{ marginTop: 3 }}>
+                <input
+                  value={project.settings.jacketPDir ?? ""}
+                  onChange={(e) => patchSettings({ jacketPDir: e.target.value })}
+                  placeholder="Optional folder with J00___5L/M/S.MP2"
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={async () => {
+                    const dir = await pick({
+                      title: "Select JACKET_P Folder",
+                      mode: "dir",
+                      initialPath: project.settings.jacketPDir || project.settings.outputDir || ".",
+                    });
+                    if (dir) patchSettings({ jacketPDir: dir });
+                  }}
+                >
+                  Browse…
+                </button>
+              </div>
+            </label>
+            <label>
+              DVD-ROM Hybrid Folder (Optional Bonus Files)
+              <div className="path-field" style={{ marginTop: 3 }}>
+                <input
+                  value={project.settings.dvdRomDir ?? ""}
+                  onChange={(e) => patchSettings({ dvdRomDir: e.target.value })}
+                  placeholder="Optional PC/Mac bonus files folder"
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={async () => {
+                    const dir = await pick({
+                      title: "Select DVD-ROM Hybrid Folder",
+                      mode: "dir",
+                      initialPath: project.settings.dvdRomDir || project.settings.outputDir || ".",
+                    });
+                    if (dir) patchSettings({ dvdRomDir: dir });
+                  }}
+                >
+                  Browse…
+                </button>
+              </div>
+            </label>
+          </div>
         </div>
       </div>
       {activeDisc && activeDisc.titles.length > 0 && (

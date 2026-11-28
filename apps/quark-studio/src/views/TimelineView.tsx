@@ -413,6 +413,116 @@ export function TimelineView({
             onChange={onChangeProject}
             onTest={onTestEnd}
           />
+          <div
+            style={{
+              padding: 10,
+              background: "var(--panel-alt)",
+              borderRadius: 6,
+              display: "grid",
+              gap: 8,
+              fontSize: 12,
+            }}
+          >
+            <strong>PGC Playback, Flow &amp; Parental Rating</strong>
+            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1.2fr", gap: 8 }}>
+              <label>
+                PG Playback Mode
+                <select
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.pgPlaybackMode ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, { pgPlaybackMode: Number(e.target.value) })
+                  }
+                >
+                  <option value={0}>Sequential (Normal)</option>
+                  <option value={2}>Random (2+ programs)</option>
+                  <option value={130}>Shuffle (2+ programs)</option>
+                </select>
+              </label>
+              <label>
+                PGC Still Time (s, 255=∞)
+                <input
+                  type="number"
+                  min={0}
+                  max={255}
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.stillTime ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, {
+                      stillTime: Math.max(0, Math.min(255, parseInt(e.target.value, 10) || 0)),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Parental Level (PTL_MAIT)
+                <select
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.parentalLevel ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, { parentalLevel: Number(e.target.value) })
+                  }
+                >
+                  <option value={0}>0 — Unrated / None</option>
+                  <option value={1}>1 — G (All Ages)</option>
+                  <option value={2}>2 — PG</option>
+                  <option value={3}>3 — PG-13</option>
+                  <option value={4}>4 — R</option>
+                  <option value={5}>5 — NC-17</option>
+                  <option value={6}>6 — Level 6</option>
+                  <option value={7}>7 — Level 7</option>
+                  <option value={8}>8 — Level 8 (Adult)</option>
+                </select>
+              </label>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+              <label>
+                Next PGC # (0=none)
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.nextPgcNr ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, {
+                      nextPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Prev PGC # (0=none)
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.prevPgcNr ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, {
+                      prevPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    })
+                  }
+                />
+              </label>
+              <label>
+                GoUp PGC # (0=none)
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  style={{ width: "100%", marginTop: 3 }}
+                  value={activeTitle.goupPgcNr ?? 0}
+                  onChange={(e) =>
+                    patchTitle(activeTitle.id, {
+                      goupPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
           <PuoMaskEditor
             value={activeTitle.uopMask ?? 0}
             onChange={(uopMask) => patchTitle(activeTitle.id, { uopMask })}
@@ -542,6 +652,88 @@ export function TimelineView({
                     standard={project.settings.standard}
                     apply={proposeChapters}
                   />
+                  {!activeTitle.navigationPath && activeTitle.chapters.length > 0 && (
+                    <details style={{ marginTop: 6, fontSize: 12 }}>
+                      <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                        Per-Cell Still Time, Seamless &amp; Cell Commands (Slideshows / Galleries)
+                      </summary>
+                      <div style={{ display: "grid", gap: 6, marginTop: 8 }}>
+                        {activeTitle.chapters.map((ch, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              display: "grid",
+                              gridTemplateColumns: "100px 72px auto 1fr",
+                              gap: 6,
+                              alignItems: "center",
+                            }}
+                          >
+                            <span
+                              className="mono"
+                              style={{
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                              title={ch.name}
+                            >
+                              {idx + 1}. {ch.name}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={255}
+                              title="Cell still pause in seconds (0 = none, 255 = infinite)"
+                              placeholder="Still s"
+                              value={ch.stillTime ?? 0}
+                              onChange={(e) => {
+                                const next = [...activeTitle.chapters];
+                                next[idx] = {
+                                  ...ch,
+                                  stillTime: Math.max(
+                                    0,
+                                    Math.min(255, parseInt(e.target.value, 10) || 0)
+                                  ),
+                                };
+                                patchTitle(activeTitle.id, { chapters: next });
+                              }}
+                            />
+                            <label
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 4,
+                                cursor: "pointer",
+                              }}
+                              title="Seamless playback joint with previous cell"
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={idx === 0}
+                                checked={Boolean(ch.seamless)}
+                                onChange={(e) => {
+                                  const next = [...activeTitle.chapters];
+                                  next[idx] = { ...ch, seamless: e.target.checked };
+                                  patchTitle(activeTitle.id, { chapters: next });
+                                }}
+                              />
+                              <span>Seamless</span>
+                            </label>
+                            <input
+                              className="mono"
+                              placeholder="Optional cell QVM cmd (e.g. link_cn(1);)"
+                              value={ch.cellCmd ?? ""}
+                              onChange={(e) => {
+                                const next = [...activeTitle.chapters];
+                                next[idx] = { ...ch, cellCmd: e.target.value };
+                                patchTitle(activeTitle.id, { chapters: next });
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
               </>
             ) : (

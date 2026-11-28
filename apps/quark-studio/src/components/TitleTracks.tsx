@@ -126,6 +126,74 @@ export function TitleTracks({
               ))}
             </datalist>
             {active.physicalIndex != null && <small>Physical stream {active.physicalIndex}</small>}
+            {kind === "audio" ? (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <label>
+                  Code extension (IFO)
+                  <select
+                    value={active.codeExtension ?? 1}
+                    onChange={(e) => patch({ codeExtension: Number(e.target.value) })}
+                  >
+                    <option value={0}>0 — Unspecified</option>
+                    <option value={1}>1 — Normal</option>
+                    <option value={2}>2 — Visually Impaired</option>
+                    <option value={3}>3 — Director&apos;s Comments</option>
+                    <option value={4}>4 — Alternate Director&apos;s Comments</option>
+                  </select>
+                </label>
+                <label>
+                  Application mode
+                  <select
+                    value={active.applicationMode ?? 0}
+                    onChange={(e) => patch({ applicationMode: Number(e.target.value) })}
+                  >
+                    <option value={0}>0 — Unspecified</option>
+                    <option value={1}>1 — Karaoke</option>
+                    <option value={2}>2 — Surround</option>
+                  </select>
+                </label>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <label>
+                  Code extension (IFO)
+                  <select
+                    value={active.codeExtension ?? 1}
+                    onChange={(e) => patch({ codeExtension: Number(e.target.value) })}
+                  >
+                    <option value={0}>0 — Unspecified</option>
+                    <option value={1}>1 — Normal</option>
+                    <option value={2}>2 — Large</option>
+                    <option value={3}>3 — Children</option>
+                    <option value={5}>5 — Normal Captions (CC)</option>
+                    <option value={6}>6 — Large Captions</option>
+                    <option value={7}>7 — Children Captions</option>
+                    <option value={9}>9 — Forced</option>
+                    <option value={13}>13 — Director&apos;s Comments</option>
+                    <option value={14}>14 — Large Director&apos;s Comments</option>
+                    <option value={15}>15 — Director&apos;s Comments (Children)</option>
+                  </select>
+                </label>
+                <label>
+                  Display mode mapping
+                  <select
+                    value={active.subpModes ?? "all"}
+                    onChange={(e) =>
+                      patch({
+                        subpModes: e.target.value as
+                          "all" | "wide" | "letterbox" | "panscan" | "wide_lb",
+                      })
+                    }
+                  >
+                    <option value="all">All display modes</option>
+                    <option value="wide">16:9 Wide only</option>
+                    <option value="letterbox">4:3 Letterbox only</option>
+                    <option value="panscan">4:3 Pan-Scan only</option>
+                    <option value="wide_lb">16:9 Wide + 4:3 Letterbox</option>
+                  </select>
+                </label>
+              </div>
+            )}
             <label>
               Media file
               <div className="path-field">

@@ -33,6 +33,9 @@ fn project_v2_roundtrip_preserves_studio_metadata_and_builds_clean_dvd() {
     proj.titles[0].chapters.push(NamedChapter {
         name: "Act II".to_string(),
         gop_index: 3,
+        still_time: 0,
+        seamless: false,
+        cell_cmd: String::new(),
     });
     proj.links.push(ProjectLinkAnnotation {
         id: "l1".to_string(),
