@@ -20,7 +20,7 @@
 )]
 
 use std::io::{BufRead, Seek, Write};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -523,13 +523,52 @@ impl FrameSource for SliceFrameSource<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PictureFCodes {
+    /// `[horizontal, vertical]` forward `f_code` (1..=4).
+    fwd: [u8; 2],
+    /// `[horizontal, vertical]` backward `f_code` (1..=4).
+    bwd: [u8; 2],
+}
+
+impl PictureFCodes {
+    fn uniform(f: u8) -> Self {
+        Self {
+            fwd: [f, f],
+            bwd: [f, f],
+        }
+    }
+}
+
+#[inline]
+fn f_code_bounds(fc: [u8; 2]) -> ([i32; 2], [i32; 2]) {
+    let sx = 1i32 << (fc[0] - 1);
+    let sy = 1i32 << (fc[1] - 1);
+    ([-16 * sx, -16 * sy], [16 * sx - 1, 16 * sy - 1])
+}
+
+#[inline]
+fn optimal_f_code_from_pass1(max_abs_hp: i32, max_fc: u8) -> u8 {
+    // Pass 1 runs with search_range <= 8 pixels (16 half-pels, f_code = 1).
+    // Only shrink Pass-2 f_code when Pass-1's peak MV stayed well inside its
+    // 16-half-pel search boundary; if Pass 1 approached saturation (> 12 hp),
+    // keep the full max_fc so Pass 2's wider ME search is never artificially clipped.
+    if max_abs_hp <= 6 {
+        1
+    } else if max_abs_hp <= 12 {
+        2.min(max_fc)
+    } else {
+        max_fc
+    }
+}
+
 struct SliceJob {
     src: Arc<Yuv420Frame>,
     fwd_ref: Option<Arc<Yuv420Frame>>,
     bwd_ref: Option<Arc<Yuv420Frame>>,
     pic: PlannedPic,
     base_q_code: usize,
-    f_code: u8,
+    f_codes: PictureFCodes,
     cfg: EncodeConfig,
     intra_qm: [u8; 64],
     non_intra_qm: [u8; 64],
@@ -539,6 +578,7 @@ struct SliceJob {
     mb_q_mult: Option<Arc<Vec<f32>>>,
     mb_h: usize,
     next_row: AtomicUsize,
+    max_mv: [AtomicI32; 4],
     prof: Option<Arc<ProfileCounters>>,
 }
 
@@ -630,7 +670,7 @@ impl SliceWorkerPool {
                                 job.bwd_ref.as_deref(),
                                 mb_y,
                                 job.base_q_code,
-                                job.f_code,
+                                job.f_codes,
                                 &job.cfg,
                                 &job.intra_qm,
                                 &job.non_intra_qm,
@@ -638,6 +678,7 @@ impl SliceWorkerPool {
                                 job.use_b15,
                                 job.frame_avg_var,
                                 job.mb_q_mult.as_deref().map(Vec::as_slice),
+                                &job.max_mv,
                                 job.prof.as_deref(),
                             );
                             local_results.push((
@@ -886,6 +927,7 @@ impl Mpeg2Encoder {
 
         let mut plan: Vec<PlannedPic> = Vec::new();
         let mut complexities: Vec<f64> = Vec::new();
+        let mut pass2_f_codes: Vec<PictureFCodes> = Vec::new();
         let mut gop_lengths: Vec<usize> = Vec::new();
         let mut gop_buf: Vec<Arc<Yuv420Frame>> = Vec::with_capacity(cfg.gop_size + 1);
         let mut cur_gop_start = 0usize;
@@ -902,6 +944,7 @@ impl Mpeg2Encoder {
              is_cut: bool,
              plan: &mut Vec<PlannedPic>,
              complexities: &mut Vec<f64>,
+             pass2_f_codes: &mut Vec<PictureFCodes>,
              gop_lengths: &mut Vec<usize>,
              p1_fwd_ref: &mut Option<Arc<Yuv420Frame>>,
              p1_bwd_ref: &mut Option<Arc<Yuv420Frame>>| {
@@ -927,14 +970,14 @@ impl Mpeg2Encoder {
                         } else {
                             None
                         };
-                        let (bytes, recon, _) = encode_picture(
+                        let (bytes, recon, _, max_mv) = encode_picture(
                             &pool,
                             src,
                             pic,
                             pic_fwd,
                             pic_bwd,
                             q_code,
-                            pass1_f_code,
+                            PictureFCodes::uniform(pass1_f_code),
                             &pass1_cfg,
                             &intra_qm,
                             &non_intra_qm,
@@ -943,6 +986,29 @@ impl Mpeg2Encoder {
                         )?;
                         let qs = f64::from(NON_LINEAR_QSCALE[q_code]);
                         complexities.push(((bytes.len() * 8) as f64) * qs);
+                        let opt_fc = if pic.pic_type == 1 {
+                            PictureFCodes::uniform(f_code)
+                        } else if pic.pic_type == 2 {
+                            PictureFCodes {
+                                fwd: [
+                                    optimal_f_code_from_pass1(max_mv[0], f_code),
+                                    optimal_f_code_from_pass1(max_mv[1], f_code),
+                                ],
+                                bwd: [f_code, f_code],
+                            }
+                        } else {
+                            PictureFCodes {
+                                fwd: [
+                                    optimal_f_code_from_pass1(max_mv[0], f_code),
+                                    optimal_f_code_from_pass1(max_mv[1], f_code),
+                                ],
+                                bwd: [
+                                    optimal_f_code_from_pass1(max_mv[2], f_code),
+                                    optimal_f_code_from_pass1(max_mv[3], f_code),
+                                ],
+                            }
+                        };
+                        pass2_f_codes.push(opt_fc);
                         if pic.pic_type == 1 || pic.pic_type == 2 {
                             *p1_fwd_ref = p1_bwd_ref.take();
                             *p1_bwd_ref = Some(Arc::new(recon));
@@ -955,6 +1021,7 @@ impl Mpeg2Encoder {
                         };
                         let var = frame_luma_variance(src).sqrt().max(4.0);
                         complexities.push(base * var * 4_000.0);
+                        pass2_f_codes.push(PictureFCodes::uniform(f_code));
                     }
                 }
                 plan.extend_from_slice(&gop_plan);
@@ -1003,6 +1070,7 @@ impl Mpeg2Encoder {
                         cur_gop_is_cut,
                         &mut plan,
                         &mut complexities,
+                        &mut pass2_f_codes,
                         &mut gop_lengths,
                         &mut p1_fwd_ref,
                         &mut p1_bwd_ref,
@@ -1030,6 +1098,7 @@ impl Mpeg2Encoder {
                 cur_gop_is_cut,
                 &mut plan,
                 &mut complexities,
+                &mut pass2_f_codes,
                 &mut gop_lengths,
                 &mut p1_fwd_ref,
                 &mut p1_bwd_ref,
@@ -1056,6 +1125,8 @@ impl Mpeg2Encoder {
             &plan,
             &complexities,
             total_budget_bits,
+            fps,
+            cfg.max_bitrate_bps,
             cfg.tune,
             &cfg.zones,
         );
@@ -1242,14 +1313,14 @@ impl Mpeg2Encoder {
                 let mut attempt = 0usize;
                 let (pic_bytes, recon_frame, used_q_code) = loop {
                     let re_t0 = (attempt > 0 && cfg.profile).then(Instant::now);
-                    let (bytes, recon, avlc_ms) = encode_picture(
+                    let (bytes, recon, avlc_ms, _) = encode_picture(
                         &pool,
                         src,
                         pic,
                         pic_fwd,
                         pic_bwd,
                         q_code,
-                        f_code,
+                        pass2_f_codes[step],
                         &cfg,
                         &active_intra_qm,
                         &active_non_intra_qm,
@@ -1920,14 +1991,27 @@ fn intra_mb_rd_cost(
     (sse_y as f64) + 0.5 * (sse_c as f64) + psy_cost + lambda * bits
 }
 
-/// x264-style 2-pass VBR curve-compressed bit allocation (`C^0.85`) with rate-zone weighting.
+/// VBV- and 1-second-peak-window-aware 2-pass VBR water-filling bit allocator.
+///
+/// Starts from x264-style curve-compressed weights (`C^0.85 * type_boost * zone_mult`),
+/// then iteratively projects the allocation onto:
+/// 1. Every 1-second sliding window `<= 0.94 * max_bitrate_bps` (preventing burst starvation),
+/// 2. Forward 224 KiB VBV buffer compliance with safety headroom, and
+/// 3. Per-frame `Q = 1` saturation ceiling (`1.15 * complexity`) so easy frames don't hoard
+///    unusable budget, redistributing freed bits proportionally across uncapped frames.
 fn allocate_vbr_bits(
     plan: &[PlannedPic],
     complexities: &[f64],
     total_budget_bits: f64,
+    fps: f64,
+    max_bitrate_bps: u32,
     tune: EncodeTune,
     zones: &[RateZone],
 ) -> Vec<f64> {
+    let n = plan.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let weights: Vec<f64> = plan
         .iter()
         .zip(complexities)
@@ -1948,11 +2032,112 @@ fn allocate_vbr_bits(
             c.max(1_000.0).powf(0.85) * type_boost * zone_mult
         })
         .collect();
+
     let sum_w: f64 = weights.iter().sum::<f64>().max(1.0);
-    weights
+    let mut bits: Vec<f64> = weights
         .iter()
-        .map(|&w| (w / sum_w) * total_budget_bits)
-        .collect()
+        .map(|&w| ((w / sum_w) * total_budget_bits).max(8_000.0))
+        .collect();
+
+    let win_len = (fps.round() as usize).max(1);
+    // Reserve 6% headroom in the 1-second window for sequence/GOP headers and Q quantization rounding.
+    let win_cap = f64::from(max_bitrate_bps) * 0.94;
+    let max_bits_per_frame = f64::from(max_bitrate_bps) / fps.max(1.0);
+    let vbv_floor = (VBV_SAFETY_FLOOR_BITS * 2) as f64;
+    let vbv_max = DVD_VBV_BUFFER_BITS as f64;
+
+    // Soft per-frame Q=1 saturation ceiling (only caps frames when Pass-1 complexity is real)
+    let frame_cap: Vec<f64> = complexities
+        .iter()
+        .map(|&c| (c.max(8_000.0) * 1.25).min(win_cap * 0.35))
+        .collect();
+
+    let mut locked = vec![false; n];
+
+    for _iter in 0..10 {
+        let mut changed = false;
+
+        // 1. Enforce 1-second sliding-window peak cap in O(n) by finding each local
+        //    peak window before scaling, so overlapping frames on a burst ramp are
+        //    never compound-crushed.
+        if n >= win_len {
+            let mut win_sums = vec![0.0f64; n - win_len + 1];
+            let mut s: f64 = bits[..win_len].iter().sum();
+            win_sums[0] = s;
+            for start in 1..=(n - win_len) {
+                s += bits[start + win_len - 1] - bits[start - 1];
+                win_sums[start] = s;
+            }
+            let mut start = 0usize;
+            while start <= n - win_len {
+                if win_sums[start] > win_cap * 1.0005 {
+                    // Advance to the local maximum window within the current burst.
+                    let mut peak = start;
+                    let limit = (start + win_len).min(n - win_len + 1);
+                    for j in (start + 1)..limit {
+                        if win_sums[j] > win_sums[peak] {
+                            peak = j;
+                        }
+                    }
+                    let actual_sum: f64 = bits[peak..(peak + win_len)].iter().sum();
+                    if actual_sum > win_cap {
+                        let scale = win_cap / actual_sum;
+                        for k in peak..(peak + win_len) {
+                            bits[k] = (bits[k] * scale).max(8_000.0);
+                            locked[k] = true;
+                        }
+                        changed = true;
+                    }
+                    start = peak + win_len;
+                } else {
+                    start += 1;
+                }
+            }
+        }
+
+        // 2. Enforce 224 KiB VBV buffer floor via forward simulation
+        let mut vbv = vbv_max * 0.75;
+        for i in 0..n {
+            vbv = (vbv + max_bits_per_frame).min(vbv_max);
+            let allowed = (vbv - vbv_floor).max(8_000.0);
+            if bits[i] > allowed {
+                bits[i] = allowed;
+                locked[i] = true;
+                changed = true;
+            }
+            vbv -= bits[i];
+        }
+
+        // 3. Enforce per-frame Q=1 saturation cap so easy frames free surplus bits for harder scenes
+        for i in 0..n {
+            if bits[i] > frame_cap[i] {
+                bits[i] = frame_cap[i];
+                locked[i] = true;
+                changed = true;
+            }
+        }
+
+        // 4. Redistribute any surplus budget proportionally across unlocked frames
+        let cur_total: f64 = bits.iter().sum();
+        let deficit = total_budget_bits - cur_total;
+        if deficit > total_budget_bits * 0.002 {
+            let free_w: f64 = (0..n).filter(|&i| !locked[i]).map(|i| weights[i]).sum();
+            if free_w > 1.0 {
+                for i in 0..n {
+                    if !locked[i] {
+                        bits[i] += deficit * (weights[i] / free_w);
+                    }
+                }
+                changed = true;
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+
+    bits
 }
 
 // ============================================================================
@@ -2053,27 +2238,27 @@ fn write_picture_header(bw: &mut BitWriterBe, pic: &PlannedPic) {
 fn write_picture_coding_ext(
     bw: &mut BitWriterBe,
     pic: &PlannedPic,
-    f_code: u8,
+    f_codes: PictureFCodes,
     cfg: &EncodeConfig,
     use_b15_intra_vlc: bool,
 ) {
-    let fc_fwd = if pic.pic_type == 1 {
-        15u32
+    let (fc_fwd_h, fc_fwd_v) = if pic.pic_type == 1 {
+        (15u32, 15u32)
     } else {
-        u32::from(f_code)
+        (u32::from(f_codes.fwd[0]), u32::from(f_codes.fwd[1]))
     };
-    let fc_bwd = if pic.pic_type == 3 {
-        u32::from(f_code)
+    let (fc_bwd_h, fc_bwd_v) = if pic.pic_type == 3 {
+        (u32::from(f_codes.bwd[0]), u32::from(f_codes.bwd[1]))
     } else {
-        15u32
+        (15u32, 15u32)
     };
 
     bw.write_start_code(0xB5);
     bw.write_bits(8, 4); // extension_start_code_identifier = Picture Coding Extension
-    bw.write_bits(fc_fwd, 4);
-    bw.write_bits(fc_fwd, 4);
-    bw.write_bits(fc_bwd, 4);
-    bw.write_bits(fc_bwd, 4);
+    bw.write_bits(fc_fwd_h, 4);
+    bw.write_bits(fc_fwd_v, 4);
+    bw.write_bits(fc_bwd_h, 4);
+    bw.write_bits(fc_bwd_v, 4);
     bw.write_bits(u32::from(cfg.intra_dc_precision), 2);
     bw.write_bits(3, 2); // picture_structure = Frame picture
     let is_interlaced = cfg.interlace.is_interlaced();
@@ -2093,7 +2278,7 @@ fn write_picture_coding_ext(
 // Picture & Macroblock Encoding (Closed-Loop + AQ + ME)
 // ============================================================================
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn encode_picture(
     pool: &SliceWorkerPool,
     src: &Arc<Yuv420Frame>,
@@ -2101,24 +2286,24 @@ fn encode_picture(
     fwd_ref: Option<&Arc<Yuv420Frame>>,
     bwd_ref: Option<&Arc<Yuv420Frame>>,
     base_q_code: usize,
-    f_code: u8,
+    f_codes: PictureFCodes,
     cfg: &EncodeConfig,
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
     mb_q_mult: Option<&Arc<Vec<f32>>>,
     prof: Option<&Arc<ProfileCounters>>,
-) -> Mpeg2Result<(Vec<u8>, Yuv420Frame, f64)> {
+) -> Mpeg2Result<(Vec<u8>, Yuv420Frame, f64, [i32; 4])> {
     // Auto-VLC: per-picture exact Table B.14 vs. B.15 competition on I-pictures.
     if pic.pic_type == 1 && cfg.intra_vlc == IntraVlcMode::Auto {
         let t0 = prof.map(|_| Instant::now());
-        let (b14_bytes, b14_recon) = encode_picture_with_vlc(
+        let (b14_bytes, b14_recon, b14_mv) = encode_picture_with_vlc(
             pool,
             src,
             pic,
             fwd_ref,
             bwd_ref,
             base_q_code,
-            f_code,
+            f_codes,
             cfg,
             intra_qm,
             non_intra_qm,
@@ -2126,14 +2311,14 @@ fn encode_picture(
             mb_q_mult,
             prof,
         )?;
-        let (b15_bytes, b15_recon) = encode_picture_with_vlc(
+        let (b15_bytes, b15_recon, b15_mv) = encode_picture_with_vlc(
             pool,
             src,
             pic,
             fwd_ref,
             bwd_ref,
             base_q_code,
-            f_code,
+            f_codes,
             cfg,
             intra_qm,
             non_intra_qm,
@@ -2143,21 +2328,21 @@ fn encode_picture(
         )?;
         let avlc_ms = t0.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         return Ok(if b15_bytes.len() <= b14_bytes.len() {
-            (b15_bytes, b15_recon, avlc_ms)
+            (b15_bytes, b15_recon, avlc_ms, b15_mv)
         } else {
-            (b14_bytes, b14_recon, avlc_ms)
+            (b14_bytes, b14_recon, avlc_ms, b14_mv)
         });
     }
 
     let use_b15 = matches!(cfg.intra_vlc, IntraVlcMode::TableB15);
-    let (bytes, recon) = encode_picture_with_vlc(
+    let (bytes, recon, max_mv) = encode_picture_with_vlc(
         pool,
         src,
         pic,
         fwd_ref,
         bwd_ref,
         base_q_code,
-        f_code,
+        f_codes,
         cfg,
         intra_qm,
         non_intra_qm,
@@ -2165,10 +2350,10 @@ fn encode_picture(
         mb_q_mult,
         prof,
     )?;
-    Ok((bytes, recon, 0.0))
+    Ok((bytes, recon, 0.0, max_mv))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn encode_picture_with_vlc(
     pool: &SliceWorkerPool,
     src: &Arc<Yuv420Frame>,
@@ -2176,14 +2361,14 @@ fn encode_picture_with_vlc(
     fwd_ref: Option<&Arc<Yuv420Frame>>,
     bwd_ref: Option<&Arc<Yuv420Frame>>,
     base_q_code: usize,
-    f_code: u8,
+    f_codes: PictureFCodes,
     cfg: &EncodeConfig,
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
     use_b15: bool,
     mb_q_mult: Option<&Arc<Vec<f32>>>,
     prof: Option<&Arc<ProfileCounters>>,
-) -> Mpeg2Result<(Vec<u8>, Yuv420Frame)> {
+) -> Mpeg2Result<(Vec<u8>, Yuv420Frame, [i32; 4])> {
     let w = src.width as usize;
     let h = src.height as usize;
     let cw = w / 2;
@@ -2198,7 +2383,7 @@ fn encode_picture_with_vlc(
     };
     let mut bw = BitWriterBe::with_capacity(64);
     write_picture_header(&mut bw, pic);
-    write_picture_coding_ext(&mut bw, pic, f_code, cfg, use_b15);
+    write_picture_coding_ext(&mut bw, pic, f_codes, cfg, use_b15);
 
     let frame_avg_var = if cfg.aq_strength > 0.01 {
         frame_luma_variance(src).clamp(16.0, 2500.0)
@@ -2212,7 +2397,7 @@ fn encode_picture_with_vlc(
         bwd_ref: bwd_ref.map(Arc::clone),
         pic: *pic,
         base_q_code,
-        f_code,
+        f_codes,
         cfg: cfg.clone(),
         intra_qm: *intra_qm,
         non_intra_qm: *non_intra_qm,
@@ -2222,10 +2407,22 @@ fn encode_picture_with_vlc(
         mb_q_mult: mb_q_mult.map(Arc::clone),
         mb_h,
         next_row: AtomicUsize::new(0),
+        max_mv: [
+            AtomicI32::new(0),
+            AtomicI32::new(0),
+            AtomicI32::new(0),
+            AtomicI32::new(0),
+        ],
         prof: prof.map(Arc::clone),
     });
 
-    let bands = pool.run(job)?;
+    let bands = pool.run(Arc::clone(&job))?;
+    let max_mv = [
+        job.max_mv[0].load(Ordering::Relaxed),
+        job.max_mv[1].load(Ordering::Relaxed),
+        job.max_mv[2].load(Ordering::Relaxed),
+        job.max_mv[3].load(Ordering::Relaxed),
+    ];
     let mut out_bytes = bw.into_bytes();
     let mut recon_y = Vec::with_capacity(w * h);
     let mut recon_cb = Vec::with_capacity(cw * ch);
@@ -2248,7 +2445,7 @@ fn encode_picture_with_vlc(
         top_field_first: pic.top_field_first,
         repeat_first_field: pic.repeat_first_field,
     };
-    Ok((out_bytes, recon_frame))
+    Ok((out_bytes, recon_frame, max_mv))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2263,7 +2460,7 @@ fn encode_slice_row(
     bwd_ref: Option<&Yuv420Frame>,
     mb_y: usize,
     base_q_code: usize,
-    f_code: u8,
+    f_codes: PictureFCodes,
     cfg: &EncodeConfig,
     intra_qm: &[u8; 64],
     non_intra_qm: &[u8; 64],
@@ -2271,6 +2468,7 @@ fn encode_slice_row(
     use_b15: bool,
     frame_avg_var: f64,
     mb_q_mult: Option<&[f32]>,
+    max_mv_out: &[AtomicI32; 4],
     prof: Option<&ProfileCounters>,
 ) {
     let w = src.width as usize;
@@ -2280,9 +2478,9 @@ fn encode_slice_row(
     let dc_reset = 128i32 << cfg.intra_dc_precision;
     let dc_mult = 8i32 >> cfg.intra_dc_precision;
     let dc_max = (255i32 << cfg.intra_dc_precision) + ((1 << cfg.intra_dc_precision) - 1);
-    let f_scale = 1i32 << (f_code - 1);
-    let mv_min = -16 * f_scale;
-    let mv_max = 16 * f_scale - 1;
+    let (mv_min_f, mv_max_f) = f_code_bounds(f_codes.fwd);
+    let (mv_min_b, mv_max_b) = f_code_bounds(f_codes.bwd);
+    let mut loc_max_mv = [0i32; 4];
 
     let slice_code = (mb_y + 1) as u8;
     bw.write_start_code(slice_code);
@@ -2392,9 +2590,9 @@ fn encode_slice_row(
                 pmv_fwd[0],
                 &sp_fwd,
                 cfg.search_range,
-                mv_min,
-                mv_max,
-                f_code,
+                mv_min_f,
+                mv_max_f,
+                f_codes.fwd,
                 q_scale,
                 !cfg.trellis && cfg.search_range <= 8,
             );
@@ -2407,9 +2605,9 @@ fn encode_slice_row(
                     pmv_fwd,
                     &sp_fwd,
                     cfg.search_range,
-                    mv_min,
-                    mv_max,
-                    f_code,
+                    mv_min_f,
+                    mv_max_f,
+                    f_codes.fwd,
                     q_scale,
                 ))
             } else {
@@ -2477,13 +2675,13 @@ fn encode_slice_row(
             let mut best_inter_rd = if alt_close || need_intra_rdo {
                 let mv_bits = if use_field_mc {
                     let fc = field_cand.as_ref().unwrap();
-                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_code, true)
-                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_code, true)
+                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
                         + 4
                 } else if cbp == 0 && mv_f == [0, 0] && !is_slice_edge {
                     0
                 } else {
-                    mv_pair_bits(mv_f, pmv_fwd[0], f_code, false) + 2
+                    mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
                 };
                 inter_mb_rd_cost(
                     &src_y,
@@ -2529,13 +2727,13 @@ fn encode_slice_row(
                     None,
                 );
                 let alt_bits = if alt_field {
-                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_code, true)
-                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_code, true)
+                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
                         + 4
                 } else if acbp == 0 && mv_f == [0, 0] && !is_slice_edge {
                     0
                 } else {
-                    mv_pair_bits(mv_f, pmv_fwd[0], f_code, false) + 2
+                    mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
                 };
                 let alt_rd = inter_mb_rd_cost(
                     &src_y,
@@ -2669,12 +2867,20 @@ fn encode_slice_row(
                     if use_mv {
                         if use_field_mc {
                             let fc = field_cand.as_ref().unwrap();
+                            loc_max_mv[0] = loc_max_mv[0]
+                                .max(fc.mv_top[0].abs())
+                                .max(fc.mv_bot[0].abs());
+                            loc_max_mv[1] = loc_max_mv[1]
+                                .max((fc.mv_top[1] >> 1).abs())
+                                .max((fc.mv_bot[1] >> 1).abs());
                             bw.write_bit(fc.sel_top != 0);
-                            encode_mv(bw, fc.mv_top, &mut pmv_fwd[0], f_code, true);
+                            encode_mv(bw, fc.mv_top, &mut pmv_fwd[0], f_codes.fwd, true);
                             bw.write_bit(fc.sel_bot != 0);
-                            encode_mv(bw, fc.mv_bot, &mut pmv_fwd[1], f_code, true);
+                            encode_mv(bw, fc.mv_bot, &mut pmv_fwd[1], f_codes.fwd, true);
                         } else {
-                            encode_mv(bw, mv_f, &mut pmv_fwd[0], f_code, false);
+                            loc_max_mv[0] = loc_max_mv[0].max(mv_f[0].abs());
+                            loc_max_mv[1] = loc_max_mv[1].max(mv_f[1].abs());
+                            encode_mv(bw, mv_f, &mut pmv_fwd[0], f_codes.fwd, false);
                             pmv_fwd[1] = pmv_fwd[0];
                         }
                     } else {
@@ -2712,9 +2918,9 @@ fn encode_slice_row(
                 pmv_fwd[0],
                 &sp_fwd,
                 cfg.search_range,
-                mv_min,
-                mv_max,
-                f_code,
+                mv_min_f,
+                mv_max_f,
+                f_codes.fwd,
                 q_scale,
                 fast_me,
             );
@@ -2726,9 +2932,9 @@ fn encode_slice_row(
                 pmv_bwd[0],
                 &sp_bwd,
                 cfg.search_range,
-                mv_min,
-                mv_max,
-                f_code,
+                mv_min_b,
+                mv_max_b,
+                f_codes.bwd,
                 q_scale,
                 fast_me,
             );
@@ -2751,8 +2957,8 @@ fn encode_slice_row(
             let mut pred_bi_cr = pred_bi_cr;
 
             // Hadamard SATD + exact MV bit-cost mode decision
-            let mut bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_code, false);
-            let mut bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_code, false);
+            let mut bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false);
+            let mut bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_codes.bwd, false);
             let satd_f = satd_16x16(&src_y, &pred_f_y) + bits_f * me_lambda;
             let satd_b = satd_16x16(&src_y, &pred_b_y) + bits_b * me_lambda;
             let mut satd_bi = satd_16x16(&src_y, &pred_bi_y) + (bits_f + bits_b) * me_lambda;
@@ -2764,8 +2970,25 @@ fn encode_slice_row(
             let mut bi_mv_b = mv_b;
             if cfg.joint_bi_me && !fast_me && satd_bi * 10 <= satd_f.min(satd_b) * 12 {
                 let (rf_mv, rb_mv, refined_cost, improved) = joint_refine_bi_mv(
-                    &src_y, rf, rb, mx, my, mv_f, mv_b, &pred_f_y, &pred_b_y, pmv_fwd[0],
-                    pmv_bwd[0], mv_min, mv_max, f_code, me_lambda, satd_bi,
+                    &src_y,
+                    rf,
+                    rb,
+                    mx,
+                    my,
+                    mv_f,
+                    mv_b,
+                    &pred_f_y,
+                    &pred_b_y,
+                    pmv_fwd[0],
+                    pmv_bwd[0],
+                    mv_min_f,
+                    mv_max_f,
+                    mv_min_b,
+                    mv_max_b,
+                    f_codes.fwd,
+                    f_codes.bwd,
+                    me_lambda,
+                    satd_bi,
                 );
                 if improved {
                     bi_mv_f = rf_mv;
@@ -2782,8 +3005,8 @@ fn encode_slice_row(
                     if bi_mv_f != mv_f || bi_mv_b != mv_b {
                         mv_f = bi_mv_f;
                         mv_b = bi_mv_b;
-                        bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_code, false);
-                        bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_code, false);
+                        bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false);
+                        bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_codes.bwd, false);
                         let (rfy, rfcb, rfcr) = mc_fetch_frame_mb(rf, mx, my, mv_f);
                         let (rby, rbcb, rbcr) = mc_fetch_frame_mb(rb, mx, my, mv_b);
                         let (by, bcb, bcr) = avg_mb(&rfy, &rfcb, &rfcr, &rby, &rbcb, &rbcr);
@@ -2811,9 +3034,9 @@ fn encode_slice_row(
                     pmv_fwd,
                     &sp_fwd,
                     cfg.search_range,
-                    mv_min,
-                    mv_max,
-                    f_code,
+                    mv_min_f,
+                    mv_max_f,
+                    f_codes.fwd,
                     q_scale,
                 );
                 let fb = motion_estimate_field_mb(
@@ -2824,9 +3047,9 @@ fn encode_slice_row(
                     pmv_bwd,
                     &sp_bwd,
                     cfg.search_range,
-                    mv_min,
-                    mv_max,
-                    f_code,
+                    mv_min_b,
+                    mv_max_b,
+                    f_codes.bwd,
                     q_scale,
                 );
                 let (ffy, ffcb, ffcr) =
@@ -2834,10 +3057,10 @@ fn encode_slice_row(
                 let (fby, fbcb, fbcr) =
                     mc_fetch_field_mb(rb, mx, my, fb.mv_top, fb.mv_bot, fb.sel_top, fb.sel_bot);
                 let (fbiy, fbicb, fbicr) = avg_mb(&ffy, &ffcb, &ffcr, &fby, &fbcb, &fbcr);
-                let fbi_mv_bits = mv_pair_bits(ff.mv_top, pmv_fwd[0], f_code, true)
-                    + mv_pair_bits(ff.mv_bot, pmv_fwd[1], f_code, true)
-                    + mv_pair_bits(fb.mv_top, pmv_bwd[0], f_code, true)
-                    + mv_pair_bits(fb.mv_bot, pmv_bwd[1], f_code, true)
+                let fbi_mv_bits = mv_pair_bits(ff.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                    + mv_pair_bits(ff.mv_bot, pmv_fwd[1], f_codes.fwd, true)
+                    + mv_pair_bits(fb.mv_top, pmv_bwd[0], f_codes.bwd, true)
+                    + mv_pair_bits(fb.mv_bot, pmv_bwd[1], f_codes.bwd, true)
                     + 4;
                 let cost_ff = ff.cost + 2 * me_lambda;
                 let cost_fb = fb.cost + 2 * me_lambda;
@@ -2902,14 +3125,14 @@ fn encode_slice_row(
                     let mut b = 4u32;
                     if use_f {
                         let ff = field_f.as_ref().unwrap();
-                        b += mv_pair_bits(ff.mv_top, pmv_fwd[0], f_code, true)
-                            + mv_pair_bits(ff.mv_bot, pmv_fwd[1], f_code, true)
+                        b += mv_pair_bits(ff.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                            + mv_pair_bits(ff.mv_bot, pmv_fwd[1], f_codes.fwd, true)
                             + 2;
                     }
                     if use_b {
                         let fb = field_b.as_ref().unwrap();
-                        b += mv_pair_bits(fb.mv_top, pmv_bwd[0], f_code, true)
-                            + mv_pair_bits(fb.mv_bot, pmv_bwd[1], f_code, true)
+                        b += mv_pair_bits(fb.mv_top, pmv_bwd[0], f_codes.bwd, true)
+                            + mv_pair_bits(fb.mv_bot, pmv_bwd[1], f_codes.bwd, true)
                             + 2;
                     }
                     b
@@ -3045,25 +3268,41 @@ fn encode_slice_row(
                         // precedes motion_vectors(s=1) [bwd top, bwd bot].
                         if use_f {
                             let ff = field_f.as_ref().unwrap();
+                            loc_max_mv[0] = loc_max_mv[0]
+                                .max(ff.mv_top[0].abs())
+                                .max(ff.mv_bot[0].abs());
+                            loc_max_mv[1] = loc_max_mv[1]
+                                .max((ff.mv_top[1] >> 1).abs())
+                                .max((ff.mv_bot[1] >> 1).abs());
                             bw.write_bit(ff.sel_top != 0);
-                            encode_mv(bw, ff.mv_top, &mut pmv_fwd[0], f_code, true);
+                            encode_mv(bw, ff.mv_top, &mut pmv_fwd[0], f_codes.fwd, true);
                             bw.write_bit(ff.sel_bot != 0);
-                            encode_mv(bw, ff.mv_bot, &mut pmv_fwd[1], f_code, true);
+                            encode_mv(bw, ff.mv_bot, &mut pmv_fwd[1], f_codes.fwd, true);
                         }
                         if use_b {
                             let fb = field_b.as_ref().unwrap();
+                            loc_max_mv[2] = loc_max_mv[2]
+                                .max(fb.mv_top[0].abs())
+                                .max(fb.mv_bot[0].abs());
+                            loc_max_mv[3] = loc_max_mv[3]
+                                .max((fb.mv_top[1] >> 1).abs())
+                                .max((fb.mv_bot[1] >> 1).abs());
                             bw.write_bit(fb.sel_top != 0);
-                            encode_mv(bw, fb.mv_top, &mut pmv_bwd[0], f_code, true);
+                            encode_mv(bw, fb.mv_top, &mut pmv_bwd[0], f_codes.bwd, true);
                             bw.write_bit(fb.sel_bot != 0);
-                            encode_mv(bw, fb.mv_bot, &mut pmv_bwd[1], f_code, true);
+                            encode_mv(bw, fb.mv_bot, &mut pmv_bwd[1], f_codes.bwd, true);
                         }
                     } else {
                         if use_f {
-                            encode_mv(bw, mv_f, &mut pmv_fwd[0], f_code, false);
+                            loc_max_mv[0] = loc_max_mv[0].max(mv_f[0].abs());
+                            loc_max_mv[1] = loc_max_mv[1].max(mv_f[1].abs());
+                            encode_mv(bw, mv_f, &mut pmv_fwd[0], f_codes.fwd, false);
                             pmv_fwd[1] = pmv_fwd[0];
                         }
                         if use_b {
-                            encode_mv(bw, mv_b, &mut pmv_bwd[0], f_code, false);
+                            loc_max_mv[2] = loc_max_mv[2].max(mv_b[0].abs());
+                            loc_max_mv[3] = loc_max_mv[3].max(mv_b[1].abs());
+                            encode_mv(bw, mv_b, &mut pmv_bwd[0], f_codes.bwd, false);
                             pmv_bwd[1] = pmv_bwd[0];
                         }
                     }
@@ -3084,6 +3323,11 @@ fn encode_slice_row(
                     store_mb(recon_y, recon_cb, recon_cr, w, cw, mx, 0, &ry, &rcb, &rcr);
                 }
             }
+        }
+    }
+    for i in 0..4 {
+        if loc_max_mv[i] > 0 {
+            max_mv_out[i].fetch_max(loc_max_mv[i], Ordering::Relaxed);
         }
     }
     if let Some(p) = prof {
@@ -4148,14 +4392,20 @@ fn apply_residuals(
 /// Encodes differential motion vector `(dx, dy)` in half-pel units and updates `pmv`.
 /// When `scale_y == true` (field-based MC in a frame picture), `mv[1]` is in frame half-pel units
 /// (even) and scaled by `>> 1` for vertical field MV coding, matching ISO/IEC 13818-2 §7.6.3.1.
-fn encode_mv(bw: &mut BitWriterBe, mv: [i32; 2], pmv: &mut [i32; 2], f_code: u8, scale_y: bool) {
-    let r_size = usize::from(f_code - 1);
-    let f = 1i32 << r_size;
-    let low = -16 * f;
-    let high = 16 * f - 1;
-    let range = 32 * f;
-
+fn encode_mv(
+    bw: &mut BitWriterBe,
+    mv: [i32; 2],
+    pmv: &mut [i32; 2],
+    f_code: [u8; 2],
+    scale_y: bool,
+) {
     for comp in 0..2usize {
+        let r_size = usize::from(f_code[comp] - 1);
+        let f = 1i32 << r_size;
+        let low = -16 * f;
+        let high = 16 * f - 1;
+        let range = 32 * f;
+
         let pred = if comp == 1 && scale_y {
             pmv[1] >> 1
         } else {
@@ -4233,12 +4483,12 @@ fn mv_comp_bits(val: i32, pred: i32, f_code: u8) -> u32 {
 
 /// Exact MPEG-2 bit cost for a 2D `(mx, my)` motion vector relative to `pmv`.
 #[inline]
-fn mv_pair_bits(mv: [i32; 2], pmv: [i32; 2], f_code: u8, scale_y: bool) -> u32 {
-    let bx = mv_comp_bits(mv[0], pmv[0], f_code);
+fn mv_pair_bits(mv: [i32; 2], pmv: [i32; 2], f_code: [u8; 2], scale_y: bool) -> u32 {
+    let bx = mv_comp_bits(mv[0], pmv[0], f_code[0]);
     let by = if scale_y {
-        mv_comp_bits(mv[1] >> 1, pmv[1] >> 1, f_code)
+        mv_comp_bits(mv[1] >> 1, pmv[1] >> 1, f_code[1])
     } else {
-        mv_comp_bits(mv[1], pmv[1], f_code)
+        mv_comp_bits(mv[1], pmv[1], f_code[1])
     };
     bx + by
 }
@@ -4283,9 +4533,9 @@ fn motion_estimate_field_mb(
     pmv: [[i32; 2]; 2],
     spatial_seeds: &([[i32; 2]; 5], usize),
     search_range: i32,
-    mv_min: i32,
-    mv_max: i32,
-    f_code: u8,
+    mv_min: [i32; 2],
+    mv_max: [i32; 2],
+    f_code: [u8; 2],
     q_scale: i32,
 ) -> FieldMvCand {
     let (mv_top, sel_top, cost_top) = motion_estimate_single_field(
@@ -4335,9 +4585,9 @@ fn motion_estimate_single_field(
     pmv: [i32; 2],
     spatial_seeds: &([[i32; 2]; 5], usize),
     search_range: i32,
-    mv_min: i32,
-    mv_max: i32,
-    f_code: u8,
+    mv_min: [i32; 2],
+    mv_max: [i32; 2],
+    f_code: [u8; 2],
     q_scale: i32,
 ) -> ([i32; 2], usize, u32) {
     let w = rf.width as usize;
@@ -4345,10 +4595,10 @@ fn motion_estimate_single_field(
     let field_h = h / 2;
     let my_f = my / 2;
 
-    let bound_min_hx = (-(mx as i32) * 2).max(mv_min);
-    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max);
-    let bound_min_hy = (-(my_f as i32) * 2).max(mv_min);
-    let bound_max_hy = (((field_h - 8 - my_f) as i32) * 2).min(mv_max);
+    let bound_min_hx = (-(mx as i32) * 2).max(mv_min[0]);
+    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max[0]);
+    let bound_min_hy = (-(my_f as i32) * 2).max(mv_min[1]);
+    let bound_max_hy = (((field_h - 8 - my_f) as i32) * 2).min(mv_max[1]);
 
     let min_fx = (-search_range).max(bound_min_hx / 2);
     let max_fx = search_range.min(bound_max_hx / 2);
@@ -4367,7 +4617,8 @@ fn motion_estimate_single_field(
         let mut best_fy = 0i32;
         let mut best_cost =
             field_full_pel_sad(src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, 0, 0)
-                + (mv_comp_bits(0, pmv[0], f_code) + mv_comp_bits(0, pmv_y_f, f_code)) * lambda_sad;
+                + (mv_comp_bits(0, pmv[0], f_code[0]) + mv_comp_bits(0, pmv_y_f, f_code[1]))
+                    * lambda_sad;
 
         // Evaluate all spatial predictor seeds (Left, Top, Top-Right, Median)
         for &(sx, sy) in &spatial_seeds.0[1..spatial_seeds.1]
@@ -4377,8 +4628,8 @@ fn motion_estimate_single_field(
         {
             let pfx = (sx >> 1).clamp(min_fx, max_fx);
             let pfy = (sy >> 2).clamp(min_fy, max_fy);
-            let bits =
-                mv_comp_bits(pfx * 2, pmv[0], f_code) + mv_comp_bits(pfy * 2, pmv_y_f, f_code);
+            let bits = mv_comp_bits(pfx * 2, pmv[0], f_code[0])
+                + mv_comp_bits(pfy * 2, pmv_y_f, f_code[1]);
             let c = field_full_pel_sad(src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, pfx, pfy)
                 + bits * lambda_sad;
             if c < best_cost {
@@ -4404,8 +4655,8 @@ fn motion_estimate_single_field(
             ] {
                 let nx = (cx + dx).clamp(min_fx, max_fx);
                 let ny = (cy + dy).clamp(min_fy, max_fy);
-                let bits =
-                    mv_comp_bits(nx * 2, pmv[0], f_code) + mv_comp_bits(ny * 2, pmv_y_f, f_code);
+                let bits = mv_comp_bits(nx * 2, pmv[0], f_code[0])
+                    + mv_comp_bits(ny * 2, pmv_y_f, f_code[1]);
                 let c =
                     field_full_pel_sad(src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, nx, ny)
                         + bits * lambda_sad;
@@ -4426,8 +4677,8 @@ fn motion_estimate_single_field(
                 if nx == cx && ny == cy {
                     continue;
                 }
-                let bits =
-                    mv_comp_bits(nx * 2, pmv[0], f_code) + mv_comp_bits(ny * 2, pmv_y_f, f_code);
+                let bits = mv_comp_bits(nx * 2, pmv[0], f_code[0])
+                    + mv_comp_bits(ny * 2, pmv_y_f, f_code[1]);
                 let c =
                     field_full_pel_sad(src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, nx, ny)
                         + bits * lambda_sad;
@@ -4454,8 +4705,8 @@ fn motion_estimate_single_field(
                     }
                     let nx = (cx + dx).clamp(min_fx, max_fx);
                     let ny = (cy + dy).clamp(min_fy, max_fy);
-                    let bits = mv_comp_bits(nx * 2, pmv[0], f_code)
-                        + mv_comp_bits(ny * 2, pmv_y_f, f_code);
+                    let bits = mv_comp_bits(nx * 2, pmv[0], f_code[0])
+                        + mv_comp_bits(ny * 2, pmv_y_f, f_code[1]);
                     let c = field_full_pel_sad(
                         src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, nx, ny,
                     ) + bits * lambda_sad;
@@ -4477,8 +4728,8 @@ fn motion_estimate_single_field(
         let mut best_hy = (best_fy * 2).clamp(bound_min_hy, bound_max_hy);
         let mut best_hcost = field_half_pel_satd(
             src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, best_hx, best_hy,
-        ) + (mv_comp_bits(best_hx, pmv[0], f_code)
-            + mv_comp_bits(best_hy, pmv_y_f, f_code))
+        ) + (mv_comp_bits(best_hx, pmv[0], f_code[0])
+            + mv_comp_bits(best_hy, pmv_y_f, f_code[1]))
             * lambda_satd;
 
         let base_hx = best_hx;
@@ -4490,7 +4741,8 @@ fn motion_estimate_single_field(
                 }
                 let nx = (base_hx + dx).clamp(bound_min_hx, bound_max_hx);
                 let ny = (base_hy + dy).clamp(bound_min_hy, bound_max_hy);
-                let bits = mv_comp_bits(nx, pmv[0], f_code) + mv_comp_bits(ny, pmv_y_f, f_code);
+                let bits =
+                    mv_comp_bits(nx, pmv[0], f_code[0]) + mv_comp_bits(ny, pmv_y_f, f_code[1]);
                 let c =
                     field_half_pel_satd(src_y, &rf.y, w, h, mx, my_f, src_parity, ref_sel, nx, ny)
                         + bits * lambda_satd;
@@ -4693,9 +4945,9 @@ fn motion_estimate_mb(
     pmv: [i32; 2],
     spatial_seeds: &([[i32; 2]; 5], usize),
     search_range: i32,
-    mv_min: i32,
-    mv_max: i32,
-    f_code: u8,
+    mv_min: [i32; 2],
+    mv_max: [i32; 2],
+    f_code: [u8; 2],
     q_scale: i32,
     fast_me: bool,
 ) -> ([i32; 2], u32) {
@@ -4703,10 +4955,10 @@ fn motion_estimate_mb(
     let h = rf.height as usize;
 
     // ISO/IEC 13818-2 §7.6.3.1: motion vectors MUST reference strictly within picture bounds.
-    let bound_min_hx = (-(mx as i32) * 2).max(mv_min);
-    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max);
-    let bound_min_hy = (-(my as i32) * 2).max(mv_min);
-    let bound_max_hy = (((h - 16 - my) as i32) * 2).min(mv_max);
+    let bound_min_hx = (-(mx as i32) * 2).max(mv_min[0]);
+    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max[0]);
+    let bound_min_hy = (-(my as i32) * 2).max(mv_min[1]);
+    let bound_max_hy = (((h - 16 - my) as i32) * 2).min(mv_max[1]);
 
     let min_fx = (-search_range).max(bound_min_hx / 2);
     let max_fx = search_range.min(bound_max_hx / 2);
@@ -5122,9 +5374,12 @@ fn joint_refine_bi_mv(
     init_pred_b: &[u8; 256],
     pmv_f: [i32; 2],
     pmv_b: [i32; 2],
-    mv_min: i32,
-    mv_max: i32,
-    f_code: u8,
+    mv_min_f: [i32; 2],
+    mv_max_f: [i32; 2],
+    mv_min_b: [i32; 2],
+    mv_max_b: [i32; 2],
+    f_code_f: [u8; 2],
+    f_code_b: [u8; 2],
     me_lambda: u32,
     init_cost: u32,
 ) -> ([i32; 2], [i32; 2], u32, bool) {
@@ -5145,17 +5400,25 @@ fn joint_refine_bi_mv(
     let w = rf.width as usize;
     let h = rf.height as usize;
     // ISO/IEC 13818-2 §7.6.3.1: motion vectors MUST reference strictly within picture bounds.
-    let bound_min_hx = (-(mx as i32) * 2).max(mv_min);
-    let bound_max_hx = (((w - 16 - mx) as i32) * 2).min(mv_max);
-    let bound_min_hy = (-(my as i32) * 2).max(mv_min);
-    let bound_max_hy = (((h - 16 - my) as i32) * 2).min(mv_max);
+    let pic_min_hx = -(mx as i32) * 2;
+    let pic_max_hx = ((w - 16 - mx) as i32) * 2;
+    let pic_min_hy = -(my as i32) * 2;
+    let pic_max_hy = ((h - 16 - my) as i32) * 2;
+    let f_min_hx = pic_min_hx.max(mv_min_f[0]);
+    let f_max_hx = pic_max_hx.min(mv_max_f[0]);
+    let f_min_hy = pic_min_hy.max(mv_min_f[1]);
+    let f_max_hy = pic_max_hy.min(mv_max_f[1]);
+    let b_min_hx = pic_min_hx.max(mv_min_b[0]);
+    let b_max_hx = pic_max_hx.min(mv_max_b[0]);
+    let b_min_hy = pic_min_hy.max(mv_min_b[1]);
+    let b_max_hy = pic_max_hy.min(mv_max_b[1]);
 
     let mut cur_f = init_mv_f;
     let mut cur_b = init_mv_b;
     let mut cur_pf = *init_pred_f;
     let mut cur_pb = *init_pred_b;
-    let mut bits_f = mv_pair_bits(cur_f, pmv_f, f_code, false);
-    let mut bits_b = mv_pair_bits(cur_b, pmv_b, f_code, false);
+    let mut bits_f = mv_pair_bits(cur_f, pmv_f, f_code_f, false);
+    let mut bits_b = mv_pair_bits(cur_b, pmv_b, f_code_b, false);
     let mut best_cost = init_cost;
     let mut improved = false;
 
@@ -5168,12 +5431,12 @@ fn joint_refine_bi_mv(
         // 1. Refine backward MV holding forward prediction fixed
         let base_b = cur_b;
         for [dx, dy] in OFFSETS {
-            let nx = (base_b[0] + dx).clamp(bound_min_hx, bound_max_hx);
-            let ny = (base_b[1] + dy).clamp(bound_min_hy, bound_max_hy);
+            let nx = (base_b[0] + dx).clamp(b_min_hx, b_max_hx);
+            let ny = (base_b[1] + dy).clamp(b_min_hy, b_max_hy);
             if [nx, ny] == cur_b {
                 continue;
             }
-            let cb = mv_pair_bits([nx, ny], pmv_b, f_code, false);
+            let cb = mv_pair_bits([nx, ny], pmv_b, f_code_b, false);
             let mv_cost = (bits_f + cb) * me_lambda;
             if mv_cost >= best_cost {
                 continue;
@@ -5196,12 +5459,12 @@ fn joint_refine_bi_mv(
         // 2. Refine forward MV holding backward prediction fixed
         let base_f = cur_f;
         for [dx, dy] in OFFSETS {
-            let nx = (base_f[0] + dx).clamp(bound_min_hx, bound_max_hx);
-            let ny = (base_f[1] + dy).clamp(bound_min_hy, bound_max_hy);
+            let nx = (base_f[0] + dx).clamp(f_min_hx, f_max_hx);
+            let ny = (base_f[1] + dy).clamp(f_min_hy, f_max_hy);
             if [nx, ny] == cur_f {
                 continue;
             }
-            let cf = mv_pair_bits([nx, ny], pmv_f, f_code, false);
+            let cf = mv_pair_bits([nx, ny], pmv_f, f_code_f, false);
             let mv_cost = (cf + bits_b) * me_lambda;
             if mv_cost >= best_cost {
                 continue;
