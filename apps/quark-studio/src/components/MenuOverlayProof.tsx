@@ -42,6 +42,14 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
   const surface = useRef<HTMLCanvasElement>(null);
   const pixels = useRef<Uint8Array>(new Uint8Array(0));
   const last = useRef<[number, number]>();
+  type MaskSnapshot = {
+    pixels: Uint8Array;
+    bounds: { x1: number; y1: number; x2: number; y2: number };
+  };
+  const undoStack = useRef<MaskSnapshot[]>([]);
+  const redoStack = useRef<MaskSnapshot[]>([]);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
   const request = {
     projectJson: JSON.stringify(project),
     menu: menu.id,
@@ -86,6 +94,10 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
           : { x1: 720, y1: height, x2: 0, y2: 0 };
       setStream(f.stream ?? 0);
       pixels.current = p;
+      undoStack.current = [];
+      redoStack.current = [];
+      setUndoCount(0);
+      setRedoCount(0);
       setMapping({
         colors: f.colors ?? "3210",
         alpha: f.alpha ?? "fff0",
@@ -98,9 +110,9 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
       setBusy(false);
     }
   }
-  useEffect(() => {
+  function redrawCanvas() {
     const ctx = surface.current?.getContext("2d");
-    if (!editing || !ctx) return;
+    if (!ctx) return;
     const data = ctx.createImageData(720, height);
     const rgb = inks.map((s) => parseInt(s.slice(1), 16));
     pixels.current.forEach((p, i) => {
@@ -108,6 +120,73 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
       data.data.set([c >> 16, (c >> 8) & 255, c & 255, 255], i * 4);
     });
     ctx.putImageData(data, 0, 0);
+  }
+
+  function pushUndoSnapshot() {
+    undoStack.current.push({
+      pixels: pixels.current.slice(),
+      bounds: { ...bounds.current },
+    });
+    if (undoStack.current.length > 30) undoStack.current.shift();
+    redoStack.current = [];
+    setUndoCount(undoStack.current.length);
+    setRedoCount(0);
+  }
+
+  function undoMask() {
+    const prev = undoStack.current.pop();
+    if (!prev) return;
+    redoStack.current.push({
+      pixels: pixels.current.slice(),
+      bounds: { ...bounds.current },
+    });
+    pixels.current = prev.pixels;
+    bounds.current = prev.bounds;
+    setUndoCount(undoStack.current.length);
+    setRedoCount(redoStack.current.length);
+    redrawCanvas();
+  }
+
+  function redoMask() {
+    const next = redoStack.current.pop();
+    if (!next) return;
+    undoStack.current.push({
+      pixels: pixels.current.slice(),
+      bounds: { ...bounds.current },
+    });
+    pixels.current = next.pixels;
+    bounds.current = next.bounds;
+    setUndoCount(undoStack.current.length);
+    setRedoCount(redoStack.current.length);
+    redrawCanvas();
+  }
+
+  useEffect(() => {
+    if (!editing) return;
+    redrawCanvas();
+  }, [editing, height]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redoMask();
+        else undoMask();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redoMask();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [editing, height]);
   function pointerToPixel(e: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -322,6 +401,28 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
               />
               Pixel grid (≥4×)
             </label>
+            <div style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                disabled={undoCount === 0}
+                title="Undo last brush stroke (Ctrl+Z)"
+                onClick={undoMask}
+              >
+                ↶ Undo{undoCount > 0 ? ` (${undoCount})` : ""}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                disabled={redoCount === 0}
+                title="Redo brush stroke (Ctrl+Shift+Z or Ctrl+Y)"
+                onClick={redoMask}
+              >
+                ↷ Redo
+              </button>
+            </div>
             {hoverPos && (
               <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
                 ({hoverPos.x}, {hoverPos.y})
@@ -368,6 +469,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
                   cursor: hoverPos ? "none" : "crosshair",
                 }}
                 onPointerDown={(e) => {
+                  pushUndoSnapshot();
                   last.current = undefined;
                   e.currentTarget.setPointerCapture(e.pointerId);
                   draw(e);
