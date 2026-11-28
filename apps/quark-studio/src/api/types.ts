@@ -233,6 +233,7 @@ export interface MenuBtn {
   down: number;
   left: number;
   right: number;
+  autoAction?: boolean;
   command: string;
   imagePath?: string;
   notes?: string;
@@ -255,6 +256,9 @@ export interface ProjectMenu {
   vts: number;
   menuId: number;
   stillTime: number;
+  forcedSelectedBtn?: number;
+  forcedActivatedBtn?: number;
+  uopMask?: number;
   videoPath: string;
   navigationPath?: string;
   audioPath?: string;
@@ -293,6 +297,7 @@ export interface ProjectTitle {
   clut?: number[];
   preScript: string;
   postScript: string;
+  uopMask?: number;
   notes: string;
 }
 
@@ -323,6 +328,8 @@ export interface QuarkProject {
     firstPlayScript: string;
     outputDir: string;
     isoPath: string;
+    layerBreakPadSectors?: number;
+    layerBreakPath?: "otp" | "ptp";
   };
   assets: ProjectAsset[];
   scripts: NamedScript[];

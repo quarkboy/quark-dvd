@@ -152,4 +152,19 @@ export interface QuarkClient {
   prepareSubpictures<T = { bytes: number }>(payload: Record<string, unknown>): Promise<T>;
   menuOverlayProof<T = unknown>(payload: Record<string, unknown>): Promise<T>;
   titleOverlayProof<T = unknown>(payload: Record<string, unknown>): Promise<T>;
+  exportDdp(req: {
+    isoPath: string;
+    outputDir: string;
+    volumeId: string;
+    trackPath: "otp" | "ptp";
+    layer0Sectors: number;
+    mdsPath?: string;
+  }): Promise<{
+    outputDir: string;
+    totalSectors: number;
+    layer0Sectors: number;
+    layer1Sectors: number;
+    trackPath: "otp" | "ptp";
+    mdsPath: string;
+  }>;
 }

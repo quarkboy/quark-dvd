@@ -120,6 +120,7 @@ fn hli_to_buttons(hli: &Hli) -> Vec<ProjectButton> {
                 down: b.down,
                 left: b.left,
                 right: b.right,
+                auto_action: b.auto_action,
                 command: quark_vm::decompile::decompile_to_qvm(&[b.command], None)
                     .trim()
                     .to_owned(),
@@ -259,6 +260,9 @@ fn import_menu_domain(
             vts: u8::try_from(vts_nr).unwrap_or(1),
             menu_id,
             still_time: entry.pgc.still_time,
+            forced_selected_btn: hli.map_or(0, |h| h.gi.forced_selected_btn),
+            forced_activated_btn: hli.map_or(0, |h| h.gi.forced_activated_btn),
+            uop_mask: entry.pgc.prohibited_ops.0,
             video_path,
             navigation_path,
             audio_path: media
@@ -635,6 +639,7 @@ fn extract_project(
                     clut: palette_to_clut(&entry.pgc.palette),
                     pre_script,
                     post_script,
+                    uop_mask: entry.pgc.prohibited_ops.0,
                     notes: format!("Imported from VTS_{vts_nr:02} PGC {pgcn}"),
                 },
             );
@@ -708,6 +713,8 @@ fn extract_project(
             first_play_script: fp_script.clone(),
             output_dir: "./build".to_string(),
             iso_path: format!("./{slug}.iso"),
+            layer_break_pad_sectors: 0,
+            layer_break_path: "otp".to_string(),
         },
         assets,
         scripts: vec![NamedScript {

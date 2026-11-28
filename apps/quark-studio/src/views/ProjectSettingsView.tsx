@@ -115,6 +115,49 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
             </label>
             <EditQvm owner={{ kind: "firstPlay" }} label="Edit First Play QVM…" />
           </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1.5fr", gap: 8 }}>
+            <label>
+              Provider ID (IFO Header)
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                maxLength={32}
+                value={project.settings.providerId}
+                onChange={(e) => patchSettings({ providerId: e.target.value })}
+                placeholder="QUARK-DVD STUDIO"
+              />
+            </label>
+            <label>
+              Default Menu Language (ISO 639-1)
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                maxLength={2}
+                value={project.settings.defaultLanguage}
+                onChange={(e) => patchSettings({ defaultLanguage: e.target.value.toLowerCase() })}
+                placeholder="en"
+              />
+            </label>
+            <label>
+              Description (Studio Only)
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.meta.description}
+                onChange={(e) => patchMeta({ description: e.target.value })}
+                placeholder="Release notes, mastering batch, etc."
+              />
+            </label>
+          </div>
+
+          <label>
+            Project Notes (Studio Only)
+            <textarea
+              rows={2}
+              style={{ width: "100%", marginTop: 3 }}
+              value={project.meta.notes}
+              onChange={(e) => patchMeta({ notes: e.target.value })}
+              placeholder="Internal authoring notes…"
+            />
+          </label>
         </div>
       </div>
       {activeDisc && activeDisc.titles.length > 0 && (

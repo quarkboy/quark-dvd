@@ -302,6 +302,34 @@ export function BuildTestView({
               <option value="DVD-9">DVD-9 · dual layer</option>
             </select>
           </label>
+          {project.settings.targetMedia === "DVD-9" && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label>
+                Track Path
+                <select
+                  value={project.settings.layerBreakPath ?? "otp"}
+                  onChange={(e) => paths({ layerBreakPath: e.target.value as "otp" | "ptp" })}
+                >
+                  <option value="otp">OTP (Opposite Track Path)</option>
+                  <option value="ptp">PTP (Parallel Track Path)</option>
+                </select>
+              </label>
+              <label>
+                Pre-Gap ECC Pad (sectors)
+                <input
+                  type="number"
+                  min={0}
+                  step={16}
+                  value={project.settings.layerBreakPadSectors ?? 0}
+                  onChange={(e) =>
+                    paths({
+                      layerBreakPadSectors: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          )}
           {check === "ready" && streamBytes > 0 && (
             <small>
               Assigned streams {gb(streamBytes)} · Disc capacity {gb(capacity)}
@@ -392,6 +420,40 @@ export function BuildTestView({
                 <button onClick={() => onAnalyze("vm", built.report.isoPath ? "iso" : "folder")}>
                   Open output in VM
                 </button>
+                {built.report.isoPath && (
+                  <button
+                    onClick={() =>
+                      onBrowse(
+                        "Choose DDP 2.00 Replication Master Folder",
+                        "dir",
+                        project.settings.outputDir || ".",
+                        async (ddpDir) => {
+                          setPhase("Exporting DDP 2.00 replication master…");
+                          try {
+                            const sep = ddpDir.includes("\\") ? "\\" : "/";
+                            const cleanDir = ddpDir.replace(/[\\/]+$/, "");
+                            const mdsPath = `${cleanDir}${sep}${project.settings.volumeId || "QUARK_DVD"}.mds`;
+                            const res = await quark.exportDdp({
+                              isoPath: built.report.isoPath!,
+                              outputDir: cleanDir,
+                              volumeId: project.settings.volumeId || "QUARK_DVD",
+                              trackPath: project.settings.layerBreakPath ?? "otp",
+                              layer0Sectors: 0,
+                              mdsPath,
+                            });
+                            setPhase(
+                              `Exported DDP 2.00 (${res.totalSectors} sectors, ${res.trackPath.toUpperCase()}) -> ${res.outputDir}`
+                            );
+                          } catch (e) {
+                            setPhase(`DDP export failed: ${String(e)}`);
+                          }
+                        }
+                      )
+                    }
+                  >
+                    Export DDP 2.00…
+                  </button>
+                )}
               </div>
             </>
           ) : (

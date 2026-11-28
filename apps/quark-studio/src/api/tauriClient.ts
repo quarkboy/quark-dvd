@@ -266,4 +266,6 @@ export const tauriClient: QuarkClient = {
 
   titleOverlayProof: <T = unknown>(payload: Record<string, unknown>) =>
     callBridge<T>("title_overlay_proof", payload),
+
+  exportDdp: (req) => callBridge("export_ddp", req),
 };

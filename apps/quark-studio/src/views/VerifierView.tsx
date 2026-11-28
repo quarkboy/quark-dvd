@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PstdAnalysis, VerifyReport, verifyDisc } from "../api/quark";
+import { PstdAnalysis, VerifyReport, type VerifyRuleMeta, quark, verifyDisc } from "../api/quark";
 
 function PlaybackAnalysisGraphs({ analysis }: { analysis: PstdAnalysis }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -421,6 +421,14 @@ export function VerifierView({ discPath }: { discPath: string }) {
   const [deep, setDeep] = useState(true);
   const [running, setRunning] = useState(false);
   const [filter, setFilter] = useState<"all" | "error" | "warning" | "info">("all");
+  const [rules, setRules] = useState<VerifyRuleMeta[]>([]);
+
+  useEffect(() => {
+    void quark
+      .listVerifyRules()
+      .then((list) => setRules(list))
+      .catch(() => {});
+  }, []);
 
   const onRun = async () => {
     if (!discPath.trim()) {
@@ -596,6 +604,33 @@ export function VerifierView({ discPath }: { discPath: string }) {
               : "Checks disc structure and reads every VOB pack for timing and buffer diagnostics."}
           </p>
         </div>
+      )}
+
+      {rules.length > 0 && (
+        <details className="card" style={{ padding: "10px 14px" }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 12.5 }}>
+            DVD-Video Compliance Rule Reference ({rules.length} rules)
+          </summary>
+          <div style={{ display: "grid", gap: 6, marginTop: 10, fontSize: 11.5 }}>
+            {rules.map((r) => (
+              <div
+                key={r.code}
+                className="mono"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "130px 1fr auto",
+                  gap: 10,
+                  padding: "4px 6px",
+                  borderBottom: "1px solid var(--border)",
+                }}
+              >
+                <strong>{r.code}</strong>
+                <span style={{ color: "var(--text-dim)" }}>{r.title}</span>
+                <span style={{ color: "var(--muted)", fontSize: 10.5 }}>{r.specRef}</span>
+              </div>
+            ))}
+          </div>
+        </details>
       )}
     </div>
   );

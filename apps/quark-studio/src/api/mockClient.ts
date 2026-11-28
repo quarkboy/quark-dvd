@@ -398,7 +398,12 @@ export const mockClient: QuarkClient = {
   titleOverlayProof: async <T = unknown>() =>
     ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
 
-  menuOverlayProof: async <T = unknown>() => ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
-
-  titleOverlayProof: async <T = unknown>() => ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
+  exportDdp: async (req) => ({
+    outputDir: req.outputDir,
+    totalSectors: req.layer0Sectors || 2048,
+    layer0Sectors: req.layer0Sectors || 2048,
+    layer1Sectors: 0,
+    trackPath: req.trackPath,
+    mdsPath: req.mdsPath ?? "",
+  }),
 };

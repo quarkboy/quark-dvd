@@ -66,6 +66,8 @@ pub struct ProjectSettings {
     pub first_play_script: String,
     pub output_dir: String,
     pub iso_path: String,
+    pub layer_break_pad_sectors: u32,
+    pub layer_break_path: String,
 }
 
 impl Default for ProjectSettings {
@@ -80,6 +82,8 @@ impl Default for ProjectSettings {
             first_play_script: "jump_ss_vtsm(1, 1, 3);".to_string(),
             output_dir: "./authored-disc".to_string(),
             iso_path: "./authored-disc.iso".to_string(),
+            layer_break_pad_sectors: 0,
+            layer_break_path: "otp".to_string(),
         }
     }
 }
@@ -119,6 +123,7 @@ pub struct ProjectButton {
     pub down: u8,
     pub left: u8,
     pub right: u8,
+    pub auto_action: bool,
     pub command: String,
     pub image_path: String,
     pub notes: String,
@@ -171,6 +176,9 @@ pub struct ProjectMenu {
     pub vts: u8,
     pub menu_id: u8,
     pub still_time: u8,
+    pub forced_selected_btn: u8,
+    pub forced_activated_btn: u8,
+    pub uop_mask: u32,
     pub video_path: String,
     pub navigation_path: String,
     pub audio_path: String,
@@ -214,6 +222,7 @@ pub struct ProjectTitle {
     pub clut: [u32; 16],
     pub pre_script: String,
     pub post_script: String,
+    pub uop_mask: u32,
     pub notes: String,
 }
 
@@ -271,6 +280,9 @@ impl Default for QuarkProject {
                 vts: 1,
                 menu_id: 3,
                 still_time: 255,
+                forced_selected_btn: 0,
+                forced_activated_btn: 0,
+                uop_mask: 0,
                 video_path: String::new(),
                 navigation_path: String::new(),
                 audio_path: String::new(),
@@ -295,6 +307,7 @@ impl Default for QuarkProject {
                         down: 2,
                         left: 1,
                         right: 1,
+                        auto_action: false,
                         command: "JumpVTS_TT 1".to_string(),
                         image_path: String::new(),
                         notes: String::new(),
@@ -312,6 +325,7 @@ impl Default for QuarkProject {
                         down: 1,
                         left: 2,
                         right: 2,
+                        auto_action: false,
                         command: "LinkPGCN 1".to_string(),
                         image_path: String::new(),
                         notes: String::new(),
@@ -333,6 +347,7 @@ impl Default for QuarkProject {
                 clut: DEFAULT_PGC_CLUT,
                 pre_script: String::new(),
                 post_script: "call_ss_vtsm(3, 1);".to_string(),
+                uop_mask: 0,
                 notes: String::new(),
             }],
             links: vec![ProjectLinkAnnotation {
@@ -581,8 +596,18 @@ impl QuarkProject {
         );
         let _ = writeln!(
             out,
-            "    \"isoPath\": \"{}\"",
+            "    \"isoPath\": \"{}\",",
             json_escape(&self.settings.iso_path)
+        );
+        let _ = writeln!(
+            out,
+            "    \"layerBreakPadSectors\": {},",
+            self.settings.layer_break_pad_sectors
+        );
+        let _ = writeln!(
+            out,
+            "    \"layerBreakPath\": \"{}\"",
+            json_escape(&self.settings.layer_break_path)
         );
         let _ = writeln!(out, "  }},");
 
@@ -627,7 +652,7 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},{}{}\"alternateOverlays\":[{}],\"stillTime\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"domain\":\"{}\",\"vts\":{},\"menuId\":{},\"languageUnit\":{},{}{}\"alternateOverlays\":[{}],\"stillTime\":{},\"forcedSelectedBtn\":{},\"forcedActivatedBtn\":{},\"uopMask\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"audioPath\":\"{}\",\"backgroundImagePath\":\"{}\",\"overlayImagePath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"colorSchemes\":[[{},{}],[{},{}],[{},{}]],\"buttons\":[",
                 json_escape(&m.id),
                 json_escape(&m.name),
                 json_escape(&m.domain),
@@ -659,6 +684,9 @@ impl QuarkProject {
                     .collect::<Vec<_>>()
                     .join(","),
                 m.still_time,
+                m.forced_selected_btn,
+                m.forced_activated_btn,
+                m.uop_mask,
                 json_escape(&m.video_path),
                 json_escape(&m.navigation_path),
                 json_escape(&m.audio_path),
@@ -685,7 +713,7 @@ impl QuarkProject {
                 }
                 let _ = write!(
                     out,
-                    "{{\"id\":{},\"name\":\"{}\",\"label\":\"{}\",\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{},\"scheme\":{},\"up\":{},\"down\":{},\"left\":{},\"right\":{},\"command\":\"{}\",\"imagePath\":\"{}\",\"notes\":\"{}\"}}",
+                    "{{\"id\":{},\"name\":\"{}\",\"label\":\"{}\",\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{},\"scheme\":{},\"up\":{},\"down\":{},\"left\":{},\"right\":{},\"autoAction\":{},\"command\":\"{}\",\"imagePath\":\"{}\",\"notes\":\"{}\"}}",
                     b.id,
                     json_escape(&b.name),
                     json_escape(&b.label),
@@ -698,6 +726,7 @@ impl QuarkProject {
                     b.down,
                     b.left,
                     b.right,
+                    b.auto_action,
                     json_escape(&b.command),
                     json_escape(&b.image_path),
                     json_escape(&b.notes)
@@ -714,7 +743,7 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"vts\":{},\"videoPath\":\"{}\",\"navigationPath\":\"{}\",\"preScript\":\"{}\",\"postScript\":\"{}\",\"uopMask\":{},\"notes\":\"{}\",\"clut\":[{}],\"audioTracks\":[",
                 json_escape(&t.id),
                 json_escape(&t.name),
                 t.vts,
@@ -722,6 +751,7 @@ impl QuarkProject {
                 json_escape(&t.navigation_path),
                 json_escape(&t.pre_script),
                 json_escape(&t.post_script),
+                t.uop_mask,
                 json_escape(&t.notes),
                 t.clut
                     .iter()
@@ -815,6 +845,7 @@ fn parse_button(v: &JsonValue, fallback_id: u8) -> ProjectButton {
         down: v.get_u64("down").unwrap_or(u64::from(id)) as u8,
         left: v.get_u64("left").unwrap_or(u64::from(id)) as u8,
         right: v.get_u64("right").unwrap_or(u64::from(id)) as u8,
+        auto_action: v.get_bool("autoAction").unwrap_or(false),
         command: v
             .get_str("command")
             .map_or_else(|| "JumpVTS_TT 1".to_string(), str::to_string),
@@ -1001,6 +1032,8 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                 .unwrap_or("./authored-disc")
                 .to_string(),
             iso_path: s.get_str("isoPath").unwrap_or_default().to_string(),
+            layer_break_pad_sectors: s.get_u64("layerBreakPadSectors").unwrap_or(0) as u32,
+            layer_break_path: s.get_str("layerBreakPath").unwrap_or("otp").to_string(),
         };
     }
     if let Some(assets) = root.get("assets").and_then(JsonValue::as_array) {
@@ -1082,6 +1115,9 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                 vts: m.get_u64("vts").unwrap_or(1) as u8,
                 menu_id: m.get_u64("menuId").unwrap_or(3) as u8,
                 still_time: m.get_u64("stillTime").unwrap_or(255) as u8,
+                forced_selected_btn: m.get_u64("forcedSelectedBtn").unwrap_or(0) as u8,
+                forced_activated_btn: m.get_u64("forcedActivatedBtn").unwrap_or(0) as u8,
+                uop_mask: m.get_u64("uopMask").unwrap_or(0) as u32,
                 video_path: m.get_str("videoPath").unwrap_or_default().to_string(),
                 navigation_path: m.get_str("navigationPath").unwrap_or_default().to_owned(),
                 audio_path: m.get_str("audioPath").unwrap_or_default().to_owned(),
@@ -1219,6 +1255,7 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                     .get_str("postScript")
                     .unwrap_or("call_ss_vtsm(3, 1);")
                     .to_string(),
+                uop_mask: t.get_u64("uopMask").unwrap_or(0) as u32,
                 notes: t.get_str("notes").unwrap_or_default().to_string(),
             })
             .collect();
@@ -1621,7 +1658,7 @@ pub fn build_project_with_progress(
                 clut: Some(t.clut),
                 pre_script: t.pre_script.clone(),
                 post_script: t.post_script.clone(),
-                uop_ctl: PuoMask(0),
+                uop_ctl: PuoMask(t.uop_mask),
             });
         }
         if titles.is_empty() {
@@ -1688,8 +1725,12 @@ pub fn build_project_with_progress(
         {
             fs::create_dir_all(parent).map_err(|e| format!("create iso dir: {e}"))?;
         }
-        write_dvd_iso(&compiled, 0, iso_path)
-            .map_err(|e| format!("write ISO {}: {e}", iso_path.display()))?;
+        write_dvd_iso(
+            &compiled,
+            project.settings.layer_break_pad_sectors,
+            iso_path,
+        )
+        .map_err(|e| format!("write ISO {}: {e}", iso_path.display()))?;
         Some(iso_path.to_string_lossy().to_string())
     } else {
         None
@@ -1769,7 +1810,7 @@ fn compile_menu_spec(
         hli,
         spu_events,
         clut: Some(m.clut),
-        uop_ctl: PuoMask(0),
+        uop_ctl: PuoMask(m.uop_mask),
     })
 }
 
@@ -1798,7 +1839,7 @@ pub fn menu_navigation(
             },
             x_start: b.x1,
             x_end: end(b.x1, b.x2),
-            auto_action: false,
+            auto_action: b.auto_action,
             y_start: b.y1,
             y_end: end(b.y1, b.y2),
             up: direction(b.up),
@@ -1822,9 +1863,18 @@ pub fn menu_navigation(
         // A forced PCI highlight overrides the pre-command on DVD players.
         // Keep the two in agreement for authored menus with a fixed entry button.
         let pre = compile_script(&m.pre_script, domain).map_err(|e| e.to_string())?;
-        let focus = (1..=btn_count)
-            .find(|&id| pre.as_slice() == [VmCommand::set_hl_btn(id)])
-            .unwrap_or(1);
+        let focus = if m.forced_selected_btn > 0 && m.forced_selected_btn <= btn_count {
+            m.forced_selected_btn
+        } else {
+            (1..=btn_count)
+                .find(|&id| pre.as_slice() == [VmCommand::set_hl_btn(id)])
+                .unwrap_or(1)
+        };
+        let forced_act = if m.forced_activated_btn <= btn_count {
+            m.forced_activated_btn
+        } else {
+            0
+        };
         Some(Hli {
             gi: HliGi {
                 hli_ss: 1,
@@ -1837,7 +1887,7 @@ pub fn menu_navigation(
                 nr_of_buttons: btn_count,
                 nr_of_numeric_buttons: btn_count,
                 forced_selected_btn: focus,
-                forced_activated_btn: 0,
+                forced_activated_btn: forced_act,
             },
             color_schemes: [
                 (m.color_schemes[0][0], m.color_schemes[0][1]),

@@ -27,6 +27,7 @@ import {
 } from "../api/quark";
 
 import { ChapterLanding } from "../components/ChapterLanding";
+import { PuoMaskEditor } from "../components/PuoMaskEditor";
 import {
   authoredFocus,
   chapterCommand,
@@ -598,6 +599,9 @@ export function MenuDesignerView({
     /\.(png|jpe?g|webp|bmp|svg|gif)$/i.test(a.path)
   );
   const videoAssets = (project.assets ?? []).filter((a) => /\.(m2v|m1v|mpv)$/i.test(a.path));
+  const audioAssets = (project.assets ?? []).filter((a) =>
+    /\.(ac3|mp2|mpa|pcm|lpcm|wav|dts)$/i.test(a.path)
+  );
   const bgUrl =
     (canvasMode === "design" && !activeDiscMenu && activeProjMenu?.backgroundImagePath
       ? dataUrls[activeProjMenu.backgroundImagePath]
@@ -1648,6 +1652,21 @@ export function MenuDesignerView({
                       )}
                     </div>
 
+                    {!activeDiscMenu && (
+                      <label
+                        style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!!active.autoAction}
+                          onChange={(e) =>
+                            updateButton(active.id, { autoAction: e.target.checked })
+                          }
+                        />
+                        <span>Auto-action (activate immediately when highlighted)</span>
+                      </label>
+                    )}
+
                     {!activeDiscMenu && activeProjMenu && (
                       <button
                         className="secondary"
@@ -1840,6 +1859,45 @@ export function MenuDesignerView({
                     </label>
                   </div>
 
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label>
+                      Forced Selected Button (0=auto)
+                      <input
+                        type="number"
+                        min={0}
+                        max={36}
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={activeProjMenu.forcedSelectedBtn ?? 0}
+                        onChange={(e) =>
+                          patchProjMenu({
+                            forcedSelectedBtn: Math.max(
+                              0,
+                              Math.min(36, Number(e.target.value) || 0)
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Forced Activated Button (0=none)
+                      <input
+                        type="number"
+                        min={0}
+                        max={36}
+                        style={{ width: "100%", marginTop: 3 }}
+                        value={activeProjMenu.forcedActivatedBtn ?? 0}
+                        onChange={(e) =>
+                          patchProjMenu({
+                            forcedActivatedBtn: Math.max(
+                              0,
+                              Math.min(36, Number(e.target.value) || 0)
+                            ),
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+
                   <div>
                     <div className="section-label">Menu video (.m2v)</div>
                     <p>
@@ -1953,6 +2011,43 @@ export function MenuDesignerView({
                   </div>
 
                   <div>
+                    <div className="section-label">Menu background audio (.ac3 / .mp2 / .lpcm)</div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <select
+                        style={{ flex: 1 }}
+                        value={activeProjMenu.audioPath ?? ""}
+                        onChange={(e) => patchProjMenu({ audioPath: e.target.value })}
+                      >
+                        <option value="">(silent menu)</option>
+                        {activeProjMenu.audioPath &&
+                          !audioAssets.some((a) => a.path === activeProjMenu.audioPath) && (
+                            <option value={activeProjMenu.audioPath}>
+                              {activeProjMenu.audioPath}
+                            </option>
+                          )}
+                        {audioAssets.map((a) => (
+                          <option key={a.id} value={a.path}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          onBrowse(
+                            "Select Menu Audio (.ac3 / .mp2)",
+                            "file",
+                            activeProjMenu.audioPath || project.settings.outputDir,
+                            (p) => patchProjMenu({ audioPath: p })
+                          )
+                        }
+                      >
+                        Browse…
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
                     <div className="section-label">Still background artwork</div>
                     <div style={{ display: "flex", gap: 6 }}>
                       <select
@@ -2042,6 +2137,14 @@ export function MenuDesignerView({
                       </>
                     )}
                   </div>
+
+                  {!activeDiscMenu && (
+                    <PuoMaskEditor
+                      value={activeProjMenu.uopMask ?? 0}
+                      onChange={(uopMask) => patchProjMenu({ uopMask })}
+                      title="Menu UOP / PUO"
+                    />
+                  )}
                 </div>
               )}
 

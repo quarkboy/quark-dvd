@@ -362,3 +362,80 @@ pub fn plan_layer_break_json(disc_path: &Path) -> Result<String, String> {
     });
     Ok(w.finish())
 }
+
+/// Export a DDP 2.00 replication master (and optional `.mds` layer-break descriptor) from an `.iso`.
+pub fn export_ddp_json(
+    iso_path: &Path,
+    output_dir: &Path,
+    volume_id: &str,
+    track_path: &str,
+    layer0_sectors: u32,
+    mds_path: Option<&Path>,
+) -> Result<String, String> {
+    let iso_bytes =
+        std::fs::read(iso_path).map_err(|e| format!("read ISO {}: {e}", iso_path.display()))?;
+    if iso_bytes.is_empty() || !iso_bytes.len().is_multiple_of(2048) {
+        return Err("ISO image size must be a non-zero multiple of 2048 bytes".into());
+    }
+    let total_sectors = (iso_bytes.len() / 2048) as u32;
+    let l0 = if layer0_sectors == 0 {
+        total_sectors
+    } else {
+        layer0_sectors
+    };
+    if l0 > total_sectors {
+        return Err(format!(
+            "layer0_sectors ({l0}) exceeds ISO total sectors ({total_sectors})"
+        ));
+    }
+    let l1 = total_sectors - l0;
+    let tp = if track_path.eq_ignore_ascii_case("ptp") {
+        quark_fs::layer_break::TrackPath::Ptp
+    } else {
+        quark_fs::layer_break::TrackPath::Otp
+    };
+    let cfg = quark_fs::ddp::DdpMasterConfig {
+        volume_id: if volume_id.trim().is_empty() {
+            "QUARK_DVD".to_string()
+        } else {
+            volume_id.trim().to_string()
+        },
+        track_path: tp,
+        layer0_sectors: l0,
+        layer1_sectors: l1,
+    };
+    quark_fs::ddp::export_ddp_2_00(&iso_bytes, &cfg, output_dir)
+        .map_err(|e| format!("DDP 2.00 export failed: {e}"))?;
+
+    let mut mds_written = String::new();
+    if let Some(mp) = mds_path
+        && !mp.as_os_str().is_empty()
+    {
+        let mds = quark_fs::ddp::MdsLayerBreakDescriptor {
+            layer_break_lba: l0,
+            total_sectors,
+            track_path: tp,
+        };
+        quark_fs::ddp::export_mds_descriptor(mds, mp)
+            .map_err(|e| format!("write MDS {}: {e}", mp.display()))?;
+        mds_written = mp.to_string_lossy().to_string();
+    }
+
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field("outputDir", output_dir.to_string_lossy().as_ref());
+        o.field("totalSectors", total_sectors);
+        o.field("layer0Sectors", l0);
+        o.field("layer1Sectors", l1);
+        o.field(
+            "trackPath",
+            if tp == quark_fs::layer_break::TrackPath::Ptp {
+                "ptp"
+            } else {
+                "otp"
+            },
+        );
+        o.field("mdsPath", mds_written.as_str());
+    });
+    Ok(w.finish())
+}

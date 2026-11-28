@@ -74,6 +74,21 @@ const COMMANDS: &[(&str, Handler)] = &[
         ))
     }),
     ("list_verify_rules", |_, _| Ok(list_verify_rules_json())),
+    ("export_ddp", |req, _| {
+        let mds = req
+            .get_str("mdsPath")
+            .filter(|s| !s.trim().is_empty())
+            .map(Path::new);
+        crate::disc::export_ddp_json(
+            Path::new(req_str(req, "isoPath")?),
+            Path::new(req_str(req, "outputDir")?),
+            req.get_str("volumeId").unwrap_or("QUARK_DVD"),
+            req.get_str("trackPath").unwrap_or("otp"),
+            req.get_u64("layer0Sectors").unwrap_or(0) as u32,
+            mds,
+        )
+        .map_err(BridgeError::from)
+    }),
     ("inspect_disc", |req, _| {
         inspect_disc_json(Path::new(req_str(req, "path")?)).map_err(BridgeError::from)
     }),

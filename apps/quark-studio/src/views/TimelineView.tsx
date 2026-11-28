@@ -6,6 +6,7 @@ import { ChapterEditDialog, ChapterPosition } from "../components/ChapterEditDia
 import { commitChapterEdit, reviewChapterEdit, type ChapterReview } from "../domain/chapterEdit";
 import { TitleTracks } from "../components/TitleTracks";
 import { ChapterMarks } from "../components/ChapterMarks";
+import { PuoMaskEditor } from "../components/PuoMaskEditor";
 import { useEffect, useState } from "react";
 import {
   AssetProbe,
@@ -410,6 +411,11 @@ export function TimelineView({
             title={activeTitle}
             onChange={onChangeProject}
             onTest={onTestEnd}
+          />
+          <PuoMaskEditor
+            value={activeTitle.uopMask ?? 0}
+            onChange={(uopMask) => patchTitle(activeTitle.id, { uopMask })}
+            title="Title UOP / PUO"
           />
           {project.titles.length > 1 && (
             <button className="secondary" onClick={() => setRemoveId(activeTitle.id)}>
