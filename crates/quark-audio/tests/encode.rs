@@ -54,8 +54,8 @@ fn decoder_check(file: &Path, channels: usize, delay: usize) {
         .arg(file)
         .args(["-f", "f32le", "-"])
         .output();
-    if matches!(&run, Err(e) if e.kind()==std::io::ErrorKind::NotFound)
-        && std::env::var_os("QUARK_REQUIRE_FFMPEG").is_none()
+    if matches!(&run, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && std::env::var("QUARK_REQUIRE_FFMPEG").unwrap_or_default() != "1"
     {
         return;
     }
