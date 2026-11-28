@@ -30,7 +30,11 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
   const [stream, setStream] = useState(0);
   const bounds = useRef({ x1: 720, y1: height, x2: 0, y2: 0 });
   const [ink, setInk] = useState(1);
-  const [brush, setBrush] = useState(2);
+  const [brush, setBrush] = useState(4);
+  const [brushShape, setBrushShape] = useState<"square" | "circle">("square");
+  const [zoom, setZoom] = useState(1);
+  const [showGrid, setShowGrid] = useState(true);
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [output, setOutput] = useState("");
   const [mapping, setMapping] = useState<{ colors: string; alpha: string; regionTable?: number[] }>(
     { colors: "3210", alpha: "fff0" }
@@ -105,30 +109,74 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
     });
     ctx.putImageData(data, 0, 0);
   }, [editing, height]);
-  function draw(e: React.PointerEvent<HTMLCanvasElement>) {
-    const c = e.currentTarget,
-      ctx = c.getContext("2d");
-    if (!ctx) return;
-    const rect = c.getBoundingClientRect();
+  function pointerToPixel(e: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } {
+    const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(719, Math.floor(((e.clientX - rect.left) * 720) / rect.width)));
     const y = Math.max(
       0,
       Math.min(height - 1, Math.floor(((e.clientY - rect.top) * height) / rect.height))
     );
+    return { x, y };
+  }
+
+  function stampAt(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
+    const half = Math.floor(brush / 2);
+    const left = cx - half;
+    const top = cy - half;
+    const r = bounds.current;
+    if (brushShape === "square") {
+      const x0 = Math.max(0, left);
+      const y0 = Math.max(0, top);
+      const x1 = Math.min(720, left + brush);
+      const y1 = Math.min(height, top + brush);
+      if (x1 <= x0 || y1 <= y0) return;
+      r.x1 = Math.min(r.x1, x0);
+      r.y1 = Math.min(r.y1, y0);
+      r.x2 = Math.max(r.x2, x1);
+      r.y2 = Math.max(r.y2, y1);
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      for (let row = y0; row < y1; row++) {
+        pixels.current.fill(ink, row * 720 + x0, row * 720 + x1);
+      }
+      return;
+    }
+    const radius = brush / 2;
+    const radiusSq = radius * radius;
+    const centerX = left + radius;
+    const centerY = top + radius;
+    const x0 = Math.max(0, left);
+    const y0 = Math.max(0, top);
+    const x1 = Math.min(720, left + brush);
+    const y1 = Math.min(height, top + brush);
+    for (let py = y0; py < y1; py++) {
+      const dy = py + 0.5 - centerY;
+      for (let px = x0; px < x1; px++) {
+        const dx = px + 0.5 - centerX;
+        if (dx * dx + dy * dy <= radiusSq) {
+          pixels.current[py * 720 + px] = ink;
+          ctx.fillRect(px, py, 1, 1);
+          r.x1 = Math.min(r.x1, px);
+          r.y1 = Math.min(r.y1, py);
+          r.x2 = Math.max(r.x2, px + 1);
+          r.y2 = Math.max(r.y2, py + 1);
+        }
+      }
+    }
+  }
+
+  function draw(e: React.PointerEvent<HTMLCanvasElement>) {
+    const c = e.currentTarget,
+      ctx = c.getContext("2d");
+    if (!ctx) return;
+    const { x, y } = pointerToPixel(e);
+    setHoverPos({ x, y });
     const [a, b] = last.current ?? [x, y];
     const steps = Math.max(1, Math.abs(x - a), Math.abs(y - b));
     ctx.fillStyle = inks[ink];
     for (let i = 1; i <= steps; i++) {
-      const left = Math.round(a + ((x - a) * i) / steps),
-        top = Math.round(b + ((y - b) * i) / steps);
-      const r = bounds.current;
-      r.x1 = Math.min(r.x1, left);
-      r.y1 = Math.min(r.y1, top);
-      r.x2 = Math.max(r.x2, Math.min(720, left + brush));
-      r.y2 = Math.max(r.y2, Math.min(height, top + brush));
-      ctx.fillRect(left, top, brush, brush);
-      for (let row = top; row < Math.min(height, top + brush); row++)
-        pixels.current.fill(ink, row * 720 + left, row * 720 + Math.min(720, left + brush));
+      const px = Math.round(a + ((x - a) * i) / steps);
+      const py = Math.round(b + ((y - b) * i) / steps);
+      stampAt(ctx, px, py);
     }
     last.current = [x, y];
   }
@@ -196,39 +244,172 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
             <label>
               Brush size
               <select
-                title="Square brush size in pixels for painting the highlight mask"
+                title="Brush diameter/width in pixels for painting the highlight mask"
                 value={brush}
                 onChange={(e) => setBrush(+e.target.value)}
               >
-                {[1, 2, 4, 8, 16].map((n) => (
-                  <option key={n}>{n}</option>
+                {[1, 2, 3, 4, 6, 8, 12, 16, 24].map((n) => (
+                  <option key={n} value={n}>
+                    {n} px
+                  </option>
                 ))}
               </select>
             </label>
+            <label>
+              Brush shape
+              <select
+                title="Paint with a square pixel block or a circular pixel brush"
+                value={brushShape}
+                onChange={(e) => setBrushShape(e.target.value as "square" | "circle")}
+              >
+                <option value="square">Square</option>
+                <option value="circle">Circle</option>
+              </select>
+            </label>
+            <label>
+              Zoom
+              <div style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ padding: "2px 6px", fontSize: 11 }}
+                  disabled={zoom <= 1}
+                  title="Zoom out"
+                  onClick={() => {
+                    const levels = [1, 2, 4, 8, 12, 16];
+                    const idx = levels.indexOf(zoom);
+                    setZoom(levels[Math.max(0, idx - 1)]);
+                  }}
+                >
+                  −
+                </button>
+                <select
+                  title="Canvas zoom level (pixel grid appears automatically at 4× and above)"
+                  value={zoom}
+                  onChange={(e) => setZoom(+e.target.value)}
+                >
+                  {[1, 2, 4, 8, 12, 16].map((z) => (
+                    <option key={z} value={z}>
+                      {z}×
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{ padding: "2px 6px", fontSize: 11 }}
+                  disabled={zoom >= 16}
+                  title="Zoom in"
+                  onClick={() => {
+                    const levels = [1, 2, 4, 8, 12, 16];
+                    const idx = levels.indexOf(zoom);
+                    setZoom(levels[Math.min(levels.length - 1, idx + 1)]);
+                  }}
+                >
+                  +
+                </button>
+              </div>
+            </label>
+            <label
+              title="Overlay a 1-pixel grid when zoomed to 4× or higher"
+              style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+            >
+              <input
+                type="checkbox"
+                title="Overlay a 1-pixel grid when zoomed to 4× or higher"
+                checked={showGrid}
+                onChange={(e) => setShowGrid(e.target.checked)}
+              />
+              Pixel grid (≥4×)
+            </label>
+            {hoverPos && (
+              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                ({hoverPos.x}, {hoverPos.y})
+              </span>
+            )}
           </div>
-          <canvas
-            ref={surface}
-            aria-label="Editable indexed DVD mask"
-            width={720}
-            height={height}
+          <div
             style={{
-              width: "100%",
-              maxWidth: 720,
-              touchAction: "none",
-              imageRendering: "pixelated",
+              maxWidth: "100%",
+              maxHeight: 520,
+              overflow: "auto",
+              border: "1px solid var(--border-strong)",
+              borderRadius: 6,
+              background: "#0d121b",
             }}
-            onPointerDown={(e) => {
-              last.current = undefined;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              draw(e);
+            onWheel={(e) => {
+              if (!e.ctrlKey && !e.metaKey) return;
+              e.preventDefault();
+              const levels = [1, 2, 4, 8, 12, 16];
+              const idx = levels.indexOf(zoom);
+              const next = e.deltaY < 0 ? idx + 1 : idx - 1;
+              setZoom(levels[Math.max(0, Math.min(levels.length - 1, next))]);
             }}
-            onPointerMove={(e) => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) draw(e);
-            }}
-            onLostPointerCapture={() => {
-              last.current = undefined;
-            }}
-          />
+          >
+            <div
+              style={{
+                position: "relative",
+                width: 720 * zoom,
+                height: height * zoom,
+                overflow: "hidden",
+              }}
+            >
+              <canvas
+                ref={surface}
+                aria-label="Editable indexed DVD mask"
+                width={720}
+                height={height}
+                style={{
+                  width: 720 * zoom,
+                  height: height * zoom,
+                  display: "block",
+                  touchAction: "none",
+                  imageRendering: "pixelated",
+                  cursor: hoverPos ? "none" : "crosshair",
+                }}
+                onPointerDown={(e) => {
+                  last.current = undefined;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  draw(e);
+                }}
+                onPointerMove={(e) => {
+                  setHoverPos(pointerToPixel(e));
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) draw(e);
+                }}
+                onPointerLeave={() => setHoverPos(null)}
+                onLostPointerCapture={() => {
+                  last.current = undefined;
+                }}
+              />
+              {showGrid && zoom >= 4 && (
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    pointerEvents: "none",
+                    backgroundImage: `linear-gradient(to right, rgba(255,255,255,0.16) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.16) 1px, transparent 1px)`,
+                    backgroundSize: `${zoom}px ${zoom}px`,
+                  }}
+                />
+              )}
+              {hoverPos && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: (hoverPos.x - Math.floor(brush / 2)) * zoom,
+                    top: (hoverPos.y - Math.floor(brush / 2)) * zoom,
+                    width: brush * zoom,
+                    height: brush * zoom,
+                    borderRadius: brushShape === "circle" ? "50%" : 0,
+                    border: "1px solid #ffffff",
+                    boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(0, 0, 0, 0.65)",
+                    boxSizing: "border-box",
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
+            </div>
+          </div>
           <label>
             New mask .sup file
             <input
