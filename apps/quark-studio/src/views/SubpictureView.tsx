@@ -10,11 +10,13 @@ import {
 import { OverlayRaster, type ProofFrame } from "../components/OverlayRaster";
 import { basename } from "../domain/paths";
 import {
+  SUBTITLE_FONT_FAMILIES,
   newCue,
   parseAss,
   parseSrt,
   rasterCue,
   readRecipe,
+  resolveCueOverlaps,
   type Cue,
 } from "../domain/subpictureCues";
 import { Modal } from "../ui/primitives";
@@ -116,12 +118,17 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
     void run(async () => {
       const result = await readSubpictureSource(p, standard);
       let next: Cue[];
+      let adjusted = 0;
       if (result.cues) {
         next = readRecipe(result.cues);
       } else if (/\.srt$/i.test(p)) {
-        next = parseSrt(result.content ?? "");
+        const res = resolveCueOverlaps(parseSrt(result.content ?? ""));
+        next = res.cues;
+        adjusted = res.adjusted;
       } else if (/\.(ass|ssa)$/i.test(p)) {
-        next = parseAss(result.content ?? "");
+        const res = resolveCueOverlaps(parseAss(result.content ?? ""));
+        next = res.cues;
+        adjusted = res.adjusted;
       } else {
         const doc = JSON.parse(result.content ?? "");
         if (doc.version !== 1) throw Error("Unsupported subpicture source version");
@@ -135,6 +142,11 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
       const stem = p.replace(/(?:\.qspu\.json|\.[^.]+)$/i, "");
       setSource(`${stem}.qspu.json`);
       setOutput(`${stem}.sup`);
+      if (adjusted > 0) {
+        setMessage(
+          `Imported ${next.length} cues (${adjusted} overlapping cue(s) auto-trimmed/merged for DVD SPU timing).`
+        );
+      }
     });
   }
 
@@ -417,6 +429,59 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                   />
                 </label>
               ))}
+              <label>
+                Outline (px)
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={cue.outlineWidth ?? 3}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) {
+                      change({ outlineWidth: Math.max(0, Math.min(8, Math.round(v))) });
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="spu-controls">
+              <label>
+                Font family
+                <select
+                  value={cue.fontFamily ?? "sans-serif"}
+                  onChange={(e) => change({ fontFamily: e.target.value })}
+                >
+                  {SUBTITLE_FONT_FAMILIES.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                  {cue.fontFamily &&
+                    !SUBTITLE_FONT_FAMILIES.some((f) => f.value === cue.fontFamily) && (
+                      <option value={cue.fontFamily}>{cue.fontFamily}</option>
+                    )}
+                </select>
+              </label>
+              <label>
+                Weight
+                <select
+                  value={cue.fontWeight ?? "bold"}
+                  onChange={(e) => change({ fontWeight: e.target.value as "bold" | "normal" })}
+                >
+                  <option value="bold">Bold</option>
+                  <option value="normal">Normal</option>
+                </select>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(cue.italic)}
+                  onChange={(e) => change({ italic: e.target.checked })}
+                />
+                Italic
+              </label>
             </div>
 
             <div className="spu-controls">
@@ -431,6 +496,54 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                 </label>
               ))}
             </div>
+
+            {cues.length > 1 && (
+              <div className="spu-controls">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setCues(
+                      cues.map((c) => ({
+                        ...c,
+                        x: cue.x,
+                        y: cue.y,
+                        fontSize: cue.fontSize,
+                        fontFamily: cue.fontFamily ?? "sans-serif",
+                        fontWeight: cue.fontWeight ?? "bold",
+                        italic: Boolean(cue.italic),
+                        outlineWidth: cue.outlineWidth ?? 3,
+                        colors: cue.colors,
+                        alpha: cue.alpha,
+                      }))
+                    );
+                    setFrame(undefined);
+                    setMessage(
+                      `Applied font, style, position, and palette to all ${cues.length} cues.`
+                    );
+                  }}
+                >
+                  Apply style &amp; position to all {cues.length} cues
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const res = resolveCueOverlaps(cues);
+                    setCues(res.cues);
+                    setIndex((cur) => Math.min(cur, res.cues.length - 1));
+                    setFrame(undefined);
+                    setMessage(
+                      res.adjusted > 0
+                        ? `Fixed ${res.adjusted} overlapping cue(s).`
+                        : "All cues are already non-overlapping and in order."
+                    );
+                  }}
+                >
+                  Fix overlaps
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

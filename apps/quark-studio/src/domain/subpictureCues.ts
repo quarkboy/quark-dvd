@@ -9,7 +9,22 @@ export interface Cue {
   alpha: string;
   forced: boolean;
   fontSize: number;
+  fontFamily?: string;
+  fontWeight?: "bold" | "normal";
+  italic?: boolean;
+  outlineWidth?: number;
 }
+
+export const SUBTITLE_FONT_FAMILIES = [
+  { label: "Sans-Serif (System Default)", value: "sans-serif" },
+  { label: "Arial / Helvetica", value: "Arial, Helvetica, sans-serif" },
+  { label: "Trebuchet MS", value: '"Trebuchet MS", sans-serif' },
+  { label: "Verdana", value: "Verdana, Geneva, sans-serif" },
+  { label: "Segoe UI", value: '"Segoe UI", Tahoma, sans-serif' },
+  { label: "Georgia (Serif)", value: "Georgia, serif" },
+  { label: "Times New Roman (Serif)", value: '"Times New Roman", Times, serif' },
+  { label: "Monospace", value: "Consolas, monospace" },
+] as const;
 
 export function newCue(start = 0): Cue {
   return {
@@ -23,7 +38,114 @@ export function newCue(start = 0): Cue {
     alpha: "f8f0",
     forced: false,
     fontSize: 30,
+    fontFamily: "sans-serif",
+    fontWeight: "bold",
+    italic: false,
+    outlineWidth: 3,
   };
+}
+
+/** Word-wraps subtitle lines to fit within `maxWidth` pixels using the provided text measurer. */
+export function wrapSubtitleLines(
+  rawLines: string[],
+  maxWidth: number,
+  measure: (text: string) => number
+): string[] {
+  const out: string[] = [];
+  for (const raw of rawLines) {
+    if (!raw || measure(raw) <= maxWidth) {
+      out.push(raw);
+      continue;
+    }
+    const words = raw.split(/\s+/).filter(Boolean);
+    let current = "";
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (measure(candidate) <= maxWidth) {
+        current = candidate;
+      } else if (current) {
+        out.push(current);
+        if (measure(word) <= maxWidth) {
+          current = word;
+        } else {
+          // Break an overlong single token by character.
+          let chunk = "";
+          for (const ch of word) {
+            if (chunk && measure(chunk + ch) > maxWidth) {
+              out.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        }
+      } else {
+        let chunk = "";
+        for (const ch of word) {
+          if (chunk && measure(chunk + ch) > maxWidth) {
+            out.push(chunk);
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
+        }
+        current = chunk;
+      }
+    }
+    if (current) out.push(current);
+  }
+  return out;
+}
+
+/**
+ * Sorts cues chronologically and resolves timing overlaps so they satisfy the DVD-Video SPU
+ * non-overlap constraint (`next.startTicks >= prev.endTicks`, minimum 1024-tick duration).
+ * Simultaneous text cues starting within 1024 ticks of each other are merged onto separate lines.
+ */
+export function resolveCueOverlaps(input: Cue[]): { cues: Cue[]; adjusted: number } {
+  if (input.length <= 1) return { cues: input.map((c) => ({ ...c })), adjusted: 0 };
+  const sorted = [...input].sort((a, b) => a.startTicks - b.startTicks || a.endTicks - b.endTicks);
+  const out: Cue[] = [];
+  let adjusted = 0;
+
+  for (const item of sorted) {
+    const cue = { ...item };
+    if (out.length === 0) {
+      out.push(cue);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (cue.startTicks < prev.endTicks) {
+      if (
+        !prev.image &&
+        !cue.image &&
+        cue.startTicks - prev.startTicks < 1024 &&
+        prev.y === cue.y
+      ) {
+        // Simultaneous cues at the same position: combine onto separate lines.
+        prev.text = `${prev.text}\n${cue.text}`;
+        prev.endTicks = Math.max(prev.endTicks, cue.endTicks);
+        adjusted += 1;
+        continue;
+      }
+      if (cue.startTicks - prev.startTicks >= 1024) {
+        prev.endTicks = cue.startTicks;
+        adjusted += 1;
+      } else {
+        // Push the second cue right after the minimum valid duration of the first.
+        const minEnd = prev.startTicks + 1024;
+        prev.endTicks = minEnd;
+        cue.startTicks = minEnd;
+        if (cue.endTicks < cue.startTicks + 1024) {
+          cue.endTicks = cue.startTicks + 1024;
+        }
+        adjusted += 1;
+      }
+    }
+    out.push(cue);
+  }
+  return { cues: out, adjusted };
 }
 
 export function parseSrt(text: string): Cue[] {
@@ -41,7 +163,15 @@ export function parseSrt(text: string): Cue[] {
     if (/^\d+$/.test(lines[0])) lines.shift();
     const range = lines.shift()?.split(/\s+-->\s+/);
     if (range?.length !== 2 || !lines.length) throw Error("Invalid SubRip cue " + (i + 1));
-    return { ...newCue(ticks(range[0])), endTicks: ticks(range[1]), text: lines.join("\n") };
+    const joined = lines.join("\n");
+    const italic = /^\s*<i>[\s\S]*<\/i>\s*$/i.test(joined);
+    const cleaned = joined.replace(/<\/?(?:i|b|u|font[^>]*)>/gi, "");
+    return {
+      ...newCue(ticks(range[0])),
+      endTicks: ticks(range[1]),
+      italic,
+      text: cleaned,
+    };
   });
 }
 
@@ -102,6 +232,7 @@ export function parseAss(text: string): Cue[] {
     // Skip ASS vector drawing commands ({\p1}...{\p0}).
     if (/\{[^}]*\\p[1-9][^}]*\}/i.test(rawText)) continue;
     const isTopAligned = /\{[^}]*\\an[789]\b[^}]*\}/i.test(rawText);
+    const isItalic = /\{[^}]*\\i1\b[^}]*\}/i.test(rawText);
     const cleaned = rawText
       .replace(/\{[^}]*\}/g, "")
       .replace(/\\[Nn]/g, "\n")
@@ -116,6 +247,7 @@ export function parseAss(text: string): Cue[] {
       ...newCue(start),
       endTicks: end,
       y: isTopAligned ? 48 : 380,
+      italic: isItalic,
       text: cleaned,
     });
   }
@@ -151,28 +283,44 @@ export function rasterCue(cue: Cue) {
   if (cue.image) return cue;
   if (!cue.text.trim()) throw Error("Enter subtitle text or choose a bitmap");
   const canvas = document.createElement("canvas");
-  const lines = cue.text.split(/\r?\n/);
   if (!Number.isInteger(cue.fontSize) || cue.fontSize < 8 || cue.fontSize > 96)
     throw Error("Font size must be 8–96 pixels");
-  const lineHeight = Math.ceil(cue.fontSize * 1.2);
-  if (!Number.isInteger(cue.x) || cue.x < 0 || cue.x >= 360 || lineHeight * lines.length + 4 > 576)
-    throw Error("Text exceeds the DVD raster");
-  canvas.width = 720 - 2 * cue.x;
-  canvas.height = lineHeight * lines.length + 4;
+  const outlineWidth = Math.max(0, Math.min(8, cue.outlineWidth ?? 3));
+  const lineHeight = Math.ceil(cue.fontSize * 1.25);
+  if (!Number.isInteger(cue.x) || cue.x < 0 || cue.x >= 360)
+    throw Error("Horizontal margin X must be 0–359 pixels");
+
+  const maxCanvasWidth = 720 - 2 * cue.x;
+  canvas.width = maxCanvasWidth;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw Error("Cannot rasterize subtitle text");
-  ctx.font = "bold " + cue.fontSize + "px sans-serif";
+
+  const fontSpec = `${cue.italic ? "italic " : ""}${cue.fontWeight ?? "bold"} ${cue.fontSize}px ${cue.fontFamily || "sans-serif"}`;
+  ctx.font = fontSpec;
+  const maxTextWidth = Math.max(32, maxCanvasWidth - outlineWidth * 2 - 6);
+  const lines = wrapSubtitleLines(
+    cue.text.split(/\r?\n/),
+    maxTextWidth,
+    (s) => ctx.measureText(s).width
+  );
+
+  const totalHeight = lineHeight * lines.length + outlineWidth * 2 + 4;
+  if (totalHeight > 576) throw Error("Text exceeds the DVD raster height");
+  canvas.height = totalHeight;
+
+  // Resizing canvas resets context state; re-apply font & stroke settings.
+  ctx.font = fontSpec;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   ctx.lineJoin = "round";
-  ctx.lineWidth = 3;
+  ctx.lineWidth = outlineWidth;
   lines.forEach((line, i) => {
-    if (ctx.measureText(line).width + 4 > canvas.width)
-      throw Error("Text exceeds the available width. Insert a line break or reduce the font size.");
-    const x = canvas.width / 2,
-      y = i * lineHeight + 2;
-    ctx.strokeStyle = "black";
-    ctx.strokeText(line, x, y);
+    const x = canvas.width / 2;
+    const y = i * lineHeight + outlineWidth + 2;
+    if (outlineWidth > 0) {
+      ctx.strokeStyle = "black";
+      ctx.strokeText(line, x, y);
+    }
     ctx.fillStyle = "white";
     ctx.fillText(line, x, y);
   });

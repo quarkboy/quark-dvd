@@ -4,8 +4,24 @@ import { createServer } from "vite";
 
 const vite=await createServer({configFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false}});
 after(()=>vite.close());
-const {parseAss,parseSrt,readRecipe}=await vite.ssrLoadModule("/src/domain/subpictureCues.ts");
+const {newCue,parseAss,parseSrt,readRecipe,resolveCueOverlaps,wrapSubtitleLines}=await vite.ssrLoadModule("/src/domain/subpictureCues.ts");
 const {DEFAULT_PGC_CLUT,ycbcrToCssHex,cssHexToYcbcr,getSchemeColorIndex,getSchemeContrast,setSchemeContrast}=await vite.ssrLoadModule("/src/domain/clut.ts");
+
+test("wrapSubtitleLines and resolveCueOverlaps handle long lines and overlapping cues",()=>{
+  const wrapped=wrapSubtitleLines(["This is a long subtitle line that must wrap cleanly"],180,(s)=>s.length*10);
+  assert.ok(wrapped.length>=3);
+  assert.ok(wrapped.every((l)=>l.length*10<=180));
+
+  const a={...newCue(0),endTicks:200_000,text:"First"};
+  const b={...newCue(150_000),endTicks:300_000,text:"Second"};
+  const c={...newCue(150_000),endTicks:320_000,text:"Simultaneous"};
+  const res=resolveCueOverlaps([b,a,c]);
+  assert.equal(res.adjusted,2);
+  assert.equal(res.cues.length,2);
+  assert.equal(res.cues[0].endTicks,150_000);
+  assert.equal(res.cues[1].text,"Second\nSimultaneous");
+  assert.equal(res.cues[1].endTicks,320_000);
+});
 
 test("ASS and SSA import preserves commas, line breaks, timestamps, and top alignment",()=>{
   const ass=[
