@@ -68,7 +68,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [gopSize, setGopSize] = useState(12);
   const [bFrames, setBFrames] = useState(2);
   const [closedGop, setClosedGop] = useState(true);
-  const [tune, setTune] = useState<"standard" | "anime">("standard");
+  const [tune, setTune] = useState<"standard" | "anime" | "film">("standard");
   const [interlace, setInterlace] = useState<"progressive" | "tff" | "bff">("progressive");
   const [matrixPreset, setMatrixPreset] = useState("hc-mpeg");
   const [useCustomMatrix, setUseCustomMatrix] = useState(false);
@@ -161,7 +161,7 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
       syncCustomFromPreset("anime");
     } else if (kind === "film_hq") {
       setStandard("film");
-      setTune("standard");
+      setTune("film");
       setMatrixPreset("fox1");
       setTargetBitrateKbps(6800);
       setMaxBitrateKbps(9200);
@@ -767,9 +767,10 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <span style={{ color: "var(--muted)" }}>Psychovisual Tuning</span>
               <select
                 value={tune}
-                onChange={(e) => setTune(e.target.value as "standard" | "anime")}
+                onChange={(e) => setTune(e.target.value as "standard" | "anime" | "film")}
               >
-                <option value="standard">Standard (Live Action / Film)</option>
+                <option value="standard">Standard (Live Action / Broadcast)</option>
+                <option value="film">Film (35mm Grain Retention)</option>
                 <option value="anime">Anime / Cel-Shaded CG</option>
               </select>
             </label>

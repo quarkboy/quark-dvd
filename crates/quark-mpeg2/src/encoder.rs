@@ -191,13 +191,17 @@ impl InterlaceMode {
 /// Psychovisual tuning profile for the MPEG-2 encoder.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeTune {
-    /// General-purpose live-action / film / broadcast DVD tuning.
+    /// General-purpose live-action / broadcast DVD tuning.
     #[default]
     Standard,
     /// Specialized 2D Anime / Cel-Shaded CG tuning: stronger flat-cel & dark-gradient AQ,
     /// ringing-free lineart quantization, held-frame ("on 2s/3s") skip efficiency, and
     /// anchor-heavy I/P bit allocation.
     Anime,
+    /// Grain-retaining 35mm Film tuning: tighter I/P/B bit ratio to eliminate 0.5 s I-frame
+    /// pulsing, gentler AQ variance compression, and boosted P/B psy-trellis energy retention
+    /// so fine film grain survives between I-frames.
+    Film,
 }
 
 /// Intra-block AC VLC table selection mode.
@@ -429,6 +433,9 @@ struct PlannedPic {
     is_scene_cut: bool,
     top_field_first: bool,
     repeat_first_field: bool,
+    /// True when ISO/IEC 13818-2 §7.6.3.6 permits Dual-Prime prediction (interlaced P-picture
+    /// with zero B-pictures between this frame and its reference anchor).
+    allow_dual_prime: bool,
 }
 
 /// Streaming source of 4:2:0 YUV frames supporting constant-memory 2-pass VBR encoding.
@@ -1573,6 +1580,27 @@ fn plan_single_gop(
         0.28f32
     };
 
+    // Fast subsampled per-frame mean luma for fade-to-black / crossfade / flash detection.
+    // MPEG-2 has no weighted prediction, so bidirectional interpolation breaks during fades;
+    // suppressing B-frames (P-only) across detected fade ramps prevents pumping and bit waste.
+    let frame_means: Vec<f32> = gop_frames.iter().map(|f| frame_mean_luma(f)).collect();
+    let is_fade_or_flash = |pos: usize| -> bool {
+        if pos >= 2 {
+            let d1 = frame_means[pos] - frame_means[pos - 1];
+            let d0 = frame_means[pos - 1] - frame_means[pos - 2];
+            if d1.signum() == d0.signum() && d1.abs() >= 1.8 && d0.abs() >= 1.8 {
+                return true;
+            }
+        }
+        if pos >= 1 && pos + 1 < gop_len {
+            let mid = f32::midpoint(frame_means[pos - 1], frame_means[pos + 1]);
+            if (frame_means[pos] - mid).abs() >= 4.0 {
+                return true;
+            }
+        }
+        false
+    };
+
     // Determine how many leading cross-GOP B-frames precede the I-frame in display order.
     let lead_b = if force_closed {
         0usize
@@ -1581,7 +1609,7 @@ fn plan_single_gop(
         if cfg.adaptive_b_frames && lb > 0 {
             for pos in 0..lb {
                 let step_mad = frame_luma_mad(&gop_frames[pos], &gop_frames[pos + 1]);
-                if step_mad >= step_thresh {
+                if step_mad >= step_thresh || is_fade_or_flash(pos) || is_fade_or_flash(pos + 1) {
                     lb = pos;
                     break;
                 }
@@ -1607,7 +1635,7 @@ fn plan_single_gop(
                 } else {
                     let step_mad = frame_luma_mad(&gop_frames[pos - 1], &gop_frames[pos]);
                     let anchor_mad = frame_luma_mad(&gop_frames[last_anchor], &gop_frames[pos]);
-                    step_mad >= step_thresh || anchor_mad >= anchor_thresh
+                    step_mad >= step_thresh || anchor_mad >= anchor_thresh || is_fade_or_flash(pos)
                 };
                 if force_p {
                     display_types[pos] = 2;
@@ -1626,46 +1654,49 @@ fn plan_single_gop(
         display_types[gop_len - 1] = 2;
     }
 
-    let make_entry = |local: usize, pic_type: u8, is_gop_start: bool| -> PlannedPic {
-        let display_idx = start + local;
-        let (tff, rff) = match cfg.interlace {
-            InterlaceMode::InterlacedTff => (true, false),
-            InterlaceMode::InterlacedBff => (false, false),
-            InterlaceMode::Progressive => match cfg.standard {
-                VideoStandard::NtscFilm23976Pulldown => match display_idx % 4 {
-                    0 => (true, false),
-                    1 => (true, true),
-                    2 => (false, false),
-                    _ => (false, true),
+    let make_entry =
+        |local: usize, pic_type: u8, is_gop_start: bool, allow_dp: bool| -> PlannedPic {
+            let display_idx = start + local;
+            let (tff, rff) = match cfg.interlace {
+                InterlaceMode::InterlacedTff => (true, false),
+                InterlaceMode::InterlacedBff => (false, false),
+                InterlaceMode::Progressive => match cfg.standard {
+                    VideoStandard::NtscFilm23976Pulldown => match display_idx % 4 {
+                        0 => (true, false),
+                        1 => (true, true),
+                        2 => (false, false),
+                        _ => (false, true),
+                    },
+                    VideoStandard::Ntsc2997 | VideoStandard::Pal25 => (true, false),
                 },
-                VideoStandard::Ntsc2997 | VideoStandard::Pal25 => (true, false),
-            },
+            };
+            PlannedPic {
+                display_idx,
+                gop_idx,
+                temporal_ref: local as u16,
+                pic_type,
+                is_gop_start,
+                is_closed_gop: is_gop_start && is_closed_gop,
+                is_scene_cut: is_gop_start && is_cut,
+                top_field_first: tff,
+                repeat_first_field: rff,
+                allow_dual_prime: allow_dp,
+            }
         };
-        PlannedPic {
-            display_idx,
-            gop_idx,
-            temporal_ref: local as u16,
-            pic_type,
-            is_gop_start,
-            is_closed_gop: is_gop_start && is_closed_gop,
-            is_scene_cut: is_gop_start && is_cut,
-            top_field_first: tff,
-            repeat_first_field: rff,
-        }
-    };
 
     let mut plan = Vec::with_capacity(gop_len);
     // Coding order: I-frame first, then any leading open-GOP B-frames (referencing prev GOP P + this I).
-    plan.push(make_entry(lead_b, 1, true));
+    plan.push(make_entry(lead_b, 1, true, false));
     for b_loc in 0..lead_b {
-        plan.push(make_entry(b_loc, 3, false));
+        plan.push(make_entry(b_loc, 3, false, false));
     }
     let mut b_queue: Vec<usize> = Vec::new();
     for local in (lead_b + 1)..gop_len {
         if display_types[local] == 2 {
-            plan.push(make_entry(local, 2, false));
+            let allow_dp = cfg.interlace.is_interlaced() && b_queue.is_empty();
+            plan.push(make_entry(local, 2, false, allow_dp));
             for &b_loc in &b_queue {
-                plan.push(make_entry(b_loc, 3, false));
+                plan.push(make_entry(b_loc, 3, false, false));
             }
             b_queue.clear();
         } else {
@@ -1673,6 +1704,25 @@ fn plan_single_gop(
         }
     }
     plan
+}
+
+fn frame_mean_luma(f: &Yuv420Frame) -> f32 {
+    let w = f.width as usize;
+    let h = f.height as usize;
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for y in (0..h).step_by(4) {
+        let row = y * w;
+        for x in (0..w).step_by(4) {
+            sum += u64::from(f.y[row + x]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        128.0
+    } else {
+        (sum as f32) / (count as f32)
+    }
 }
 
 fn frame_luma_variance(f: &Yuv420Frame) -> f64 {
@@ -2018,9 +2068,11 @@ fn allocate_vbr_bits(
         .map(|(pic, &c)| {
             let type_boost = match (tune, pic.pic_type) {
                 (EncodeTune::Anime, 1) => 1.65,
+                (EncodeTune::Film, 1) => 1.35,
                 (EncodeTune::Standard, 1) => 1.55,
                 (_, 2) => 1.00,
                 (EncodeTune::Anime, _) => 0.52,
+                (EncodeTune::Film, _) => 0.68,
                 (EncodeTune::Standard, _) => 0.58,
             };
             let mut zone_mult = 1.0f64;
@@ -2514,7 +2566,6 @@ fn encode_slice_row(
         let (src_y, src_cb, src_cr) = extract_mb(src, mx, my);
 
         // Perceptual Adaptive Quantization (spatial LumGain + MB-Tree temporal dependency)
-        let anime_mode = cfg.tune == EncodeTune::Anime;
         let temporal_mult = mb_q_mult.map_or(1.0f64, |m| f64::from(m[mb_y * mb_w + mb_x]));
         let mut target_q_code = if cfg.aq_strength > 0.01 || (temporal_mult - 1.0).abs() > 1e-4 {
             compute_aq_q_code(
@@ -2522,13 +2573,19 @@ fn encode_slice_row(
                 base_q_code,
                 frame_avg_var,
                 cfg.aq_strength,
-                anime_mode,
+                cfg.tune,
                 temporal_mult,
             )
         } else {
             base_q_code.clamp(1, 31)
         };
         let mut q_scale = NON_LINEAR_QSCALE[target_q_code];
+        // Film tune boosts inter-frame psy-trellis retention so fine grain survives between I-frames.
+        let inter_psy = if cfg.tune == EncodeTune::Film {
+            (cfg.psy_trellis * 1.35).min(2.0)
+        } else {
+            cfg.psy_trellis
+        };
 
         if pic.pic_type == 1 {
             // I-picture: always Intra
@@ -2615,23 +2672,51 @@ fn encode_slice_row(
             } else {
                 None
             };
+            let me_lambda = me_mv_lambda(q_scale);
+            let dp_cand = if pic.allow_dual_prime && cfg.trellis {
+                motion_estimate_dual_prime_mb(
+                    &src_y,
+                    rf,
+                    mx,
+                    my,
+                    mv_f,
+                    pmv_fwd[0],
+                    mv_min_f,
+                    mv_max_f,
+                    f_codes.fwd,
+                    pic.top_field_first,
+                    me_lambda,
+                )
+            } else {
+                None
+            };
             if let Some(t) = t_me {
                 loc_me_ns += t.elapsed().as_nanos() as u64;
             }
-            let me_lambda = me_mv_lambda(q_scale);
             let mut use_field_mc = field_cand
                 .as_ref()
                 .is_some_and(|fc| fc.cost + 2 * me_lambda < frame_satd);
-            let inter_satd = if use_field_mc {
+            let mut inter_satd = if use_field_mc {
                 field_cand.as_ref().unwrap().cost + 2 * me_lambda
             } else {
                 frame_satd
             };
+            let mut use_dual_prime = false;
+            if let Some(dp) = dp_cand.as_ref()
+                && dp.cost < inter_satd
+            {
+                use_dual_prime = true;
+                use_field_mc = false;
+                inter_satd = dp.cost;
+            }
             let intra_cost = mb_intra_satd(&src_y);
 
-            // Compute best Inter candidate (with exact RDO Frame-vs-Field competition on Pass 2)
+            // Compute best Inter candidate (with exact RDO Frame-vs-Field/Dual-Prime competition on Pass 2)
             let t_mc = do_prof.then(Instant::now);
-            let (mut pred_y, mut pred_cb, mut pred_cr) = if use_field_mc {
+            let (mut pred_y, mut pred_cb, mut pred_cr) = if use_dual_prime {
+                let dp = dp_cand.as_ref().unwrap();
+                (dp.pred_y, dp.pred_cb, dp.pred_cr)
+            } else if use_field_mc {
                 let fc = field_cand.as_ref().unwrap();
                 mc_fetch_field_mb(rf, mx, my, fc.mv_top, fc.mv_bot, fc.sel_top, fc.sel_bot)
             } else {
@@ -2654,7 +2739,7 @@ fn encode_slice_row(
                 q_scale,
                 field_dct,
                 cfg.trellis,
-                cfg.psy_trellis,
+                inter_psy,
                 if do_prof {
                     Some(&mut loc_trel_ns)
                 } else {
@@ -2666,6 +2751,7 @@ fn encode_slice_row(
             }
             let t_rdo = do_prof.then(Instant::now);
             let alt_close = cfg.trellis
+                && !use_dual_prime
                 && field_cand.as_ref().is_some_and(|fc| {
                     if use_field_mc {
                         frame_satd * 10 <= (fc.cost + 2 * me_lambda) * 12
@@ -2673,9 +2759,17 @@ fn encode_slice_row(
                         (fc.cost + 2 * me_lambda) * 10 <= frame_satd * 12
                     }
                 });
+            let dp_close = cfg.trellis
+                && !use_dual_prime
+                && dp_cand
+                    .as_ref()
+                    .is_some_and(|dp| dp.cost * 10 <= inter_satd * 12 + 256);
             let need_intra_rdo = cfg.trellis && intra_cost * 10 < inter_satd * 12;
-            let check_p_skip_rd =
-                cfg.trellis && !use_field_mc && !is_slice_edge && (mv_f != [0, 0] || cbp != 0);
+            let check_p_skip_rd = cfg.trellis
+                && !use_field_mc
+                && !use_dual_prime
+                && !is_slice_edge
+                && (mv_f != [0, 0] || cbp != 0);
             let check_q_rd = cfg.trellis
                 && cbp != 0
                 && target_q_code != cur_q_code
@@ -2687,36 +2781,41 @@ fn encode_slice_row(
                     0
                 }
             };
-            let mut best_inter_rd = if alt_close || need_intra_rdo || check_p_skip_rd || check_q_rd
-            {
-                let mv_bits = if use_field_mc {
-                    let fc = field_cand.as_ref().unwrap();
-                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
-                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
-                        + 4
-                } else if cbp == 0 && mv_f == [0, 0] && !is_slice_edge {
-                    0
+            let mut best_inter_rd =
+                if alt_close || dp_close || need_intra_rdo || check_p_skip_rd || check_q_rd {
+                    let mv_bits = if use_dual_prime {
+                        let dp = dp_cand.as_ref().unwrap();
+                        mv_pair_bits(dp.mv, pmv_fwd[0], f_codes.fwd, true)
+                            + dmvector_bits(dp.dmv)
+                            + 4
+                    } else if use_field_mc {
+                        let fc = field_cand.as_ref().unwrap();
+                        mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                            + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
+                            + 4
+                    } else if cbp == 0 && mv_f == [0, 0] && !is_slice_edge {
+                        0
+                    } else {
+                        mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
+                    };
+                    inter_mb_rd_cost(
+                        &src_y,
+                        &src_cb,
+                        &src_cr,
+                        &pred_y,
+                        &pred_cb,
+                        &pred_cr,
+                        cbp,
+                        &qblocks,
+                        &recon_blocks,
+                        field_dct,
+                        mv_bits + q_hdr_bits(target_q_code, cbp),
+                        q_scale,
+                        inter_psy,
+                    )
                 } else {
-                    mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
+                    0.0
                 };
-                inter_mb_rd_cost(
-                    &src_y,
-                    &src_cb,
-                    &src_cr,
-                    &pred_y,
-                    &pred_cb,
-                    &pred_cr,
-                    cbp,
-                    &qblocks,
-                    &recon_blocks,
-                    field_dct,
-                    mv_bits + q_hdr_bits(target_q_code, cbp),
-                    q_scale,
-                    cfg.psy_trellis,
-                )
-            } else {
-                0.0
-            };
 
             // True RDO Frame-MC vs Field-MC tie-break when costs are close
             if alt_close && let Some(fc) = field_cand.as_ref() {
@@ -2739,7 +2838,7 @@ fn encode_slice_row(
                     q_scale,
                     afd,
                     true,
-                    cfg.psy_trellis,
+                    inter_psy,
                     None,
                 );
                 let alt_bits = if alt_field {
@@ -2764,7 +2863,7 @@ fn encode_slice_row(
                     afd,
                     alt_bits + q_hdr_bits(target_q_code, acbp),
                     q_scale,
-                    cfg.psy_trellis,
+                    inter_psy,
                 );
                 if alt_rd < best_inter_rd {
                     use_field_mc = alt_field;
@@ -2776,6 +2875,55 @@ fn encode_slice_row(
                     qblocks = aqb;
                     recon_blocks = arb;
                     best_inter_rd = alt_rd;
+                }
+            }
+
+            // True RDO Dual-Prime tie-break when Dual-Prime is close to the SATD winner
+            if dp_close && let Some(dp) = dp_cand.as_ref() {
+                let dp_fd = is_interlaced && choose_field_dct_inter(&src_y, &dp.pred_y);
+                let (dcbp, dqb, drb) = quantize_inter_mb(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &dp.pred_y,
+                    &dp.pred_cb,
+                    &dp.pred_cr,
+                    non_intra_qm,
+                    scan,
+                    q_scale,
+                    dp_fd,
+                    true,
+                    inter_psy,
+                    None,
+                );
+                let dp_bits =
+                    mv_pair_bits(dp.mv, pmv_fwd[0], f_codes.fwd, true) + dmvector_bits(dp.dmv) + 4;
+                let dp_rd = inter_mb_rd_cost(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &dp.pred_y,
+                    &dp.pred_cb,
+                    &dp.pred_cr,
+                    dcbp,
+                    &dqb,
+                    &drb,
+                    dp_fd,
+                    dp_bits + q_hdr_bits(target_q_code, dcbp),
+                    q_scale,
+                    inter_psy,
+                );
+                if dp_rd < best_inter_rd {
+                    use_dual_prime = true;
+                    use_field_mc = false;
+                    pred_y = dp.pred_y;
+                    pred_cb = dp.pred_cb;
+                    pred_cr = dp.pred_cr;
+                    field_dct = dp_fd;
+                    cbp = dcbp;
+                    qblocks = dqb;
+                    recon_blocks = drb;
+                    best_inter_rd = dp_rd;
                 }
             }
 
@@ -2799,10 +2947,13 @@ fn encode_slice_row(
                     cur_qs,
                     field_dct,
                     true,
-                    cfg.psy_trellis,
+                    inter_psy,
                     None,
                 );
-                let mv_bits = if use_field_mc {
+                let mv_bits = if use_dual_prime {
+                    let dp = dp_cand.as_ref().unwrap();
+                    mv_pair_bits(dp.mv, pmv_fwd[0], f_codes.fwd, true) + dmvector_bits(dp.dmv) + 4
+                } else if use_field_mc {
                     let fc = field_cand.as_ref().unwrap();
                     mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
                         + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
@@ -2813,19 +2964,8 @@ fn encode_slice_row(
                     mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
                 };
                 let keep_q_rd = inter_mb_rd_cost(
-                    &src_y,
-                    &src_cb,
-                    &src_cr,
-                    &pred_y,
-                    &pred_cb,
-                    &pred_cr,
-                    qcbp,
-                    &qqb,
-                    &qrb,
-                    field_dct,
-                    mv_bits,
-                    q_scale,
-                    cfg.psy_trellis,
+                    &src_y, &src_cb, &src_cr, &pred_y, &pred_cb, &pred_cr, qcbp, &qqb, &qrb,
+                    field_dct, mv_bits, q_scale, inter_psy,
                 );
                 if keep_q_rd < best_inter_rd {
                     target_q_code = cur_q_code;
@@ -2838,24 +2978,18 @@ fn encode_slice_row(
             }
 
             // Full-RD P-Skip check: evaluate zero-MV, zero-CBP skip (0 bits!) with full Y+Cb+Cr SSE.
-            if cfg.trellis && !use_field_mc && !is_slice_edge && (mv_f != [0, 0] || cbp != 0) {
+            if cfg.trellis
+                && !use_field_mc
+                && !use_dual_prime
+                && !is_slice_edge
+                && (mv_f != [0, 0] || cbp != 0)
+            {
                 let (zy, zcb, zcr) = mc_fetch_frame_mb(rf, mx, my, [0, 0]);
                 let empty_qb = [[0i32; 64]; 6];
                 let empty_rb = [[0i16; 64]; 6];
                 let skip_rd = inter_mb_rd_cost(
-                    &src_y,
-                    &src_cb,
-                    &src_cr,
-                    &zy,
-                    &zcb,
-                    &zcr,
-                    0,
-                    &empty_qb,
-                    &empty_rb,
-                    false,
-                    0,
-                    q_scale,
-                    cfg.psy_trellis,
+                    &src_y, &src_cb, &src_cr, &zy, &zcb, &zcr, 0, &empty_qb, &empty_rb, false, 0,
+                    q_scale, inter_psy,
                 );
                 if skip_rd < best_inter_rd {
                     mv_f = [0, 0];
@@ -2936,7 +3070,8 @@ fn encode_slice_row(
                 store_mb(recon_y, recon_cb, recon_cr, w, cw, mx, 0, &ry, &rcb, &rcr);
             } else {
                 // P-picture Skipped MB: Frame MC, cbp == 0, mv == [0, 0], not slice edge
-                if !use_field_mc && cbp == 0 && mv_f == [0, 0] && !is_slice_edge {
+                if !use_field_mc && !use_dual_prime && cbp == 0 && mv_f == [0, 0] && !is_slice_edge
+                {
                     skip_run += 1;
                     pmv_fwd = [[0, 0]; 2];
                     dc_pred = [dc_reset; 3];
@@ -2945,7 +3080,7 @@ fn encode_slice_row(
                     );
                 } else {
                     let q_changed = cbp != 0 && target_q_code != cur_q_code;
-                    let use_mv = use_field_mc || mv_f != [0, 0] || cbp == 0;
+                    let use_mv = use_dual_prime || use_field_mc || mv_f != [0, 0] || cbp == 0;
                     encode_mb_addr_inc(bw, skip_run + 1);
                     skip_run = 0;
                     encode_mb_type(
@@ -2961,7 +3096,14 @@ fn encode_slice_row(
                     );
                     if is_interlaced {
                         if use_mv {
-                            bw.write_bits(if use_field_mc { 0b01 } else { 0b10 }, 2);
+                            let fmt = if use_dual_prime {
+                                0b11
+                            } else if use_field_mc {
+                                0b01
+                            } else {
+                                0b10
+                            };
+                            bw.write_bits(fmt, 2);
                         }
                         if cbp != 0 {
                             bw.write_bit(field_dct); // dct_type
@@ -2972,7 +3114,20 @@ fn encode_slice_row(
                         cur_q_code = target_q_code;
                     }
                     if use_mv {
-                        if use_field_mc {
+                        if use_dual_prime {
+                            let dp = dp_cand.as_ref().unwrap();
+                            loc_max_mv[0] = loc_max_mv[0].max(dp.mv[0].abs());
+                            loc_max_mv[1] = loc_max_mv[1].max((dp.mv[1] >> 1).abs());
+                            encode_mv_with_dmv(
+                                bw,
+                                dp.mv,
+                                &mut pmv_fwd[0],
+                                f_codes.fwd,
+                                true,
+                                Some(dp.dmv),
+                            );
+                            pmv_fwd[1] = pmv_fwd[0];
+                        } else if use_field_mc {
                             let fc = field_cand.as_ref().unwrap();
                             loc_max_mv[0] = loc_max_mv[0]
                                 .max(fc.mv_top[0].abs())
@@ -3233,7 +3388,7 @@ fn encode_slice_row(
                 q_scale,
                 field_dct,
                 cfg.trellis,
-                cfg.psy_trellis,
+                inter_psy,
                 if do_prof {
                     Some(&mut loc_trel_ns)
                 } else {
@@ -3308,7 +3463,7 @@ fn encode_slice_row(
                     field_dct,
                     mv_bits,
                     q_scale,
-                    cfg.psy_trellis,
+                    inter_psy,
                 )
             } else {
                 0.0
@@ -3369,24 +3524,13 @@ fn encode_slice_row(
                         q_scale,
                         cfd,
                         true,
-                        cfg.psy_trellis,
+                        inter_psy,
                         None,
                     );
                     let cbits = b_mode_overhead(cf, cb, cmvf, cmvb, cbf, cbb, ccbp, target_q_code);
                     let crd = inter_mb_rd_cost(
-                        &src_y,
-                        &src_cb,
-                        &src_cr,
-                        cy,
-                        ccb,
-                        ccr,
-                        ccbp,
-                        &cqb,
-                        &crb,
-                        cfd,
-                        cbits,
-                        q_scale,
-                        cfg.psy_trellis,
+                        &src_y, &src_cb, &src_cr, cy, ccb, ccr, ccbp, &cqb, &crb, cfd, cbits,
+                        q_scale, inter_psy,
                     );
                     if crd < best_inter_rd {
                         use_f = cf;
@@ -3427,19 +3571,8 @@ fn encode_slice_row(
                         let empty_qb = [[0i32; 64]; 6];
                         let empty_rb = [[0i16; 64]; 6];
                         let skip_rd = inter_mb_rd_cost(
-                            &src_y,
-                            &src_cb,
-                            &src_cr,
-                            &sy,
-                            &scb,
-                            &scr,
-                            0,
-                            &empty_qb,
-                            &empty_rb,
-                            false,
-                            0,
-                            q_scale,
-                            cfg.psy_trellis,
+                            &src_y, &src_cb, &src_cr, &sy, &scb, &scr, 0, &empty_qb, &empty_rb,
+                            false, 0, q_scale, inter_psy,
                         );
                         if skip_rd < best_inter_rd {
                             use_f = sf;
@@ -3725,7 +3858,7 @@ fn compute_aq_q_code(
     base_q_code: usize,
     frame_avg_var: f64,
     strength: f32,
-    anime_mode: bool,
+    tune: EncodeTune,
     temporal_mult: f64,
 ) -> usize {
     let spatial_factor = if strength > 0.01 {
@@ -3742,25 +3875,37 @@ fn compute_aq_q_code(
         // Log-variance activity ratio centered around 0
         let act = ((var + 8.0) / (frame_avg_var + 8.0)).ln();
         // Dark-scene LumGain boost (lowers Q in dark areas where MPEG-2 blocks are most visible)
-        let lum_bias = if anime_mode {
-            let dark = if mean < 84.0 {
-                -0.42 * ((84.0 - mean) / 68.0)
-            } else {
-                0.0
-            };
-            let flat_cel = if var < 64.0 { -0.20 } else { 0.0 };
-            dark + flat_cel
-        } else if mean < 72.0 {
-            -0.35 * ((72.0 - mean) / 56.0)
-        } else {
-            0.0
+        let lum_bias = match tune {
+            EncodeTune::Anime => {
+                let dark = if mean < 84.0 {
+                    -0.42 * ((84.0 - mean) / 68.0)
+                } else {
+                    0.0
+                };
+                let flat_cel = if var < 64.0 { -0.20 } else { 0.0 };
+                dark + flat_cel
+            }
+            EncodeTune::Film => {
+                if mean < 72.0 {
+                    -0.28 * ((72.0 - mean) / 56.0)
+                } else {
+                    0.0
+                }
+            }
+            EncodeTune::Standard => {
+                if mean < 72.0 {
+                    -0.35 * ((72.0 - mean) / 56.0)
+                } else {
+                    0.0
+                }
+            }
         };
-        let (lo, hi) = if anime_mode {
-            (0.55, 1.30)
-        } else {
-            (0.65, 1.45)
+        let (act_slope, lo, hi) = match tune {
+            EncodeTune::Anime => (0.28, 0.55, 1.30),
+            EncodeTune::Film => (0.18, 0.72, 1.28),
+            EncodeTune::Standard => (0.28, 0.65, 1.45),
         };
-        (1.0 + f64::from(strength) * (0.28 * act + lum_bias)).clamp(lo, hi)
+        (1.0 + f64::from(strength) * (act_slope * act + lum_bias)).clamp(lo, hi)
     } else {
         1.0
     };
@@ -4776,6 +4921,19 @@ fn encode_mv(
     f_code: [u8; 2],
     scale_y: bool,
 ) {
+    encode_mv_with_dmv(bw, mv, pmv, f_code, scale_y, None);
+}
+
+/// Encodes an ISO/IEC 13818-2 §6.2.5.2.1 `motion_vector(r, s)` with optional interleaved
+/// `dmvector[0]` (after horizontal component) and `dmvector[1]` (after vertical component).
+fn encode_mv_with_dmv(
+    bw: &mut BitWriterBe,
+    mv: [i32; 2],
+    pmv: &mut [i32; 2],
+    f_code: [u8; 2],
+    scale_y: bool,
+    dmv: Option<[i32; 2]>,
+) {
     for comp in 0..2usize {
         let r_size = usize::from(f_code[comp] - 1);
         let f = 1i32 << r_size;
@@ -4818,6 +4976,9 @@ fn encode_mv(
                     bw.write_bits(residual as u32, r_size);
                 }
             }
+        }
+        if let Some(d) = dmv {
+            encode_dmvector(bw, d[comp]);
         }
         pmv[comp] = if comp == 1 && scale_y {
             target << 1
@@ -5307,6 +5468,210 @@ fn mc_fetch_field_mb(
         }
     }
     (py, pcb, pcr)
+}
+
+/// Candidate result from ISO/IEC 13818-2 §7.6.3.6 Dual-Prime motion estimation.
+struct DualPrimeCand {
+    mv: [i32; 2],
+    dmv: [i32; 2],
+    cost: u32,
+    pred_y: [u8; 256],
+    pred_cb: [u8; 64],
+    pred_cr: [u8; 64],
+}
+
+/// ISO/IEC 13818-2 §4.1 integer division by 2 rounding half-integers away from zero (`// 2`).
+#[inline]
+fn div2_round_away(v: i32) -> i32 {
+    if v >= 0 { (v + 1) / 2 } else { (v - 1) / 2 }
+}
+
+/// Encodes an ISO/IEC 13818-2 Table B.11 `dmvector` differential motion vector (`-1`, `0`, `+1`).
+#[inline]
+fn encode_dmvector(bw: &mut BitWriterBe, dmv: i32) {
+    match dmv {
+        0 => bw.write_bit(false),
+        1 => bw.write_bits(0b10, 2),
+        _ => bw.write_bits(0b11, 2),
+    }
+}
+
+#[inline]
+fn dmvector_bits(dmv: [i32; 2]) -> u32 {
+    (if dmv[0] == 0 { 1 } else { 2 }) + (if dmv[1] == 0 { 1 } else { 2 })
+}
+
+/// Derives same-parity and opposite-parity field-scaled vectors for Frame-picture Dual-Prime
+/// prediction per ISO/IEC 13818-2 Table 7-11 & §7.6.3.6.
+#[inline]
+fn dual_prime_vectors(mv: [i32; 2], dmv: [i32; 2], tff: bool) -> ([i32; 2], [i32; 2], [i32; 2]) {
+    let vx = mv[0];
+    let vy_f = mv[1] >> 1;
+    let (m_tb, m_bt) = if tff { (1, 3) } else { (3, 1) };
+    let same = [vx, vy_f];
+    let top_opp = [
+        div2_round_away(vx * m_tb) + dmv[0],
+        div2_round_away(vy_f * m_tb) - 1 + dmv[1],
+    ];
+    let bot_opp = [
+        div2_round_away(vx * m_bt) + dmv[0],
+        div2_round_away(vy_f * m_bt) + 1 + dmv[1],
+    ];
+    (same, top_opp, bot_opp)
+}
+
+/// Fetches the averaged Dual-Prime prediction (same-parity field + opposite-parity field)
+/// if all derived field vectors stay strictly within picture bounds.
+fn mc_fetch_dual_prime_mb(
+    rf: &Yuv420Frame,
+    mx: usize,
+    my: usize,
+    mv: [i32; 2],
+    dmv: [i32; 2],
+    tff: bool,
+) -> Option<([u8; 256], [u8; 64], [u8; 64])> {
+    let w = rf.width as usize;
+    let h = rf.height as usize;
+    let fh = h / 2;
+    let (same, top_opp, bot_opp) = dual_prime_vectors(mv, dmv, tff);
+
+    // Strictly validate all 3 derived field vectors stay within picture bounds (ISO/IEC 13818-2 §7.6.3.1).
+    let min_x = -(mx as i32) * 2;
+    let max_x = ((w - 16 - mx) as i32) * 2;
+    let min_fy = -((my / 2) as i32) * 2;
+    let max_fy = ((fh - 8 - my / 2) as i32) * 2;
+    for v in [same, top_opp, bot_opp] {
+        if v[0] < min_x || v[0] > max_x || v[1] < min_fy || v[1] > max_fy {
+            return None;
+        }
+    }
+
+    let cw = w / 2;
+    let ch = h / 2;
+    let mut py = [16u8; 256];
+    let mut pcb = [128u8; 64];
+    let mut pcr = [128u8; 64];
+
+    for fr in 0..8 {
+        let base_fy2 = ((my / 2 + fr) as i32) * 2;
+        let top_same_y2 = base_fy2 + same[1];
+        let bot_same_y2 = base_fy2 + same[1];
+        let top_opp_y2 = base_fy2 + top_opp[1];
+        let bot_opp_y2 = base_fy2 + bot_opp[1];
+        for c in 0..16 {
+            let base_x2 = ((mx + c) as i32) * 2;
+            let t0 = sample_field_half_pel(&rf.y, w, h, base_x2 + same[0], top_same_y2, 0);
+            let t1 = sample_field_half_pel(&rf.y, w, h, base_x2 + top_opp[0], top_opp_y2, 1);
+            py[(fr * 2) * 16 + c] = ((u16::from(t0) + u16::from(t1) + 1) >> 1) as u8;
+
+            let b0 = sample_field_half_pel(&rf.y, w, h, base_x2 + same[0], bot_same_y2, 1);
+            let b1 = sample_field_half_pel(&rf.y, w, h, base_x2 + bot_opp[0], bot_opp_y2, 0);
+            py[(fr * 2 + 1) * 16 + c] = ((u16::from(b0) + u16::from(b1) + 1) >> 1) as u8;
+        }
+    }
+
+    let c_same_x = same[0] / 2;
+    let c_same_y = same[1] / 2;
+    let c_top_opp_x = top_opp[0] / 2;
+    let c_top_opp_y = top_opp[1] / 2;
+    let c_bot_opp_x = bot_opp[0] / 2;
+    let c_bot_opp_y = bot_opp[1] / 2;
+
+    for fr in 0..4 {
+        let base_cfy2 = ((my / 4 + fr) as i32) * 2;
+        for c in 0..8 {
+            let base_cx2 = ((mx / 2 + c) as i32) * 2;
+            let tb0 =
+                sample_field_half_pel(&rf.cb, cw, ch, base_cx2 + c_same_x, base_cfy2 + c_same_y, 0);
+            let tb1 = sample_field_half_pel(
+                &rf.cb,
+                cw,
+                ch,
+                base_cx2 + c_top_opp_x,
+                base_cfy2 + c_top_opp_y,
+                1,
+            );
+            pcb[(fr * 2) * 8 + c] = ((u16::from(tb0) + u16::from(tb1) + 1) >> 1) as u8;
+
+            let bb0 =
+                sample_field_half_pel(&rf.cb, cw, ch, base_cx2 + c_same_x, base_cfy2 + c_same_y, 1);
+            let bb1 = sample_field_half_pel(
+                &rf.cb,
+                cw,
+                ch,
+                base_cx2 + c_bot_opp_x,
+                base_cfy2 + c_bot_opp_y,
+                0,
+            );
+            pcb[(fr * 2 + 1) * 8 + c] = ((u16::from(bb0) + u16::from(bb1) + 1) >> 1) as u8;
+
+            let tr0 =
+                sample_field_half_pel(&rf.cr, cw, ch, base_cx2 + c_same_x, base_cfy2 + c_same_y, 0);
+            let tr1 = sample_field_half_pel(
+                &rf.cr,
+                cw,
+                ch,
+                base_cx2 + c_top_opp_x,
+                base_cfy2 + c_top_opp_y,
+                1,
+            );
+            pcr[(fr * 2) * 8 + c] = ((u16::from(tr0) + u16::from(tr1) + 1) >> 1) as u8;
+
+            let br0 =
+                sample_field_half_pel(&rf.cr, cw, ch, base_cx2 + c_same_x, base_cfy2 + c_same_y, 1);
+            let br1 = sample_field_half_pel(
+                &rf.cr,
+                cw,
+                ch,
+                base_cx2 + c_bot_opp_x,
+                base_cfy2 + c_bot_opp_y,
+                0,
+            );
+            pcr[(fr * 2 + 1) * 8 + c] = ((u16::from(br0) + u16::from(br1) + 1) >> 1) as u8;
+        }
+    }
+    Some((py, pcb, pcr))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn motion_estimate_dual_prime_mb(
+    src_y: &[u8; 256],
+    rf: &Yuv420Frame,
+    mx: usize,
+    my: usize,
+    frame_mv: [i32; 2],
+    pmv: [i32; 2],
+    mv_min: [i32; 2],
+    mv_max: [i32; 2],
+    f_code: [u8; 2],
+    tff: bool,
+    me_lambda: u32,
+) -> Option<DualPrimeCand> {
+    let vx = frame_mv[0].clamp(mv_min[0], mv_max[0]);
+    let vy_f = (frame_mv[1] >> 1).clamp(mv_min[1], mv_max[1]);
+    let base_mv = [vx, vy_f << 1];
+    let base_mv_bits = mv_pair_bits(base_mv, pmv, f_code, true) + 2;
+
+    let mut best: Option<DualPrimeCand> = None;
+    for dmv_y in -1..=1 {
+        for dmv_x in -1..=1 {
+            let dmv = [dmv_x, dmv_y];
+            if let Some((py, pcb, pcr)) = mc_fetch_dual_prime_mb(rf, mx, my, base_mv, dmv, tff) {
+                let cost = satd_16x16(src_y, &py) + (base_mv_bits + dmvector_bits(dmv)) * me_lambda;
+                if best.as_ref().is_none_or(|b| cost < b.cost) {
+                    best = Some(DualPrimeCand {
+                        mv: base_mv,
+                        dmv,
+                        cost,
+                        pred_y: py,
+                        pred_cb: pcb,
+                        pred_cr: pcr,
+                    });
+                }
+            }
+        }
+    }
+    best
 }
 
 // ============================================================================

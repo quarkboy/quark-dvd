@@ -283,6 +283,7 @@ pub fn encode_mpeg2_video_json(req: &StudioEncodeRequest) -> Result<String, Stri
     };
     let tune = match req.tune.to_ascii_lowercase().as_str() {
         "anime" => EncodeTune::Anime,
+        "film" | "grain" => EncodeTune::Film,
         "standard" => EncodeTune::Standard,
         other => {
             return Err(format!(

@@ -163,7 +163,7 @@ fn print_usage() {
          \tquark mux-angles -o <OUT.VOB> <ANGLE1.m2v> <ANGLE2.m2v> [...]\n\
          \tquark export-ddp <DISC.ISO> -o <DDP_DIR> --layer0 <SECTORS> [--otp|--ptp] [--volume <ID>] [--mds <OUT.mds>]\n\
          \tquark encode-audio <INPUT.wav> -o <OUTPUT.ac3|OUTPUT.mp2> [--bitrate <KBPS>]\n\
-         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--strict-buffer <RESERVED_KBPS>] [--tune standard|anime] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--psy-trellis <0..2>] [--no-mbtree] [--no-joint-bi-me] [--spectral-cqm] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
+         \tquark encode-video <IN.y4m> -o <OUT.m2v> [--standard ntsc|pal|film] [--aspect 16:9|4:3] [--bitrate <KBPS>] [--maxrate <KBPS>] [--strict-buffer <RESERVED_KBPS>] [--tune standard|anime|film] [--interlaced tff|bff] [--matrix hcmpeg|default|hc|fox1|avamat6|qlb|anime] [--aq <0..2>] [--gop N] [--gop-mode auto|closed] [--bframes 0..2] [--intravlc auto|b14|b15] [--no-adaptive-b] [--no-trellis] [--psy-trellis <0..2>] [--no-mbtree] [--no-joint-bi-me] [--spectral-cqm] [--chapters <CellTimes.txt>] [--zone <S>-<E>:<F>] [--1pass]\n\
          \tquark decode-video <IN.m2v|.VOB> -o <OUT.y4m> [--frames N]\n\
          \tquark gen-fixture <OUT_DIR> [--standard ntsc|pal]",
         env!("CARGO_PKG_VERSION")
@@ -1858,8 +1858,11 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
             "--tune" => {
                 if let Some(t) = args.get(i + 1) {
                     match t.to_ascii_lowercase().as_str() {
-                        "standard" | "film" | "default" => {
+                        "standard" | "default" => {
                             cfg.tune = quark_mpeg2::encoder::EncodeTune::Standard;
+                        }
+                        "film" | "grain" => {
+                            cfg.tune = quark_mpeg2::encoder::EncodeTune::Film;
                         }
                         "anime" | "cel" | "cg" => {
                             cfg.tune = quark_mpeg2::encoder::EncodeTune::Anime;
@@ -1868,7 +1871,9 @@ fn cmd_encode_video(args: &[String]) -> ExitCode {
                             cfg.scene_change_threshold = 0.24;
                         }
                         other => {
-                            eprintln!("error: unknown tune `{other}` (expected standard|anime)");
+                            eprintln!(
+                                "error: unknown tune `{other}` (expected standard|anime|film)"
+                            );
                             return ExitCode::FAILURE;
                         }
                     }

@@ -615,7 +615,7 @@ export interface Mpeg2EncodeRequest {
   gopSize: number;
   bFrames: number;
   closedGop: boolean;
-  tune: "standard" | "anime";
+  tune: "standard" | "anime" | "film";
   interlace: "progressive" | "tff" | "bff";
   matrix: string;
   customIntraMatrix?: number[] | null;
