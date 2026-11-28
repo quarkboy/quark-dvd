@@ -25,6 +25,36 @@ export interface FileBrowserContextValue {
 /** Infers helpful OS file dialog extension filters from the picker title when not explicitly provided. */
 function inferFilters(title: string): DialogFilter[] | undefined {
   const t = title.toLowerCase();
+  if (t.includes("prepared asset") || t.includes("import asset")) {
+    return [
+      {
+        name: "All Prepared DVD Assets",
+        extensions: [
+          "m2v",
+          "m1v",
+          "mpv",
+          "ac3",
+          "dts",
+          "mp2",
+          "mpa",
+          "wav",
+          "lpcm",
+          "sup",
+          "png",
+          "jpg",
+          "jpeg",
+          "bmp",
+          "webp",
+          "svg",
+        ],
+      },
+      { name: "DVD Video Streams", extensions: ["m2v", "m1v", "mpv"] },
+      { name: "DVD Audio Streams", extensions: ["ac3", "dts", "mp2", "mpa", "wav", "lpcm"] },
+      { name: "DVD Subtitles", extensions: ["sup"] },
+      { name: "Menu Artwork & Images", extensions: ["png", "jpg", "jpeg", "bmp", "webp", "svg"] },
+      { name: "All Files", extensions: ["*"] },
+    ];
+  }
   if (t.includes("project") || t.includes(".quark.json")) {
     return [{ name: "Quark DVD Project", extensions: ["json"] }];
   }
@@ -35,10 +65,16 @@ function inferFilters(title: string): DialogFilter[] | undefined {
     return [{ name: "Scenarist Closed Captions", extensions: ["scc"] }];
   }
   if (t.includes("audio") || t.includes(".ac3") || t.includes(".dts") || t.includes(".wav")) {
-    return [{ name: "DVD Audio Streams", extensions: ["ac3", "dts", "mp2", "mpa", "wav", "lpcm"] }];
+    return [
+      { name: "DVD Audio Streams", extensions: ["ac3", "dts", "mp2", "mpa", "wav", "lpcm"] },
+      { name: "All Files", extensions: ["*"] },
+    ];
   }
   if (t.includes("subtitle") || t.includes(".sup") || t.includes(".sst") || t.includes(".son")) {
-    return [{ name: "DVD Subtitles", extensions: ["sup", "sst", "son", "png", "bmp"] }];
+    return [
+      { name: "DVD Subtitles", extensions: ["sup", "sst", "son", "srt", "png", "bmp"] },
+      { name: "All Files", extensions: ["*"] },
+    ];
   }
   if (
     t.includes("image") ||
@@ -46,10 +82,19 @@ function inferFilters(title: string): DialogFilter[] | undefined {
     t.includes("overlay") ||
     t.includes("button")
   ) {
-    return [{ name: "Images", extensions: ["png", "jpg", "jpeg", "bmp", "webp", "svg"] }];
+    return [
+      {
+        name: "Images & SPU Overlays",
+        extensions: ["png", "jpg", "jpeg", "bmp", "webp", "svg", "sup"],
+      },
+      { name: "All Files", extensions: ["*"] },
+    ];
   }
   if (t.includes("m2v") || t.includes("mpeg-2") || t.includes("encoded")) {
-    return [{ name: "MPEG-2 Video Stream", extensions: ["m2v", "m1v", "mpv", "vob"] }];
+    return [
+      { name: "MPEG-2 Video Stream", extensions: ["m2v", "m1v", "mpv", "vob"] },
+      { name: "All Files", extensions: ["*"] },
+    ];
   }
   if (t.includes("source") || t.includes("video") || t.includes("y4m") || t.includes("vpy")) {
     return [
@@ -64,12 +109,14 @@ function inferFilters(title: string): DialogFilter[] | undefined {
           "ts",
           "y4m",
           "vpy",
+          "avs",
           "m2v",
           "mpg",
           "mpeg",
           "vob",
         ],
       },
+      { name: "All Files", extensions: ["*"] },
     ];
   }
   return undefined;
