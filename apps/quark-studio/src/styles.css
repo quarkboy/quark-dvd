@@ -1375,10 +1375,15 @@ textarea:focus-visible {
   display: grid;
   gap: 5px;
 }
-.build-panel input,
+.build-panel input:not([type="checkbox"]):not([type="radio"]),
 .build-panel select {
   min-width: 0;
   width: 100%;
+}
+.build-panel input[type="checkbox"],
+.build-panel input[type="radio"] {
+  width: auto;
+  flex-shrink: 0;
 }
 .path-field {
   display: flex;

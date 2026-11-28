@@ -89,9 +89,9 @@ export function PuoMaskEditor({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(195px, 1fr))",
-            gap: 4,
-            fontSize: 11.5,
+            gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+            gap: "6px 12px",
+            fontSize: 12,
           }}
         >
           {PUO_FLAGS.map((f) => {
@@ -100,10 +100,20 @@ export function PuoMaskEditor({
               <label
                 key={f.bit}
                 title={`Prohibit the viewer from using "${f.label}" during playback (UOP bit ${f.bit})`}
-                style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "4px 6px",
+                  borderRadius: 4,
+                  background: checked ? "rgba(245, 158, 11, 0.08)" : "transparent",
+                  cursor: "pointer",
+                  lineHeight: 1.25,
+                }}
               >
                 <input
                   type="checkbox"
+                  style={{ width: "auto", margin: 0, flexShrink: 0 }}
                   title={`Prohibit the viewer from using "${f.label}" during playback (UOP bit ${f.bit})`}
                   checked={checked}
                   onChange={() => toggle(f.bit)}
