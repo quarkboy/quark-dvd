@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { callBridge } from "../api/tauriClient";
+import { quark } from "../api/quark";
 import type { ProjectMenu, QuarkProject } from "../api/types";
 import { OverlayRaster, type ProofFrame } from "./OverlayRaster";
 import "../views/Subpictures.css";
@@ -51,7 +51,8 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
     setFrame(undefined);
     setError("");
     const timer = setTimeout(() => {
-      callBridge<ProofFrame>("menu_overlay_proof", { ...request, disc: compare ? path : "" })
+      quark
+        .menuOverlayProof<ProofFrame>({ ...request, disc: compare ? path : "" })
         .then((f) => {
           if (current) setFrame(f);
         })
@@ -68,7 +69,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
     setBusy(true);
     setError("");
     try {
-      const f = await callBridge<ProofFrame>("menu_overlay_proof", { ...request, mask: true });
+      const f = await quark.menuOverlayProof<ProofFrame>({ ...request, mask: true });
       const p = new Uint8Array(720 * height);
       if (f.pixels && f.width && f.height) {
         for (let y = 0; y < f.height; y++)
@@ -140,7 +141,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
       const rows: string[] = [];
       for (let y = y1; y < y2; y++)
         rows.push(pixels.current.subarray(y * 720 + x1, y * 720 + x2).join(""));
-      const { bytes } = await callBridge<{ bytes: number }>("prepare_subpictures", {
+      const { bytes } = await quark.prepareSubpictures<{ bytes: number }>({
         standard: project.settings.standard,
         menu: true,
         output,

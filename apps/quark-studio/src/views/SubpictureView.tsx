@@ -337,7 +337,18 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                     min={0}
                     step="any"
                     value={cue[k] / 90}
-                    onChange={(e) => change({ [k]: Math.round(+e.target.value * 90) })}
+                    onChange={(e) => {
+                      const ms = Number(e.target.value);
+                      if (!Number.isFinite(ms) || ms < 0) return;
+                      const ticks = Math.round(ms * 90);
+                      if (k === "startTicks" && ticks > cue.endTicks) {
+                        change({ startTicks: ticks, endTicks: ticks + 90_000 });
+                      } else if (k === "endTicks" && ticks < cue.startTicks) {
+                        change({ endTicks: cue.startTicks });
+                      } else {
+                        change({ [k]: ticks });
+                      }
+                    }}
                   />
                 </label>
               ))}
@@ -390,7 +401,10 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
                     type="number"
                     min={0}
                     value={cue[k]}
-                    onChange={(e) => change({ [k]: +e.target.value })}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) change({ [k]: Math.round(v) });
+                    }}
                   />
                 </label>
               ))}
@@ -459,9 +473,10 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
         )}
 
         <div className="spu-controls">
-          <label>
+          <label style={{ flex: 1, minWidth: 320 }}>
             Prepared .sup file
             <input
+              style={{ width: "100%" }}
               value={output}
               onChange={(e) => setOutput(e.target.value)}
               placeholder="/project/assets/subtitles.sup"
@@ -481,7 +496,12 @@ export function SubpictureView({ project, onChangeProject, onBrowse, guard }: Pr
           <button
             type="button"
             className="primary"
-            disabled={!output}
+            disabled={!output.trim().toLowerCase().endsWith(".sup")}
+            title={
+              output.trim() && !output.trim().toLowerCase().endsWith(".sup")
+                ? "Output file must end with .sup"
+                : undefined
+            }
             onClick={() => prepare(true)}
           >
             {update ? "Update prepared track" : "Prepare subtitle track"}

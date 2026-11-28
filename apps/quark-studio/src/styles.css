@@ -376,11 +376,30 @@ label {
 button {
   font-family: var(--font-sans);
   font-size: 12px;
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  cursor: pointer;
+  font-weight: 500;
   transition:
     background 0.12s,
     border-color 0.12s,
     color 0.12s,
     transform 0.06s;
+}
+
+button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+button[aria-current="page"],
+button[aria-pressed="true"] {
+  background: rgba(79, 134, 255, 0.18);
+  color: #dbe7ff;
+  border-color: rgba(79, 134, 255, 0.55);
 }
 
 button:active:not(:disabled) {

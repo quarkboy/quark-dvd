@@ -443,8 +443,8 @@ export function VerifierView({ discPath }: { discPath: string }) {
     let cancelled = false;
     setReport(null);
     setErrorMsg("");
-    // Auto-populate preview telemetry in browser-only preview mode; in desktop app user clicks Run Full Verification
-    if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
+    // Only auto-populate preview telemetry in browser-only preview mode when a disc target is selected
+    if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window) && discPath.trim()) {
       void verifyDisc(discPath)
         .then((r) => {
           if (!cancelled) setReport(r);
@@ -483,7 +483,7 @@ export function VerifierView({ discPath }: { discPath: string }) {
             Target: {discPath}
           </div>
         </div>
-        {iso && (
+        {discPath.trim() && (
           <label>
             Scan{" "}
             <select

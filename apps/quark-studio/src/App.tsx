@@ -435,11 +435,14 @@ function StudioShell() {
     }
   };
 
+  const defaultOutputRef = useRef<{ outputDir: string; isoPath: string } | null>(null);
+
   useEffect(() => {
     void getDefaultPaths()
       .then((paths) => {
         setDocumentsDir(paths.documentsDir);
         setDefaultProjectPath(paths.projectPath);
+        defaultOutputRef.current = { outputDir: paths.outputDir, isoPath: paths.isoPath };
         updateProject(
           (prev) => ({
             ...prev,
@@ -484,7 +487,12 @@ function StudioShell() {
   };
 
   const handleNewProject = () => {
-    replaceProject(structuredClone(DEFAULT_PROJECT));
+    const fresh = structuredClone(DEFAULT_PROJECT);
+    if (defaultOutputRef.current) {
+      fresh.settings.outputDir = defaultOutputRef.current.outputDir;
+      fresh.settings.isoPath = defaultOutputRef.current.isoPath;
+    }
+    replaceProject(fresh);
     setProjectPath("");
     setStatusMsg("Created new DVD-Video project");
   };
@@ -771,7 +779,7 @@ function StudioShell() {
               onBrowse={browseCallback}
             />
           </div>
-          <div hidden={activeTab !== "subpictures"}>
+          <div style={{ display: activeTab === "subpictures" ? "block" : "none" }}>
             <SubpictureView
               guard={subtitleGuard}
               project={project}
@@ -779,12 +787,8 @@ function StudioShell() {
               onBrowse={browseCallback}
             />
           </div>
-          <div hidden={activeTab !== "audio-encoder"}>
-            <AudioEncoderView
-              project={project}
-              onChangeProject={setProject}
-              onBrowse={browseCallback}
-            />
+          <div style={{ display: activeTab === "audio-encoder" ? "block" : "none" }}>
+            <AudioEncoderView project={project} onBrowse={browseCallback} />
           </div>
           <div style={{ display: activeTab === "encoder" ? "block" : "none" }}>
             <EncoderView

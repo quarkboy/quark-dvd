@@ -1,6 +1,6 @@
 import { useState } from "react";
+import { quark } from "../api/quark";
 import type { QuarkProject } from "../api/types";
-import { callBridge } from "../api/tauriClient";
 import { OverlayRaster, type ProofFrame } from "./OverlayRaster";
 
 export function TitleOverlayProof({
@@ -25,7 +25,7 @@ export function TitleOverlayProof({
     setError("");
     try {
       setResult(
-        await callBridge<ProofFrame>("title_overlay_proof", {
+        await quark.titleOverlayProof<ProofFrame>({
           projectJson: JSON.stringify(project),
           title,
           track,

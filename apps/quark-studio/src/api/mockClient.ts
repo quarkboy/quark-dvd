@@ -391,4 +391,14 @@ export const mockClient: QuarkClient = {
   readSubpictureSource: async () => ({ content: JSON.stringify({ version: 1, cues: [] }) }),
 
   prepareSubpictures: async <T = { bytes: number }>() => ({ bytes: 0 }) as T,
+
+  menuOverlayProof: async <T = unknown>() =>
+    ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
+
+  titleOverlayProof: async <T = unknown>() =>
+    ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
+
+  menuOverlayProof: async <T = unknown>() => ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
+
+  titleOverlayProof: async <T = unknown>() => ({ dataUrl: "", width: 0, height: 0, x: 0, y: 0 }) as T,
 };

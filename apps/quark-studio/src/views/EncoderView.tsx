@@ -61,6 +61,12 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
     project.settings.standard === "PAL" ? "pal" : "film"
   );
   const [aspect, setAspect] = useState<"16:9" | "4:3">(project.settings.aspect);
+  useEffect(() => {
+    setStandard(project.settings.standard === "PAL" ? "pal" : "film");
+  }, [project.settings.standard]);
+  useEffect(() => {
+    setAspect(project.settings.aspect);
+  }, [project.settings.aspect]);
   const [targetBitrateKbps, setTargetBitrateKbps] = useState(4000);
   const [strictBuffer, setStrictBuffer] = useState(false);
   const [muxReserveKbps, setMuxReserveKbps] = useState(1500);
@@ -549,7 +555,8 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 onClick={() =>
                   onBrowse("Select Output Directory", "dir", outputPath, (picked) => {
                     const base = outputPath.split(/[\\/]/).pop() || "output.m2v";
-                    setOutputPath(`${picked.replace(/[\\/]+$/, "")}/${base}`);
+                    const sep = picked.includes("\\") ? "\\" : "/";
+                    setOutputPath(`${picked.replace(/[\\/]+$/, "")}${sep}${base}`);
                   })
                 }
               >
@@ -698,10 +705,14 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <input
                 type="number"
                 min={200}
-                max={9800}
+                max={maxBitrateKbps}
                 step={100}
                 value={targetBitrateKbps}
-                onChange={(e) => setTargetBitrateKbps(Number(e.target.value) || 4000)}
+                onChange={(e) => {
+                  const next = Math.max(200, Math.min(9800, Number(e.target.value) || 4000));
+                  setTargetBitrateKbps(next);
+                  if (next > maxBitrateKbps) setMaxBitrateKbps(next);
+                }}
               />
             </label>
 
@@ -709,11 +720,15 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
               <span style={{ color: "var(--muted)" }}>Max Bitrate (kbps, ≤ 9800)</span>
               <input
                 type="number"
-                min={500}
+                min={Math.max(500, targetBitrateKbps)}
                 max={9800}
                 step={100}
                 value={maxBitrateKbps}
-                onChange={(e) => setMaxBitrateKbps(Math.min(9800, Number(e.target.value) || 8500))}
+                onChange={(e) => {
+                  const next = Math.max(500, Math.min(9800, Number(e.target.value) || 8500));
+                  setMaxBitrateKbps(next);
+                  if (targetBitrateKbps > next) setTargetBitrateKbps(next);
+                }}
               />
             </label>
 
@@ -996,29 +1011,48 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         </div>
       </div>
 
-      <VideoCleanupPanel filters={filters} onChange={setFilters} />
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Video Cleanup Pipeline (Stabilize / DeSpot / MDegrain1 / LSFmod / Deband / Levels)
+        </summary>
+        <div style={{ marginTop: 10 }}>
+          <VideoCleanupPanel filters={filters} onChange={setFilters} />
+        </div>
+      </details>
 
-      <QuantMatrixEditor
-        presets={presets}
-        matrixPreset={matrixPreset}
-        useCustomMatrix={useCustomMatrix}
-        displayedIntra={displayedIntra}
-        displayedNonIntra={displayedNonIntra}
-        activePresetDef={activePresetDef}
-        onSelectPreset={(next) => {
-          setMatrixPreset(next);
-          if (!useCustomMatrix) {
-            syncCustomFromPreset(next);
-          }
-        }}
-        onToggleCustom={(checked) => {
-          if (checked) syncCustomFromPreset(matrixPreset);
-          setUseCustomMatrix(checked);
-        }}
-        onCopyFromPreset={() => syncCustomFromPreset(matrixPreset)}
-        onChangeCustomIntra={setCustomIntra}
-        onChangeCustomNonIntra={setCustomNonIntra}
-      />
+      <details
+        className="card"
+        style={{ padding: "10px 14px" }}
+        open={useCustomMatrix || undefined}
+      >
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Quantization Matrices (8×8 Intra &amp; Non-Intra —{" "}
+          {useCustomMatrix ? "Custom" : activePresetDef?.label || matrixPreset})
+        </summary>
+        <div style={{ marginTop: 10 }}>
+          <QuantMatrixEditor
+            presets={presets}
+            matrixPreset={matrixPreset}
+            useCustomMatrix={useCustomMatrix}
+            displayedIntra={displayedIntra}
+            displayedNonIntra={displayedNonIntra}
+            activePresetDef={activePresetDef}
+            onSelectPreset={(next) => {
+              setMatrixPreset(next);
+              if (!useCustomMatrix) {
+                syncCustomFromPreset(next);
+              }
+            }}
+            onToggleCustom={(checked) => {
+              if (checked) syncCustomFromPreset(matrixPreset);
+              setUseCustomMatrix(checked);
+            }}
+            onCopyFromPreset={() => syncCustomFromPreset(matrixPreset)}
+            onChangeCustomIntra={setCustomIntra}
+            onChangeCustomNonIntra={setCustomNonIntra}
+          />
+        </div>
+      </details>
 
       {/* Chapters & VBR Rate Zones */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>

@@ -227,7 +227,8 @@ export function MenuDesignerView({
       if (editFinding.button) setSelectedId(editFinding.button);
     }
   }, [editFinding, editRequest, sourceId]);
-  const projectY = (y: number) => (mode === "4x3lb" ? Math.round(60 + (y * 3) / 4) : y);
+  const lbBar = Math.round(frameH / 8); // 60 px for 480-line NTSC, 72 px for 576-line PAL
+  const projectY = (y: number) => (mode === "4x3lb" ? Math.round(lbBar + (y * 3) / 4) : y);
 
   const patchProjMenu = (patch: Partial<ProjectMenu>) => {
     if (!activeProjMenu) return;
@@ -916,8 +917,32 @@ export function MenuDesignerView({
               )}
               {mode === "4x3lb" && (
                 <>
-                  <rect x="0" y="0" width="720" height="60" fill="#000" />
-                  <rect x="0" y={frameH - 60} width="720" height="60" fill="#000" />
+                  <rect x="0" y="0" width="720" height={lbBar} fill="#000" />
+                  <rect x="0" y={frameH - lbBar} width="720" height={lbBar} fill="#000" />
+                </>
+              )}
+              {mode === "4x3ps" && (
+                <>
+                  <rect x="0" y="0" width="90" height={frameH} fill="rgba(0,0,0,0.68)" />
+                  <rect x="630" y="0" width="90" height={frameH} fill="rgba(0,0,0,0.68)" />
+                  <line
+                    x1="90"
+                    y1="0"
+                    x2="90"
+                    y2={frameH}
+                    stroke="#f59e0b"
+                    strokeDasharray="6 4"
+                    strokeWidth="1.5"
+                  />
+                  <line
+                    x1="630"
+                    y1="0"
+                    x2="630"
+                    y2={frameH}
+                    stroke="#f59e0b"
+                    strokeDasharray="6 4"
+                    strokeWidth="1.5"
+                  />
                 </>
               )}
 
@@ -1581,6 +1606,10 @@ export function MenuDesignerView({
                           Audio Track Index
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            value={(() => {
+                              const m = active.command.match(/set_audio\(\s*(\d+)/i);
+                              return m ? Number(m[1]) : 0;
+                            })()}
                             onChange={(e) =>
                               updateButton(active.id, { command: `set_audio(${e.target.value});` })
                             }
@@ -1599,11 +1628,21 @@ export function MenuDesignerView({
                           Subtitle Track
                           <select
                             style={{ width: "100%", marginTop: 3 }}
+                            value={(() => {
+                              const m = active.command.match(/set_subp\(\s*(\d+)\s*,\s*(on|off)/i);
+                              if (!m) return "set_subp(0, on);";
+                              return m[2].toLowerCase() === "off"
+                                ? "set_subp(0, off);"
+                                : `set_subp(${Number(m[1])}, on);`;
+                            })()}
                             onChange={(e) => updateButton(active.id, { command: e.target.value })}
                           >
-                            <option value="set_subp(0, on);">Subp 1 ON</option>
-                            <option value="set_subp(1, on);">Subp 2 ON</option>
                             <option value="set_subp(0, off);">Subtitles OFF</option>
+                            {Array.from({ length: 32 }, (_, i) => (
+                              <option key={i} value={`set_subp(${i}, on);`}>
+                                Subtitle Stream {i + 1} ON (idx {i})
+                              </option>
+                            ))}
                           </select>
                         </label>
                       )}
@@ -1624,6 +1663,12 @@ export function MenuDesignerView({
                     )}
                     <details ref={commandDetails} open={activeLinkKind === "custom" || undefined}>
                       <summary>DVD VM command</summary>
+                      {!activeDiscMenu && (
+                        <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                          Read-only preview — click <strong>Edit QVM…</strong> above to write custom
+                          VM commands.
+                        </div>
+                      )}
                       <input
                         style={{ width: "100%", marginTop: 3 }}
                         readOnly={!activeDiscMenu}
@@ -1765,6 +1810,12 @@ export function MenuDesignerView({
                         type="number"
                         min={1}
                         max={99}
+                        disabled={activeProjMenu.domain === "VMGM"}
+                        title={
+                          activeProjMenu.domain === "VMGM"
+                            ? "VMGM menus belong to the Video Manager, not a VTS"
+                            : undefined
+                        }
                         style={{ width: "100%", marginTop: 3 }}
                         value={activeProjMenu.vts}
                         onChange={(e) =>
@@ -1949,6 +2000,12 @@ export function MenuDesignerView({
                         onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
                       >
                         <option value="">(auto-generated button boxes on build)</option>
+                        {activeProjMenu.overlayImagePath &&
+                          !imageAssets.some((a) => a.path === activeProjMenu.overlayImagePath) && (
+                            <option value={activeProjMenu.overlayImagePath}>
+                              {activeProjMenu.overlayImagePath}
+                            </option>
+                          )}
                         {imageAssets.map((a) => (
                           <option key={a.id} value={a.path}>
                             {a.name}

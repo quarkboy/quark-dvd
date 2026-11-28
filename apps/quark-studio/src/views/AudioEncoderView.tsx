@@ -9,7 +9,6 @@ type EncodeResult = Awaited<ReturnType<typeof encodeAudio>>;
 
 interface Props {
   project: QuarkProject;
-  onChangeProject: (project: QuarkProject) => void;
   onBrowse: (
     title: string,
     mode: "file" | "dir",
@@ -18,7 +17,7 @@ interface Props {
   ) => void;
 }
 
-const AC3_BITRATES = [96, 128, 192, 224, 256, 320, 384, 448];
+const AC3_BITRATES = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448];
 const MP2_BITRATES = [96, 128, 160, 192, 224, 256, 320, 384];
 
 export function AudioEncoderView({ project, onBrowse }: Props) {

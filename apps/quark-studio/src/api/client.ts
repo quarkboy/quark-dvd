@@ -150,4 +150,6 @@ export interface QuarkClient {
     standard: "NTSC" | "PAL"
   ): Promise<{ cues?: unknown[]; content?: string }>;
   prepareSubpictures<T = { bytes: number }>(payload: Record<string, unknown>): Promise<T>;
+  menuOverlayProof<T = unknown>(payload: Record<string, unknown>): Promise<T>;
+  titleOverlayProof<T = unknown>(payload: Record<string, unknown>): Promise<T>;
 }

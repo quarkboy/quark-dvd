@@ -366,13 +366,31 @@ export function TimelineView({
                   Probe
                 </button>
               </div>
-              {probes[`vid:${activeTitle.id}`] && (
-                <div className="badge ok" style={{ marginTop: 4 }}>
-                  {typeof probes[`vid:${activeTitle.id}`] === "string"
-                    ? String(probes[`vid:${activeTitle.id}`])
-                    : JSON.stringify(probes[`vid:${activeTitle.id}`])}
-                </div>
-              )}
+              {probes[`vid:${activeTitle.id}`] &&
+                (() => {
+                  const p = probes[`vid:${activeTitle.id}`];
+                  if (typeof p === "string") {
+                    const isErr = /error|fail|missing|invalid|not found/i.test(p);
+                    return (
+                      <div className={isErr ? "badge err" : "badge ok"} style={{ marginTop: 4 }}>
+                        {p}
+                      </div>
+                    );
+                  }
+                  const info = p as unknown as Record<string, unknown>;
+                  const parts = [
+                    info.width && info.height ? `${info.width}×${info.height}` : null,
+                    info.fps ? `${info.fps} fps` : null,
+                    info.aspect ? String(info.aspect) : null,
+                    info.codec ? String(info.codec) : null,
+                    info.duration ? `${info.duration}` : null,
+                  ].filter(Boolean);
+                  return (
+                    <div className="badge ok" style={{ marginTop: 4 }}>
+                      {parts.length ? parts.join(" · ") : JSON.stringify(p)}
+                    </div>
+                  );
+                })()}
             </div>
           </div>
           {/* Title Pre/Post Scripts */}

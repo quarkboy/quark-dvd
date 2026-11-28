@@ -260,4 +260,10 @@ export const tauriClient: QuarkClient = {
 
   prepareSubpictures: <T = { bytes: number }>(payload: Record<string, unknown>) =>
     callBridge<T>("prepare_subpictures", payload),
+
+  menuOverlayProof: <T = unknown>(payload: Record<string, unknown>) =>
+    callBridge<T>("menu_overlay_proof", payload),
+
+  titleOverlayProof: <T = unknown>(payload: Record<string, unknown>) =>
+    callBridge<T>("title_overlay_proof", payload),
 };
