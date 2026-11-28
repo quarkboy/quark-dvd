@@ -8,7 +8,8 @@ import { TitleTracks } from "../components/TitleTracks";
 import { ChapterMarks } from "../components/ChapterMarks";
 import { PuoMaskEditor } from "../components/PuoMaskEditor";
 import { AdvancedVobPanel } from "../components/AdvancedVobPanel";
-import { useEffect, useState } from "react";
+import { Mpeg2Player } from "../components/Mpeg2Player";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AssetProbe,
   type ChapterTimeline,
@@ -19,7 +20,6 @@ import {
   QuarkProject,
   SubtitlePreviewResult,
   cssHexToYcbcr,
-  decodeChapterStill,
   decodeSubtitlePreview,
   probeAsset,
   ycbcrToCssHex,
@@ -31,22 +31,6 @@ function frameTimecode(frame: number | undefined, fps: number) {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60, frame % fps]
     .map((n) => String(n).padStart(2, "0"))
     .join(":");
-}
-
-function gopForPtsMs(starts: number[], fps: number, ptsMs: number): number {
-  if (starts.length === 0 || fps <= 0 || ptsMs <= 0) return 0;
-  const targetFrame = (ptsMs / 1000) * fps;
-  let lo = 0;
-  let hi = starts.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (starts[mid] <= targetFrame) lo = mid;
-    else hi = mid - 1;
-  }
-  if (lo + 1 < starts.length && starts[lo + 1] - targetFrame < targetFrame - starts[lo]) {
-    return lo + 1;
-  }
-  return lo;
 }
 
 const SUBTITLE_CLUT_PRESETS: Record<string, number[]> = {
@@ -95,10 +79,17 @@ export function TimelineView({
 }: Props) {
   const [review, setReview] = useState<ChapterReview | null>(null);
   const [probes, setProbes] = useState<Record<string, AssetProbe | string>>({});
-  // Live MPEG-2 I-frame chapter scrubber & Title Subtitle CLUT preview state
-  const [frameDataUrl, setFrameDataUrl] = useState<string>("");
-  const [frameLoading, setFrameLoading] = useState<boolean>(false);
-  const [frameError, setFrameError] = useState<string | null>(null);
+  const [exactFrame, setExactFrame] = useState<boolean>(false);
+  const seekSeqRef = useRef(0);
+  const [seekRequest, setSeekRequest] = useState<{
+    frame?: number;
+    gop?: number;
+    seq: number;
+  } | null>(null);
+  const requestSeek = useCallback((target: { frame?: number; gop?: number }) => {
+    seekSeqRef.current += 1;
+    setSeekRequest({ ...target, seq: seekSeqRef.current });
+  }, []);
 
   const [selectedSubTrackIdx, setSelectedSubTrackIdx] = useState<number>(0);
   const [subEventIdx, setSubEventIdx] = useState<number>(0);
@@ -126,14 +117,11 @@ export function TimelineView({
   const monitor = visible && section !== "settings";
   const index = timeline?.path === source ? timeline.index : null;
   const lastGop = index ? index.starts.length - 1 : undefined;
-  const [decoded, setDecoded] = useState<{ path: string; gop: number } | null>(null);
-  const exactFrame = decoded?.path === source && decoded.gop === previewGop && !!frameDataUrl;
 
   useEffect(() => {
     if (!monitor || !source) return;
     let live = true;
     setIndexError("");
-    // Give the first still priority over indexing the remainder of the feature.
     const timer = window.setTimeout(() => {
       quark
         .chapterTimeline(source)
@@ -143,7 +131,7 @@ export function TimelineView({
         .catch((err) => {
           if (live) setIndexError(String(err));
         });
-    }, 180);
+    }, 120);
     return () => {
       live = false;
       window.clearTimeout(timer);
@@ -154,40 +142,6 @@ export function TimelineView({
     setSelectedSubTrackIdx(0);
     setSubEventIdx(0);
   }, [activeTitle?.id]);
-
-  useEffect(() => {
-    setFrameError(null);
-    if (!monitor || !source) {
-      setFrameDataUrl("");
-      setFrameLoading(false);
-      setDecoded(null);
-      return;
-    }
-    let live = true;
-    setFrameLoading(true);
-    const timer = window.setTimeout(() => {
-      decodeChapterStill(source, previewGop)
-        .then((url) => {
-          if (live) {
-            setFrameDataUrl(url);
-            setDecoded({ path: source, gop: previewGop });
-          }
-        })
-        .catch((err) => {
-          if (live) {
-            setFrameDataUrl("");
-            setFrameError(String(err));
-          }
-        })
-        .finally(() => {
-          if (live) setFrameLoading(false);
-        });
-    }, 70);
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [monitor, source, previewGop]);
 
   // Decode Subtitle SPU preview with live Title PGC_CLUT
   useEffect(() => {
@@ -214,20 +168,22 @@ export function TimelineView({
     };
   }, [activeSubTrack?.path, subEventIdx, showSubOverlay, titleClut, visible, section]);
 
-  // Seek the video I-frame preview to the GOP where the active subtitle event appears
+  // Seek the MPEG-2 player to the exact frame where the active subtitle event appears
   useEffect(() => {
-    if (!visible || section !== "tracks" || !showSubOverlay || !source || !index) return;
+    if (!visible || section !== "tracks" || !showSubOverlay || !source) return;
     if (subPreview?.ptsMs === undefined) return;
-    setPreviewGop(gopForPtsMs(index.starts, index.fps, subPreview.ptsMs));
+    const fps = index?.fps ?? (project.settings.standard === "PAL" ? 25 : 30000 / 1001);
+    requestSeek({ frame: Math.round((subPreview.ptsMs / 1000) * fps) });
   }, [
     visible,
     section,
     showSubOverlay,
     source,
-    index,
+    index?.fps,
+    project.settings.standard,
     subPreview?.ptsMs,
     subPreview?.eventIndex,
-    setPreviewGop,
+    requestSeek,
   ]);
 
   const patchTitle = (id: string, partial: Partial<ProjectTitle>) =>
@@ -700,8 +656,11 @@ export function TimelineView({
                       />
                       <button
                         className={previewGop === ch.gopIndex ? "primary" : "secondary"}
-                        title="Decode & preview this chapter's exact I-frame"
-                        onClick={() => setPreviewGop(ch.gopIndex)}
+                        title="Seek the MPEG-2 player to this chapter's exact starting GOP"
+                        onClick={() => {
+                          setPreviewGop(ch.gopIndex);
+                          requestSeek({ gop: ch.gopIndex });
+                        }}
                       >
                         View
                       </button>
@@ -976,144 +935,40 @@ export function TimelineView({
                 }}
               >
                 <strong>{section === "tracks" ? "Subtitle preview" : "Chapter preview"}</strong>
-                <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                  <button
-                    className="secondary"
-                    disabled={previewGop <= 0}
-                    onClick={() => setPreviewGop((g) => Math.max(0, g - 1))}
-                  >
-                    ◀ GOP
-                  </button>
-                  <input
-                    type="number"
-                    min={0}
-                    style={{ width: 64, textAlign: "center" }}
-                    value={previewGop}
-                    aria-label="Preview GOP"
-                    max={lastGop}
-                    title="0-based MPEG-2 GOP index"
-                    onChange={(e) =>
-                      setPreviewGop(
-                        Math.min(
-                          lastGop ?? Number.MAX_SAFE_INTEGER,
-                          Math.max(0, Math.trunc(Number(e.target.value) || 0))
-                        )
-                      )
-                    }
-                  />
-                  <button
-                    className="secondary"
-                    disabled={lastGop !== undefined && previewGop >= lastGop}
-                    onClick={() => setPreviewGop((g) => g + 1)}
-                  >
-                    GOP ▶
-                  </button>
-                </div>
+                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                  {activeTitle.chapters.find((c) => c.gopIndex === previewGop)?.name ??
+                    `GOP #${previewGop}`}
+                </span>
               </div>
 
-              {/* Monitor viewport */}
-              <div
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  aspectRatio: project.settings.aspect === "16:9" ? "16 / 9" : "4 / 3",
-                  background: "radial-gradient(circle at 50% 40%, #1d2738 0%, #0d121b 100%)",
-                  borderRadius: 6,
-                  overflow: "hidden",
-                  border: "1px solid var(--border-strong)",
-                }}
-              >
-                {exactFrame ? (
-                  <img
-                    src={frameDataUrl}
-                    alt={`GOP ${previewGop} I-frame`}
-                    style={{ width: "100%", height: "100%", objectFit: "fill", display: "block" }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      position: "absolute",
-                      inset: 0,
-                      display: "grid",
-                      placeItems: "center",
-                      textAlign: "center",
-                      padding: 16,
-                      color: "var(--muted)",
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: 13, color: "var(--text)", marginBottom: 4 }}>
-                        {frameLoading
-                          ? `Decoding MPEG-2 I-frame #${previewGop}…`
-                          : activeTitle.videoPath.trim()
-                            ? "I-Frame Monitor Ready"
-                            : "Select a Title .m2v Video Stream to Scrub Real I-Frames"}
-                      </div>
-                      <div style={{ fontSize: 11 }}>
-                        GOP #{previewGop} ·{" "}
-                        {activeTitle.chapters.find((c) => c.gopIndex === previewGop)?.name ??
-                          "Non-chapter GOP"}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Action-safe (90%) & Title-safe (80%) broadcast guides */}
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: "5%",
-                    border: "1px dashed rgba(255,255,255,0.14)",
-                    pointerEvents: "none",
-                  }}
-                />
-                <div
-                  style={{
-                    position: "absolute",
-                    inset: "10%",
-                    border: "1px dashed rgba(94,174,255,0.18)",
-                    pointerEvents: "none",
-                  }}
-                />
-
-                {/* Live Decoded SPU Subtitle Overlay OR Live CLUT Sample Bar */}
-                {section === "tracks" && showSubOverlay && subPreview && (
-                  <img
-                    src={subPreview.pngDataUrl}
-                    alt={`Subtitle event ${subPreview.eventIndex}`}
-                    style={{
-                      position: "absolute",
-                      left: `${(subPreview.x / frameWidth) * 100}%`,
-                      top: `${(subPreview.y / frameHeight) * 100}%`,
-                      width: `${(subPreview.width / frameWidth) * 100}%`,
-                      height: `${(subPreview.height / frameHeight) * 100}%`,
-                      pointerEvents: "none",
-                      imageRendering: "pixelated",
-                    }}
-                  />
-                )}
-              </div>
-              {index && (
-                <div className="title-scrubber">
-                  <label>
-                    Source timecode{" "}
-                    <strong>{frameTimecode(index.starts[previewGop], index.fps)}</strong>
-                    <input
-                      type="range"
-                      aria-label="Scrub title"
-                      title="Scrub through the title's MPEG-2 keyframes (GOPs)"
-                      min={0}
-                      max={index.starts.length - 1}
-                      value={Math.min(previewGop, index.starts.length - 1)}
-                      onChange={(e) => setPreviewGop(Number(e.target.value))}
+              <Mpeg2Player
+                path={source}
+                aspect={project.settings.aspect}
+                visible={monitor}
+                timeline={index}
+                seekRequest={seekRequest}
+                showSafeGuides
+                emptyMessage="Select a Title .m2v Video Stream to Play and Scrub Frames"
+                onPositionChange={(pos) => setPreviewGop(pos.gopIndex)}
+                onFrameReady={setExactFrame}
+                overlay={
+                  section === "tracks" && showSubOverlay && subPreview ? (
+                    <img
+                      src={subPreview.pngDataUrl}
+                      alt={`Subtitle event ${subPreview.eventIndex}`}
+                      style={{
+                        position: "absolute",
+                        left: `${(subPreview.x / frameWidth) * 100}%`,
+                        top: `${(subPreview.y / frameHeight) * 100}%`,
+                        width: `${(subPreview.width / frameWidth) * 100}%`,
+                        height: `${(subPreview.height / frameHeight) * 100}%`,
+                        pointerEvents: "none",
+                        imageRendering: "pixelated",
+                      }}
                     />
-                  </label>
-                  <small>
-                    {index.starts.length.toLocaleString()} GOPs ·{" "}
-                    {frameTimecode(index.totalFrames - 1, index.fps)} last frame
-                  </small>
-                </div>
-              )}
+                  ) : null
+                }
+              />
               {!index && source && (
                 <small role="status">{indexError || "Indexing title frames…"}</small>
               )}
@@ -1211,7 +1066,6 @@ export function TimelineView({
                   </div>
                 )}
               </div>
-              {frameError && <div className="badge err">{frameError}</div>}
               {subError && <div className="badge warn">{subError}</div>}
               {subPreview && (
                 <div style={{ fontSize: 11, color: "var(--muted)" }}>

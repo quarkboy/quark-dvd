@@ -131,6 +131,12 @@ export const tauriClient: QuarkClient = {
     return dataUrl;
   },
 
+  readAudioDataUrl: async (path) => {
+    if (!path.trim()) return "";
+    const { dataUrl } = await callBridge<{ dataUrl: string }>("read_audio_data_url", { path });
+    return dataUrl;
+  },
+
   scanAssetFolder: async (path) => {
     const { assets } = await callBridge<{ assets: ScannedAssetEntry[] }>("scan_asset_folder", {
       path,
@@ -147,6 +153,8 @@ export const tauriClient: QuarkClient = {
     }),
   decodeChapterStill: async (path, gopIndex) =>
     (await callBridge<{ dataUrl: string }>("decode_chapter_still", { path, gopIndex })).dataUrl,
+  decodeVideoFrame: async (path, frameIndex) =>
+    callBridge("decode_video_frame", { path, frameIndex }),
   decodeFlowStill: async (discPath, domain, vts, firstSector, lastSector) =>
     (
       await callBridge<{ dataUrl: string }>("decode_flow_still", {

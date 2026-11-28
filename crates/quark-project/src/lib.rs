@@ -119,6 +119,7 @@ pub struct ProjectAsset {
     pub name: String,
     pub category: String,
     pub path: String,
+    pub folder: String,
     pub notes: String,
 }
 
@@ -289,6 +290,7 @@ pub struct QuarkProject {
     pub schema_version: u32,
     pub meta: ProjectMeta,
     pub settings: ProjectSettings,
+    pub asset_folders: Vec<String>,
     pub assets: Vec<ProjectAsset>,
     pub scripts: Vec<NamedScript>,
     pub menus: Vec<ProjectMenu>,
@@ -304,6 +306,7 @@ impl Default for QuarkProject {
             playback_routes: None,
             meta: ProjectMeta::default(),
             settings: ProjectSettings::default(),
+            asset_folders: Vec::new(),
             assets: Vec::new(),
             scripts: vec![NamedScript {
                 id: "script_fp".to_string(),
@@ -701,6 +704,15 @@ impl QuarkProject {
         );
         let _ = writeln!(out, "  }},");
 
+        let _ = write!(out, "  \"assetFolders\": [");
+        for (i, f) in self.asset_folders.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{}\"", json_escape(f));
+        }
+        let _ = writeln!(out, "],");
+
         let _ = write!(out, "  \"assets\": [");
         for (i, a) in self.assets.iter().enumerate() {
             if i > 0 {
@@ -708,11 +720,12 @@ impl QuarkProject {
             }
             let _ = write!(
                 out,
-                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"path\":\"{}\",\"notes\":\"{}\"}}",
+                "\n    {{\"id\":\"{}\",\"name\":\"{}\",\"category\":\"{}\",\"path\":\"{}\",\"folder\":\"{}\",\"notes\":\"{}\"}}",
                 json_escape(&a.id),
                 json_escape(&a.name),
                 json_escape(&a.category),
                 json_escape(&a.path),
+                json_escape(&a.folder),
                 json_escape(&a.notes)
             );
         }
@@ -1023,6 +1036,13 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
                 .collect();
         }
     }
+    if let Some(folders) = root.get("assetFolders").and_then(JsonValue::as_array) {
+        proj.asset_folders = folders
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(str::to_string)
+            .collect();
+    }
     if let Some(assets) = root.get("assets").and_then(JsonValue::as_array) {
         proj.assets = assets
             .iter()
@@ -1034,6 +1054,7 @@ fn parse_v1_project(root: &JsonValue) -> QuarkProject {
                 name: a.get_str("name").unwrap_or_default().to_string(),
                 category: a.get_str("category").unwrap_or("video").to_string(),
                 path: a.get_str("path").unwrap_or_default().to_string(),
+                folder: a.get_str("folder").unwrap_or_default().to_string(),
                 notes: a.get_str("notes").unwrap_or_default().to_string(),
             })
             .collect();
@@ -1157,6 +1178,13 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
             dvd_rom_dir: s.get_str("dvdRomDir").unwrap_or_default().to_string(),
         };
     }
+    if let Some(folders) = root.get("assetFolders").and_then(JsonValue::as_array) {
+        proj.asset_folders = folders
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(str::to_string)
+            .collect();
+    }
     if let Some(assets) = root.get("assets").and_then(JsonValue::as_array) {
         proj.assets = assets
             .iter()
@@ -1168,6 +1196,7 @@ fn parse_v2_project(root: &JsonValue) -> QuarkProject {
                 name: a.get_str("name").unwrap_or_default().to_string(),
                 category: a.get_str("category").unwrap_or("video").to_string(),
                 path: a.get_str("path").unwrap_or_default().to_string(),
+                folder: a.get_str("folder").unwrap_or_default().to_string(),
                 notes: a.get_str("notes").unwrap_or_default().to_string(),
             })
             .collect();

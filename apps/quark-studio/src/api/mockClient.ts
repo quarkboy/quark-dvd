@@ -269,11 +269,21 @@ export const mockClient: QuarkClient = {
 
   extractMenus: async () => ({ menus: [] }),
   readImageDataUrl: async () => "",
+  readAudioDataUrl: async () => "",
   scanAssetFolder: async () => [],
   writeScenePages: async () => {
     throw new Error("Create scene artwork in the desktop application.");
   },
   decodeChapterStill: async () => "",
+  decodeVideoFrame: async (_path, frameIndex) => ({
+    frameIndex,
+    gopIndex: 0,
+    totalFrames: 1,
+    fps: 29.97,
+    width: 720,
+    height: 480,
+    dataUrl: "",
+  }),
   decodeFlowStill: async () => "",
   decodeMpeg2Preview: async () => "",
   decodeSubtitlePreview: async () => null,

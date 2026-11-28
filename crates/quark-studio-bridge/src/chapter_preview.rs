@@ -7,6 +7,13 @@ use std::time::SystemTime;
 
 use crate::util::encode_base64;
 
+#[derive(Debug, Clone)]
+struct CachedFrame {
+    width: u32,
+    height: u32,
+    data_url: String,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ChapterIndex {
     source: Option<(PathBuf, u64, Option<SystemTime>)>,
@@ -18,6 +25,9 @@ pub(crate) struct ChapterIndex {
     repeat_fields: u64,
     starts: Vec<(u64, bool)>,
     gops: Vec<(Range<u64>, Range<u64>)>,
+    /// Small LRU cache of recently decoded GOPs (display-order frames) for smooth playback
+    /// and instant frame-by-frame stepping.
+    decoded_gops: Vec<(usize, Vec<CachedFrame>)>,
 }
 
 impl ChapterIndex {
@@ -173,6 +183,119 @@ impl ChapterIndex {
             encode_base64(&frame.to_bmp_bytes())
         ))
     }
+
+    fn read_span(file: &mut File, span: Range<u64>, out: &mut Vec<u8>) -> Result<(), String> {
+        let count = span.end.saturating_sub(span.start);
+        if count > 8 * 1024 * 1024 {
+            return Err("GOP exceeds the DVD preview size limit".into());
+        }
+        file.seek(SeekFrom::Start(span.start))
+            .map_err(|e| e.to_string())?;
+        file.take(count)
+            .read_to_end(out)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn decode_gop_cached(
+        &mut self,
+        file: &mut File,
+        gop_idx: usize,
+    ) -> Result<Vec<CachedFrame>, String> {
+        if let Some(pos) = self.decoded_gops.iter().position(|(g, _)| *g == gop_idx) {
+            let entry = self.decoded_gops.remove(pos);
+            let frames = entry.1.clone();
+            self.decoded_gops.push(entry);
+            return Ok(frames);
+        }
+
+        let (header, gop) = self
+            .gops
+            .get(gop_idx)
+            .cloned()
+            .ok_or_else(|| format!("No GOP {gop_idx} in video"))?;
+        let is_closed = self.starts.get(gop_idx).is_none_or(|(_, closed)| *closed);
+        let mut bytes = Vec::new();
+        let mut drop_prefix = 0usize;
+
+        if !is_closed && gop_idx > 0 {
+            // Open GOP: prepend the previous GOP so leading B-frames have valid forward anchors.
+            let (prev_hdr, prev_gop) = self.gops[gop_idx - 1].clone();
+            Self::read_span(file, prev_hdr, &mut bytes)?;
+            Self::read_span(file, prev_gop, &mut bytes)?;
+            if header != self.gops[gop_idx - 1].0 {
+                Self::read_span(file, header, &mut bytes)?;
+            }
+            Self::read_span(file, gop, &mut bytes)?;
+            drop_prefix = (self.starts[gop_idx].0.saturating_sub(self.starts[gop_idx - 1].0))
+                as usize;
+        } else {
+            Self::read_span(file, header, &mut bytes)?;
+            Self::read_span(file, gop, &mut bytes)?;
+        }
+
+        let decoded =
+            quark_es::mpeg2_decode::decode_mpeg2_frames(&bytes).map_err(|e| e.to_string())?;
+        let slice = if drop_prefix < decoded.len() {
+            &decoded[drop_prefix..]
+        } else {
+            &decoded[..]
+        };
+        let cached: Vec<CachedFrame> = slice
+            .iter()
+            .map(|f| CachedFrame {
+                width: f.width,
+                height: f.height,
+                data_url: format!("data:image/bmp;base64,{}", encode_base64(&f.to_bmp_bytes())),
+            })
+            .collect();
+        if cached.is_empty() {
+            return Err(format!("GOP {gop_idx} decoded to 0 frames"));
+        }
+
+        if self.decoded_gops.len() >= 3 {
+            self.decoded_gops.remove(0);
+        }
+        self.decoded_gops.push((gop_idx, cached.clone()));
+        Ok(cached)
+    }
+
+    /// Decodes an exact display-order frame (`frame_index`) from an MPEG-1/2 elementary stream,
+    /// using an in-memory 3-GOP cache for smooth playback and instant frame-by-frame advance.
+    pub(crate) fn decode_frame(&mut self, path: &Path, frame_index: usize) -> Result<String, String> {
+        let (mut file, len) = self.open(path)?;
+        self.scan(&mut file, len, usize::MAX)?;
+        if self.frames == 0 || self.starts.is_empty() {
+            return Err("The video contains no pictures.".into());
+        }
+        let clamped = (frame_index as u64).min(self.frames - 1);
+        let gop_idx = self
+            .starts
+            .partition_point(|(start, _)| *start <= clamped)
+            .saturating_sub(1);
+        let gop_start = self.starts[gop_idx].0;
+        let offset = (clamped - gop_start) as usize;
+        let frames = self.decode_gop_cached(&mut file, gop_idx)?;
+        let frame = &frames[offset.min(frames.len() - 1)];
+        let fps = match self.rate_code {
+            Some(1) => 24000.0 / 1001.0,
+            Some(2) => 24.0,
+            Some(3) => 25.0,
+            Some(5) => 30.0,
+            _ => 30000.0 / 1001.0,
+        };
+        let mut w = quark_json::JsonWriter::new();
+        w.object(|o| {
+            o.field("frameIndex", clamped);
+            o.field("gopIndex", gop_idx);
+            o.field("totalFrames", self.frames);
+            o.field("fps", fps);
+            o.field("width", frame.width);
+            o.field("height", frame.height);
+            o.field("dataUrl", frame.data_url.as_str());
+        });
+        Ok(w.finish())
+    }
 }
 
 #[cfg(test)]
@@ -211,5 +334,34 @@ mod tests {
         );
         assert!(index.preview(&path, n * 2).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn decode_frame_seeks_and_advances_across_gops() {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/01_feature_film_ntsc");
+        let mut project =
+            quark_project::QuarkProject::load(&source.join("project.quark.json")).unwrap();
+        project.resolve_paths(&source);
+        let path = Path::new(&project.titles[0].video_path);
+
+        let mut index = ChapterIndex::default();
+        let f0 = quark_json::parse_json(&index.decode_frame(path, 0).unwrap()).unwrap();
+        let total = f0.get_u64("totalFrames").unwrap() as usize;
+        assert!(total > 2, "template video should have multiple frames");
+        assert_eq!(f0.get_u64("frameIndex"), Some(0));
+        assert!(
+            f0.get_str("dataUrl")
+                .unwrap()
+                .starts_with("data:image/bmp;base64,")
+        );
+
+        // Advance to frame 1 (cached GOP hit) and seek to last frame (clamped)
+        let f1 = quark_json::parse_json(&index.decode_frame(path, 1).unwrap()).unwrap();
+        assert_eq!(f1.get_u64("frameIndex"), Some(1));
+
+        let flast =
+            quark_json::parse_json(&index.decode_frame(path, total + 50).unwrap()).unwrap();
+        assert_eq!(flast.get_u64("frameIndex"), Some((total - 1) as u64));
     }
 }

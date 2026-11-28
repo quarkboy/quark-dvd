@@ -123,7 +123,14 @@ export function normalizeProject(raw: unknown): QuarkProject {
       schemaVersion: 2,
       meta: { ...base.meta, ...(parsed.meta ?? {}) },
       settings: { ...base.settings, ...(parsed.settings ?? {}) },
-      assets: Array.isArray(parsed.assets) ? parsed.assets : [],
+      assetFolders: Array.isArray(parsed.assetFolders)
+        ? parsed.assetFolders.filter(
+            (f): f is string => typeof f === "string" && f.trim().length > 0
+          )
+        : [],
+      assets: Array.isArray(parsed.assets)
+        ? parsed.assets.map((a) => ({ ...a, folder: a.folder?.trim() || undefined }))
+        : [],
       scripts: Array.isArray(parsed.scripts) ? parsed.scripts : base.scripts,
       playbackRoutes: readPlaybackRoutes(parsed.playbackRoutes),
       links: Array.isArray(parsed.links) ? parsed.links : [],

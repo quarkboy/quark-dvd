@@ -207,6 +207,7 @@ export interface ProjectAsset {
   name: string;
   path: string;
   category: AssetCategory;
+  folder?: string;
   size: number;
   notes?: string;
   probe?: AssetProbe;
@@ -354,6 +355,7 @@ export interface QuarkProject {
     jacketPDir?: string;
     dvdRomDir?: string;
   };
+  assetFolders?: string[];
   assets: ProjectAsset[];
   scripts: NamedScript[];
   menus: ProjectMenu[];
@@ -527,6 +529,16 @@ export interface ChapterTimeline {
   starts: number[];
   totalFrames: number;
   fps: number;
+}
+
+export interface VideoFrameResult {
+  frameIndex: number;
+  gopIndex: number;
+  totalFrames: number;
+  fps: number;
+  width: number;
+  height: number;
+  dataUrl: string;
 }
 
 export interface SnapChaptersResult {

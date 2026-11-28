@@ -30,6 +30,7 @@ import type {
   SubtitlePreviewResult,
   VerifyReport,
   VerifyRuleMeta,
+  VideoFrameResult,
   VmSnapshot,
 } from "./types";
 
@@ -70,6 +71,7 @@ export interface QuarkClient {
   extractNavGraph(path: string): Promise<NavGraphData>;
   extractMenus(path: string): Promise<ExtractedMenusResult>;
   readImageDataUrl(path: string): Promise<string>;
+  readAudioDataUrl(path: string): Promise<string>;
   scanAssetFolder(path: string): Promise<ScannedAssetEntry[]>;
   writeScenePages(
     folder: string,
@@ -78,6 +80,7 @@ export interface QuarkClient {
     pages: string[]
   ): Promise<{ paths: string[]; sizes: number[] }>;
   decodeChapterStill(path: string, gopIndex: number): Promise<string>;
+  decodeVideoFrame(path: string, frameIndex: number): Promise<VideoFrameResult>;
   decodeFlowStill(
     discPath: string,
     domain: string,

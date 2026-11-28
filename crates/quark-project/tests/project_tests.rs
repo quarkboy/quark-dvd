@@ -21,6 +21,7 @@ fn project_v2_roundtrip_preserves_studio_metadata_and_builds_clean_dvd() {
         name: "Feature Video".to_string(),
         category: "video".to_string(),
         path: "/media/feature.m2v".to_string(),
+        folder: String::new(),
         notes: "2-pass VBR 6 Mbps".to_string(),
     });
     proj.scripts.push(NamedScript {

@@ -557,6 +557,24 @@ const COMMANDS: &[(&str, Handler)] = &[
         w.object(|o| o.field("dataUrl", url.as_str()));
         Ok(w.finish())
     }),
+    ("decode_video_frame", |req, state| {
+        let path = Path::new(req_str(req, "path")?);
+        let frame_idx = req.get_u64("frameIndex").unwrap_or(0) as usize;
+        let mut index = state
+            .chapters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        index
+            .decode_frame(path, frame_idx)
+            .map_err(BridgeError::from)
+    }),
+    ("read_audio_data_url", |req, _| {
+        let url = crate::assets::read_audio_data_url(Path::new(req_str(req, "path")?))
+            .map_err(BridgeError::from)?;
+        let mut w = JsonWriter::new();
+        w.object(|o| o.field("dataUrl", url.as_str()));
+        Ok(w.finish())
+    }),
     ("decode_mpeg2_preview", |req, _| {
         let idx = req.get_u64("iframeIndex").unwrap_or(0) as usize;
         let url = decode_mpeg2_preview_data_url(Path::new(req_str(req, "path")?), idx)

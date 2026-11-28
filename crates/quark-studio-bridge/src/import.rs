@@ -224,6 +224,7 @@ fn import_menu_domain(
                 name: format!("{domain} PGC {pgcn} video"),
                 category: "video".into(),
                 path: path.clone(),
+                folder: "Menus".into(),
                 notes: String::new(),
             });
             path
@@ -488,6 +489,7 @@ fn extract_project(
                     name: format!("VTS {vts_nr} Video"),
                     category: "video".to_string(),
                     path: rel.clone(),
+                    folder: format!("VTS {vts_nr}"),
                     notes: format!("Demuxed from {}", vob_names.join(", ")),
                 });
                 rel
@@ -512,6 +514,7 @@ fn extract_project(
                     ),
                     category: "audio".to_string(),
                     path: rel.clone(),
+                    folder: format!("VTS {vts_nr}"),
                     notes: format!("Language: {lang}"),
                 });
                 let a_attr = vts.vts_audio_attrs.get(idx);
@@ -552,6 +555,7 @@ fn extract_project(
                     name: format!("VTS {vts_nr} Subtitle {} (.sup)", idx + 1),
                     category: "subp".to_string(),
                     path: rel.clone(),
+                    folder: format!("VTS {vts_nr}"),
                     notes: format!("Language: {lang}"),
                 });
                 let s_code_ext = logical_slot
@@ -770,6 +774,15 @@ fn extract_project(
             permit_pan_scan: false,
             jacket_p_dir: String::new(),
             dvd_rom_dir: String::new(),
+        },
+        asset_folders: {
+            let mut folders = Vec::new();
+            for a in &assets {
+                if !a.folder.is_empty() && !folders.contains(&a.folder) {
+                    folders.push(a.folder.clone());
+                }
+            }
+            folders
         },
         assets,
         scripts: vec![NamedScript {

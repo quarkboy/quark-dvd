@@ -421,6 +421,22 @@ pub fn decode_mpeg2_preview_data_url(path: &Path, iframe_index: usize) -> Result
     Ok(format!("data:image/bmp;base64,{}", encode_base64(&bmp)))
 }
 
+/// Reads a WAV audio file (up to 64 MiB) as a `data:audio/wav;base64,...` URI for browser playback.
+pub fn read_audio_data_url(path: &Path) -> Result<String, String> {
+    let ext = ext_lower(path);
+    if ext != "wav" {
+        return Err(format!(
+            "Direct browser audio playback is supported for .wav masters (got .{ext})"
+        ));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("Audio preview is limited to WAV files up to 64 MiB".to_string());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(format!("data:audio/wav;base64,{}", encode_base64(&bytes)))
+}
+
 /// Decodes a subtitle event from a `.sup`, `.sst`, `.son`, or `.png`/`.bmp` asset and renders
 /// it with the supplied 16-entry `PGC_CLUT` (`0x00YYCbCr`) into a transparent RGBA PNG data URI.
 pub fn decode_subtitle_preview_json(

@@ -1,17 +1,35 @@
 import { newTrack, trackKey } from "../domain/titleTracks";
 import { PreparedTitleDialog } from "../components/PreparedTitleDialog";
+import { Mpeg2Player } from "../components/Mpeg2Player";
 import { isImagePath, basename } from "../domain/paths";
 import { assetUsage } from "../domain/assetUsage";
 import { useMemo, useEffect, useState } from "react";
 import {
   AssetCategory,
   AssetProbe,
+  DEFAULT_PGC_CLUT,
   ProjectAsset,
   QuarkProject,
+  SubtitlePreviewResult,
+  decodeSubtitlePreview,
   probeAsset,
+  readAudioDataUrl,
   readImageDataUrl,
   scanAssetFolder,
 } from "../api/quark";
+
+function isVideoPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith(".m2v") || lower.endsWith(".m1v") || lower.endsWith(".mpv");
+}
+
+function isSubPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".sup");
+}
+
+function isWavPath(path: string): boolean {
+  return path.toLowerCase().endsWith(".wav");
+}
 
 interface Props {
   visible: boolean;
@@ -100,9 +118,17 @@ export function AssetLibraryView({
 }: Props) {
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<"all" | AssetCategory>("all");
+  const [folderFilter, setFolderFilter] = useState<string>("__all__");
+  const [newFolderName, setNewFolderName] = useState("");
+  const [dragAssetId, setDragAssetId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, select] = useState("");
   const [thumb, setThumb] = useState("");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [audioErr, setAudioErr] = useState("");
+  const [subEventIdx, setSubEventIdx] = useState(0);
+  const [subPreview, setSubPreview] = useState<SubtitlePreviewResult | null>(null);
+  const [subErr, setSubErr] = useState("");
   const [probes, setProbes] = useState<Record<string, AssetProbe | null>>({});
   const usage = useMemo(() => assetUsage(project), [project.titles, project.menus]);
   const [status, setStatus] = useState<string | null>(null);
@@ -110,6 +136,14 @@ export function AssetLibraryView({
   const ti = project.titles.findIndex((t) => t.id === titleId);
   const mi = project.menus.findIndex((m) => m.id === menuId);
   const assets = project.assets ?? [];
+
+  const folders = useMemo(() => {
+    const set = new Set<string>(project.assetFolders ?? []);
+    for (const a of assets) {
+      if (a.folder?.trim()) set.add(a.folder.trim());
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [project.assetFolders, assets]);
 
   const probeFor = (a: ProjectAsset) => a.probe ?? probes[a.path];
   const format = (a: ProjectAsset) => {
@@ -120,28 +154,74 @@ export function AssetLibraryView({
           .join(" · ")
       : (a.path.split(".").pop()?.toUpperCase() ?? "");
   };
-  const visible = assets.filter(
-    (a) =>
+  const visible = assets.filter((a) => {
+    const folderMatch =
+      folderFilter === "__all__"
+        ? true
+        : folderFilter === "__unfiled__"
+          ? !a.folder?.trim()
+          : a.folder?.trim() === folderFilter;
+    return (
+      folderMatch &&
       (filter === "all" || a.category === filter) &&
-      [a.name, a.path, format(a), ...(usage.get(a.path) ?? [])].some((v) =>
+      [a.name, a.path, a.folder ?? "", format(a), ...(usage.get(a.path) ?? [])].some((v) =>
         v.toLowerCase().includes(query.toLowerCase().trim())
       )
-  );
+    );
+  });
   const selected = visible.find((a) => a.id === selectedId) ?? visible[0];
   const path = selected?.path;
   useEffect(() => {
     let live = true;
     setThumb("");
-    if (open && path && isImagePath(path))
+    setAudioUrl("");
+    setAudioErr("");
+    setSubEventIdx(0);
+    setSubPreview(null);
+    setSubErr("");
+    if (!open || !path) return;
+    if (isImagePath(path)) {
       readImageDataUrl(path)
         .then((url) => {
           if (live) setThumb(url);
         })
         .catch(() => {});
+    } else if (isWavPath(path)) {
+      readAudioDataUrl(path)
+        .then((url) => {
+          if (live) setAudioUrl(url);
+        })
+        .catch((e) => {
+          if (live) setAudioErr(String(e));
+        });
+    }
     return () => {
       live = false;
     };
   }, [open, path]);
+
+  useEffect(() => {
+    if (!open || !path || !isSubPath(path)) {
+      setSubPreview(null);
+      setSubErr("");
+      return;
+    }
+    let live = true;
+    setSubErr("");
+    decodeSubtitlePreview(path, subEventIdx, DEFAULT_PGC_CLUT)
+      .then((res) => {
+        if (live) setSubPreview(res);
+      })
+      .catch((e) => {
+        if (live) {
+          setSubPreview(null);
+          setSubErr(String(e));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, path, subEventIdx]);
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -175,6 +255,8 @@ export function AssetLibraryView({
         name: item.name || basename(item.path),
         path: item.path,
         category: guessCategoryFromPath(item.path),
+        folder:
+          folderFilter !== "__all__" && folderFilter !== "__unfiled__" ? folderFilter : undefined,
         size: item.size ?? probe?.bytes ?? 0,
         probe,
       });
@@ -214,6 +296,40 @@ export function AssetLibraryView({
       ...project,
       assets: assets.map((a) => (a.id === id ? { ...a, category } : a)),
     });
+  };
+
+  const moveAssetToFolder = (id: string, folder: string) => {
+    const clean = folder.trim() || undefined;
+    const nextFolders =
+      clean && !folders.includes(clean) ? [...folders, clean] : (project.assetFolders ?? folders);
+    onChangeProject({
+      ...project,
+      assetFolders: nextFolders,
+      assets: assets.map((a) => (a.id === id ? { ...a, folder: clean } : a)),
+    });
+  };
+
+  const createFolder = () => {
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    if (!folders.includes(clean)) {
+      onChangeProject({
+        ...project,
+        assetFolders: [...folders, clean],
+      });
+    }
+    setFolderFilter(clean);
+    setNewFolderName("");
+  };
+
+  const deleteFolder = (folderName: string) => {
+    onChangeProject({
+      ...project,
+      assetFolders: folders.filter((f) => f !== folderName),
+      assets: assets.map((a) => (a.folder === folderName ? { ...a, folder: undefined } : a)),
+    });
+    if (folderFilter === folderName) setFolderFilter("__all__");
+    setStatus(`Removed folder "${folderName}" (assets moved to Unfiled).`);
   };
 
   const removeAsset = (id: string) => {
@@ -297,6 +413,104 @@ export function AssetLibraryView({
       )}
       <div className="library-columns">
         <section className="card library-list">
+          {/* Folder Organizer Strip */}
+          <div
+            style={{
+              display: "flex",
+              gap: 6,
+              flexWrap: "wrap",
+              alignItems: "center",
+              paddingBottom: 8,
+              borderBottom: "1px solid var(--border)",
+              marginBottom: 8,
+            }}
+          >
+            <button
+              type="button"
+              className={folderFilter === "__all__" ? "primary" : "secondary"}
+              style={{ fontSize: 11, padding: "3px 8px" }}
+              onClick={() => setFolderFilter("__all__")}
+            >
+              All ({assets.length})
+            </button>
+            <button
+              type="button"
+              className={folderFilter === "__unfiled__" ? "primary" : "secondary"}
+              style={{ fontSize: 11, padding: "3px 8px" }}
+              title="Show unfiled assets (drop an asset here to remove it from a folder)"
+              onClick={() => setFolderFilter("__unfiled__")}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragAssetId) {
+                  moveAssetToFolder(dragAssetId, "");
+                  setDragAssetId(null);
+                }
+              }}
+            >
+              Unfiled ({assets.filter((a) => !a.folder?.trim()).length})
+            </button>
+            {folders.map((folderName) => {
+              const count = assets.filter((a) => a.folder?.trim() === folderName).length;
+              return (
+                <div
+                  key={folderName}
+                  style={{ display: "inline-flex", alignItems: "center", gap: 2 }}
+                >
+                  <button
+                    type="button"
+                    className={folderFilter === folderName ? "primary" : "secondary"}
+                    style={{ fontSize: 11, padding: "3px 8px" }}
+                    title={`Filter by folder "${folderName}" (drop an asset here to move it)`}
+                    onClick={() => setFolderFilter(folderName)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragAssetId) {
+                        moveAssetToFolder(dragAssetId, folderName);
+                        setDragAssetId(null);
+                      }
+                    }}
+                  >
+                    {folderName} ({count})
+                  </button>
+                  {folderFilter === folderName && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ fontSize: 10, padding: "2px 5px" }}
+                      title={`Delete folder "${folderName}" (assets stay in library as Unfiled)`}
+                      onClick={() => deleteFolder(folderName)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <div style={{ display: "inline-flex", gap: 4, marginLeft: "auto" }}>
+              <input
+                style={{ width: 130, fontSize: 11, padding: "3px 6px" }}
+                placeholder="New folder…"
+                title="Create a folder to organize assets into groups (e.g. Episodes, Extras, Menus)"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") createFolder();
+                }}
+              />
+              <button
+                type="button"
+                className="secondary"
+                style={{ fontSize: 11, padding: "3px 8px" }}
+                disabled={!newFolderName.trim()}
+                onClick={createFolder}
+              >
+                + Folder
+              </button>
+            </div>
+          </div>
+
           <div className="library-tools">
             <input
               type="search"
@@ -325,6 +539,7 @@ export function AssetLibraryView({
               <thead>
                 <tr>
                   <th>Name</th>
+                  <th>Folder</th>
                   <th>Format</th>
                   <th>Used by</th>
                   <th>Status</th>
@@ -336,6 +551,9 @@ export function AssetLibraryView({
                   return (
                     <tr
                       key={a.id}
+                      draggable
+                      onDragStart={() => setDragAssetId(a.id)}
+                      onDragEnd={() => setDragAssetId(null)}
                       data-current={a.id === selected?.id}
                       onClick={() => select(a.id)}
                     >
@@ -343,6 +561,9 @@ export function AssetLibraryView({
                         <button aria-pressed={a.id === selected?.id} onClick={() => select(a.id)}>
                           {a.name}
                         </button>
+                      </td>
+                      <td style={{ color: "var(--muted)", fontSize: 11 }}>
+                        {a.folder?.trim() || "—"}
                       </td>
                       <td>{format(a)}</td>
                       <td title={owners.join(", ")}>
@@ -371,27 +592,170 @@ export function AssetLibraryView({
             {(probeFor(selected)?.line21CcField1 || probeFor(selected)?.line21CcField2) && (
               <span>Line-21 closed captions</span>
             )}
-            {thumb && <img alt={selected.name} src={thumb} />}
+
+            {/* Rich Multi-Format Asset Preview */}
+            {isVideoPath(selected.path) && (
+              <Mpeg2Player
+                key={selected.path}
+                path={selected.path}
+                aspect={project.settings.aspect}
+                visible={open}
+                compact
+              />
+            )}
+
+            {isImagePath(selected.path) && thumb && (
+              <div
+                style={{
+                  background:
+                    "repeating-conic-gradient(#1f2735 0% 25%, #141a24 0% 50%) 50% / 16px 16px",
+                  borderRadius: 6,
+                  border: "1px solid var(--border-strong)",
+                  overflow: "hidden",
+                }}
+              >
+                <img
+                  alt={selected.name}
+                  src={thumb}
+                  style={{ width: "100%", maxHeight: 240, objectFit: "contain", display: "block" }}
+                />
+              </div>
+            )}
+
+            {isSubPath(selected.path) && (
+              <div style={{ display: "grid", gap: 6 }}>
+                <div
+                  style={{
+                    position: "relative",
+                    width: "100%",
+                    aspectRatio: project.settings.aspect === "16:9" ? "16 / 9" : "4 / 3",
+                    background:
+                      "repeating-conic-gradient(#1f2735 0% 25%, #141a24 0% 50%) 50% / 16px 16px",
+                    borderRadius: 6,
+                    border: "1px solid var(--border-strong)",
+                    overflow: "hidden",
+                  }}
+                >
+                  {subPreview ? (
+                    <img
+                      src={subPreview.pngDataUrl}
+                      alt={`Subtitle event ${subPreview.eventIndex + 1}`}
+                      style={{
+                        position: "absolute",
+                        left: `${(subPreview.x / 720) * 100}%`,
+                        top: `${(subPreview.y / (project.settings.standard === "PAL" ? 576 : 480)) * 100}%`,
+                        width: `${(subPreview.width / 720) * 100}%`,
+                        height: `${(subPreview.height / (project.settings.standard === "PAL" ? 576 : 480)) * 100}%`,
+                        imageRendering: "pixelated",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        display: "grid",
+                        placeItems: "center",
+                        color: "var(--muted)",
+                        fontSize: 11.5,
+                      }}
+                    >
+                      {subErr || "Decoding subtitle preview…"}
+                    </div>
+                  )}
+                </div>
+                {subPreview && (
+                  <div
+                    className="mono"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      fontSize: 11,
+                    }}
+                  >
+                    <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="secondary"
+                        style={{ padding: "2px 6px", fontSize: 11 }}
+                        disabled={subEventIdx <= 0}
+                        onClick={() => setSubEventIdx((i) => Math.max(0, i - 1))}
+                      >
+                        ◀
+                      </button>
+                      <span>
+                        #{subEventIdx + 1}/{subPreview.eventCount}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        style={{ padding: "2px 6px", fontSize: 11 }}
+                        disabled={subEventIdx + 1 >= subPreview.eventCount}
+                        onClick={() => setSubEventIdx((i) => i + 1)}
+                      >
+                        ▶
+                      </button>
+                    </div>
+                    <span style={{ color: "var(--muted)" }}>
+                      PTS {(subPreview.ptsMs / 1000).toFixed(2)}s · {subPreview.width}×
+                      {subPreview.height}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isWavPath(selected.path) && (
+              <div style={{ display: "grid", gap: 4 }}>
+                {audioUrl ? (
+                  <audio controls src={audioUrl} style={{ width: "100%", height: 34 }} />
+                ) : audioErr ? (
+                  <small style={{ color: "var(--muted)" }}>{audioErr}</small>
+                ) : (
+                  <small style={{ color: "var(--muted)" }}>Loading audio preview…</small>
+                )}
+              </div>
+            )}
+
             <code>{selected.path}</code>
             <p>
               <strong>Used by</strong>
               <br />
               {usage.get(selected.path)?.join(" · ") ?? "Unused"}
             </p>
-            <label>
-              Category
-              <select
-                title="Change how this asset is categorized in the library"
-                value={selected.category}
-                onChange={(e) => updateCategory(selected.id, e.target.value as AssetCategory)}
-              >
-                {Object.entries(CATEGORY_LABELS).map(([id, label]) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label>
+                Category
+                <select
+                  title="Change how this asset is categorized in the library"
+                  value={selected.category}
+                  onChange={(e) => updateCategory(selected.id, e.target.value as AssetCategory)}
+                >
+                  {Object.entries(CATEGORY_LABELS).map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Folder
+                <select
+                  title="Move this asset into an organizer folder (or Unfiled)"
+                  value={selected.folder?.trim() ?? ""}
+                  onChange={(e) => moveAssetToFolder(selected.id, e.target.value)}
+                >
+                  <option value="">Unfiled</option>
+                  {folders.map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             {titleRole && (
               <div className="assignment">
                 <label>

@@ -20,7 +20,7 @@ import {
   QuarkProject,
   cssHexToYcbcr,
   decodeDiscMenuPreview,
-  decodeMpeg2Preview,
+  decodeVideoFrame,
   extractMenus,
   readImageDataUrl,
   ycbcrToCssHex,
@@ -262,10 +262,26 @@ export function MenuDesignerView({
     dataUrls,
   ]);
 
+  const [menuFrame, setMenuFrame] = useState(0);
+  const [menuTotalFrames, setMenuTotalFrames] = useState(0);
+  const [menuFps, setMenuFps] = useState(30000 / 1001);
+  const [menuPlaying, setMenuPlaying] = useState(false);
+
   useEffect(() => {
+    setMenuPlaying(false);
+    setMenuFrame(0);
+    setMenuTotalFrames(0);
+  }, [activeProjMenu?.videoPath, activeDiscMenu?.id]);
+
+  useEffect(() => {
+    if (!visible) setMenuPlaying(false);
+  }, [visible]);
+
+  useEffect(() => {
+    if (menuPlaying) return;
     let current = true;
-    setMpeg2BgUrl("");
     if (activeDiscMenu) {
+      setMpeg2BgUrl("");
       decodeDiscMenuPreview(
         discPath,
         activeDiscMenu.vts,
@@ -277,16 +293,62 @@ export function MenuDesignerView({
         })
         .catch(() => {});
     } else if (activeProjMenu?.videoPath) {
-      decodeMpeg2Preview(activeProjMenu.videoPath, 0)
-        .then((url) => {
-          if (current && url) setMpeg2BgUrl(url);
+      decodeVideoFrame(activeProjMenu.videoPath, menuFrame)
+        .then((res) => {
+          if (!current) return;
+          if (res.dataUrl) setMpeg2BgUrl(res.dataUrl);
+          setMenuTotalFrames(res.totalFrames);
+          setMenuFps(res.fps);
         })
         .catch(() => {});
+    } else {
+      setMpeg2BgUrl("");
     }
     return () => {
       current = false;
     };
-  }, [discPath, activeDiscMenu, activeProjMenu?.videoPath, activeProjMenu?.backgroundImagePath]);
+  }, [
+    discPath,
+    activeDiscMenu,
+    activeProjMenu?.videoPath,
+    activeProjMenu?.backgroundImagePath,
+    menuFrame,
+    menuPlaying,
+  ]);
+
+  useEffect(() => {
+    const vpath = activeProjMenu?.videoPath;
+    if (!menuPlaying || !visible || activeDiscMenu || !vpath) return;
+    let live = true;
+    let timerId: number | undefined;
+    let cur = menuFrame;
+    const tick = async () => {
+      if (!live) return;
+      const t0 = performance.now();
+      try {
+        const res = await decodeVideoFrame(vpath, cur);
+        if (!live) return;
+        if (res.dataUrl) setMpeg2BgUrl(res.dataUrl);
+        setMenuTotalFrames(res.totalFrames);
+        setMenuFps(res.fps);
+        const next = res.frameIndex + 1 >= res.totalFrames ? 0 : res.frameIndex + 1;
+        cur = next;
+        setMenuFrame(next);
+        const delay = Math.max(
+          4,
+          Math.round(1000 / Math.max(1, res.fps) - (performance.now() - t0))
+        );
+        timerId = window.setTimeout(() => void tick(), delay);
+      } catch {
+        if (live) setMenuPlaying(false);
+      }
+    };
+    void tick();
+    return () => {
+      live = false;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [menuPlaying, visible, activeDiscMenu, activeProjMenu?.videoPath]);
 
   // Keyboard support in Live Remote Preview mode
   useEffect(() => {
@@ -1133,6 +1195,78 @@ export function MenuDesignerView({
                 </g>
               )}
             </svg>
+
+            {!activeDiscMenu &&
+              activeProjMenu?.videoPath &&
+              !activeProjMenu.backgroundImagePath &&
+              menuTotalFrames > 1 && (
+                <div
+                  className="mono"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flexWrap: "wrap",
+                    padding: "6px 8px",
+                    background: "var(--bg-0)",
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    fontSize: 11,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={menuPlaying ? "primary" : "secondary"}
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    title="Play or pause motion menu MPEG-2 background"
+                    onClick={() => setMenuPlaying((p) => !p)}
+                  >
+                    {menuPlaying ? "⏸ Pause" : "▶ Play"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    style={{ padding: "2px 6px", fontSize: 11 }}
+                    disabled={menuFrame <= 0}
+                    title="Step back 1 frame in the motion menu video"
+                    onClick={() => {
+                      setMenuPlaying(false);
+                      setMenuFrame((f) => Math.max(0, f - 1));
+                    }}
+                  >
+                    ◀ 1f
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    style={{ padding: "2px 6px", fontSize: 11 }}
+                    disabled={menuFrame >= menuTotalFrames - 1}
+                    title="Step forward 1 frame in the motion menu video"
+                    onClick={() => {
+                      setMenuPlaying(false);
+                      setMenuFrame((f) => Math.min(menuTotalFrames - 1, f + 1));
+                    }}
+                  >
+                    1f ▶
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Scrub motion menu video"
+                    title="Scrub to any frame in the motion menu video"
+                    min={0}
+                    max={menuTotalFrames - 1}
+                    value={Math.min(menuFrame, menuTotalFrames - 1)}
+                    onChange={(e) => {
+                      setMenuPlaying(false);
+                      setMenuFrame(Number(e.target.value));
+                    }}
+                    style={{ flex: 1, minWidth: 120 }}
+                  />
+                  <span style={{ color: "var(--muted)" }}>
+                    Frame {menuFrame + 1}/{menuTotalFrames} ({menuFps.toFixed(2)} fps)
+                  </span>
+                </div>
+              )}
 
             {canvasMode === "design" && (
               <div className="canvas-selection">
