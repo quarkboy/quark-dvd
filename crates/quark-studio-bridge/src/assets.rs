@@ -536,6 +536,62 @@ pub fn decode_subtitle_preview_json(
     Ok(w.finish())
 }
 
+/// Returns the display timing list (`startMs`, `endMs`) for every cue in a `.sup`, `.sst`, or `.son` track
+/// so the video player can dynamically show, switch, and hide subtitles during playback.
+pub fn subtitle_timeline_json(sub_path: &Path) -> Result<String, String> {
+    let ext = ext_lower(sub_path);
+    let mut intervals: Vec<(usize, u64, u64)> = Vec::new();
+
+    if ext == "sup" {
+        let bytes = fs::read(sub_path).map_err(|e| format!("read {}: {e}", sub_path.display()))?;
+        let events =
+            quark_es::spu::parse_sup_stream(&bytes).map_err(|e| format!("parse .sup: {e}"))?;
+        for (i, ev) in events.iter().enumerate() {
+            let (start_delay, stop_delay) = quark_es::spu::spu_display_window_ticks(&ev.packet);
+            let start_ticks = ev.pts_90khz.saturating_add(start_delay);
+            let end_ticks = if let Some(stop) = stop_delay {
+                ev.pts_90khz.saturating_add(stop)
+            } else if let Some(next_ev) = events.get(i + 1) {
+                next_ev.pts_90khz
+            } else {
+                start_ticks.saturating_add(450_000)
+            };
+            let start_ms = start_ticks.div_ceil(90);
+            let end_ms = end_ticks.max(start_ticks.saturating_add(90)).div_ceil(90);
+            intervals.push((i, start_ms, end_ms));
+        }
+    } else if ext == "sst" || ext == "son" {
+        let text = fs::read_to_string(sub_path)
+            .map_err(|e| format!("read {}: {e}", sub_path.display()))?;
+        let script = quark_es::sub_scripts::parse_subtitle_script(&text, VideoStandard::Ntsc)
+            .map_err(|e| format!("parse subtitle script: {e}"))?;
+        for (i, entry) in script.entries.iter().enumerate() {
+            let start_ms = entry.start_pts_90khz.div_ceil(90);
+            let end_ms = entry
+                .start_pts_90khz
+                .saturating_add(u64::from(entry.duration_ticks.max(90)))
+                .div_ceil(90);
+            intervals.push((i, start_ms, end_ms));
+        }
+    } else {
+        intervals.push((0, 0, u64::from(u32::MAX)));
+    }
+
+    let mut w = JsonWriter::new();
+    w.object(|o| {
+        o.field_array("events", |a| {
+            for (idx, start_ms, end_ms) in intervals {
+                a.elem_object(|e| {
+                    e.field("index", idx);
+                    e.field("startMs", start_ms);
+                    e.field("endMs", end_ms);
+                });
+            }
+        });
+    });
+    Ok(w.finish())
+}
+
 /// Snaps `CellTimes.txt` frame numbers (or `HH:MM:SS:FF` timecodes) to exact MPEG-2 GOP I-frames.
 pub fn snap_chapters_json(
     video_path: &Path,

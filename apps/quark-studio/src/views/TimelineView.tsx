@@ -19,9 +19,11 @@ import {
   ProjectTitle,
   QuarkProject,
   SubtitlePreviewResult,
+  type SubtitleTimelineEvent,
   cssHexToYcbcr,
   decodeSubtitlePreview,
   probeAsset,
+  subtitleTimeline,
   ycbcrToCssHex,
 } from "../api/quark";
 
@@ -93,6 +95,8 @@ export function TimelineView({
 
   const [selectedSubTrackIdx, setSelectedSubTrackIdx] = useState<number>(0);
   const [subEventIdx, setSubEventIdx] = useState<number>(0);
+  const [displaySubIdx, setDisplaySubIdx] = useState<number | null>(0);
+  const [subTimeline, setSubTimeline] = useState<SubtitleTimelineEvent[]>([]);
   const [showSubOverlay, setShowSubOverlay] = useState<boolean>(true);
   const [subPreview, setSubPreview] = useState<SubtitlePreviewResult | null>(null);
   const [subError, setSubError] = useState<string | null>(null);
@@ -143,17 +147,54 @@ export function TimelineView({
     setSubEventIdx(0);
   }, [activeTitle?.id]);
 
-  // Decode Subtitle SPU preview with live Title PGC_CLUT
+  // Load subtitle event display windows (startMs..endMs) so playback shows/switches/hides cues live
   useEffect(() => {
     const spath = activeSubTrack?.path?.trim() ?? "";
-    if (!visible || section !== "tracks" || !spath || !showSubOverlay) {
+    if (!visible || section !== "tracks" || !spath) {
+      setSubTimeline([]);
+      return;
+    }
+    let cancelled = false;
+    subtitleTimeline(spath)
+      .then((events) => {
+        if (cancelled) return;
+        setSubTimeline(events);
+        if (events.length > 0 && showSubOverlay && source) {
+          const first = events[0];
+          setSubEventIdx(first.index);
+          setDisplaySubIdx(first.index);
+          const fps = index?.fps ?? (project.settings.standard === "PAL" ? 25 : 30000 / 1001);
+          requestSeek({ frame: Math.round(((first.startMs + 20) / 1000) * fps) });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSubTimeline([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeSubTrack?.path,
+    visible,
+    section,
+    source,
+    index?.fps,
+    project.settings.standard,
+    showSubOverlay,
+    requestSeek,
+  ]);
+
+  // Decode Subtitle SPU preview with live Title PGC_CLUT for the currently active cue
+  useEffect(() => {
+    const spath = activeSubTrack?.path?.trim() ?? "";
+    if (!visible || section !== "tracks" || !spath || !showSubOverlay || displaySubIdx === null) {
       setSubPreview(null);
       setSubError(null);
       return;
     }
     let cancelled = false;
     setSubError(null);
-    decodeSubtitlePreview(spath, subEventIdx, titleClut)
+    decodeSubtitlePreview(spath, displaySubIdx, titleClut)
       .then((res) => {
         if (!cancelled) setSubPreview(res);
       })
@@ -166,25 +207,22 @@ export function TimelineView({
     return () => {
       cancelled = true;
     };
-  }, [activeSubTrack?.path, subEventIdx, showSubOverlay, titleClut, visible, section]);
+  }, [activeSubTrack?.path, displaySubIdx, showSubOverlay, titleClut, visible, section]);
 
-  // Seek the MPEG-2 player to the exact frame where the active subtitle event appears
-  useEffect(() => {
-    if (!visible || section !== "tracks" || !showSubOverlay || !source) return;
-    if (subPreview?.ptsMs === undefined) return;
-    const fps = index?.fps ?? (project.settings.standard === "PAL" ? 25 : 30000 / 1001);
-    requestSeek({ frame: Math.round((subPreview.ptsMs / 1000) * fps) });
-  }, [
-    visible,
-    section,
-    showSubOverlay,
-    source,
-    index?.fps,
-    project.settings.standard,
-    subPreview?.ptsMs,
-    subPreview?.eventIndex,
-    requestSeek,
-  ]);
+  const jumpToSubEvent = useCallback(
+    (nextIdx: number) => {
+      const maxIdx = subTimeline.length > 0 ? subTimeline.length - 1 : Math.max(0, nextIdx);
+      const clamped = Math.max(0, Math.min(maxIdx, nextIdx));
+      setSubEventIdx(clamped);
+      setDisplaySubIdx(clamped);
+      const ev = subTimeline[clamped];
+      if (ev && source) {
+        const fps = index?.fps ?? (project.settings.standard === "PAL" ? 25 : 30000 / 1001);
+        requestSeek({ frame: Math.round(((ev.startMs + 20) / 1000) * fps) });
+      }
+    },
+    [subTimeline, source, index?.fps, project.settings.standard, requestSeek]
+  );
 
   const patchTitle = (id: string, partial: Partial<ProjectTitle>) =>
     onChangeProject({
@@ -949,7 +987,19 @@ export function TimelineView({
                 seekRequest={seekRequest}
                 showSafeGuides
                 emptyMessage="Select a Title .m2v Video Stream to Play and Scrub Frames"
-                onPositionChange={(pos) => setPreviewGop(pos.gopIndex)}
+                onPositionChange={(pos) => {
+                  setPreviewGop(pos.gopIndex);
+                  if (section === "tracks" && showSubOverlay && subTimeline.length > 0) {
+                    const ms = (pos.frameIndex / Math.max(1, pos.fps)) * 1000;
+                    const match = subTimeline.find((ev) => ms >= ev.startMs && ms < ev.endMs);
+                    if (match) {
+                      setDisplaySubIdx(match.index);
+                      setSubEventIdx(match.index);
+                    } else {
+                      setDisplaySubIdx(null);
+                    }
+                  }
+                }}
                 onFrameReady={setExactFrame}
                 overlay={
                   section === "tracks" && showSubOverlay && subPreview ? (
@@ -1045,19 +1095,29 @@ export function TimelineView({
                           className="secondary"
                           style={{ padding: "2px 6px", fontSize: 11 }}
                           disabled={subEventIdx <= 0}
-                          onClick={() => setSubEventIdx((i) => Math.max(0, i - 1))}
+                          onClick={() => jumpToSubEvent(subEventIdx - 1)}
                         >
                           ◀
                         </button>
                         <span style={{ fontSize: 11, color: "var(--muted)" }}>
                           #{subEventIdx + 1}
-                          {subPreview ? `/${subPreview.eventCount}` : ""}
+                          {subTimeline.length > 0
+                            ? `/${subTimeline.length}`
+                            : subPreview
+                              ? `/${subPreview.eventCount}`
+                              : ""}
                         </span>
                         <button
                           className="secondary"
                           style={{ padding: "2px 6px", fontSize: 11 }}
-                          disabled={subPreview ? subEventIdx + 1 >= subPreview.eventCount : false}
-                          onClick={() => setSubEventIdx((i) => i + 1)}
+                          disabled={
+                            subTimeline.length > 0
+                              ? subEventIdx + 1 >= subTimeline.length
+                              : subPreview
+                                ? subEventIdx + 1 >= subPreview.eventCount
+                                : false
+                          }
+                          onClick={() => jumpToSubEvent(subEventIdx + 1)}
                         >
                           ▶
                         </button>

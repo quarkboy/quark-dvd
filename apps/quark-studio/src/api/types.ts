@@ -576,6 +576,12 @@ export interface SubtitlePreviewResult {
   pngDataUrl: string;
 }
 
+export interface SubtitleTimelineEvent {
+  index: number;
+  startMs: number;
+  endMs: number;
+}
+
 export interface QuantMatrixPresetDef {
   id: string;
   label: string;

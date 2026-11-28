@@ -28,6 +28,7 @@ import type {
   ScannedAssetEntry,
   SnapChaptersResult,
   SubtitlePreviewResult,
+  SubtitleTimelineEvent,
   VerifyReport,
   VerifyRuleMeta,
   VideoFrameResult,
@@ -94,6 +95,7 @@ export interface QuarkClient {
     eventIndex: number,
     clut: number[]
   ): Promise<SubtitlePreviewResult | null>;
+  subtitleTimeline(subPath: string): Promise<SubtitleTimelineEvent[]>;
   decodeDiscMenuPreview(
     discPath: string,
     vtsNr: number,

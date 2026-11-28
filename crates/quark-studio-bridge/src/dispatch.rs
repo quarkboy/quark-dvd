@@ -629,6 +629,10 @@ const COMMANDS: &[(&str, Handler)] = &[
         decode_subtitle_preview_json(Path::new(req_str(req, "subPath")?), idx, &clut)
             .map_err(BridgeError::from)
     }),
+    ("subtitle_timeline", |req, _| {
+        crate::assets::subtitle_timeline_json(Path::new(req_str(req, "subPath")?))
+            .map_err(BridgeError::from)
+    }),
     ("chapter_timeline", |req, state| {
         state
             .chapters

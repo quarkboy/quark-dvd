@@ -287,6 +287,7 @@ export const mockClient: QuarkClient = {
   decodeFlowStill: async () => "",
   decodeMpeg2Preview: async () => "",
   decodeSubtitlePreview: async () => null,
+  subtitleTimeline: async () => [],
   decodeDiscMenuPreview: async () => "",
   chapterTimeline: async () => {
     throw new Error("Open the desktop app to index title video.");

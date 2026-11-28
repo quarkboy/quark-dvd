@@ -801,8 +801,56 @@ pub fn decode_spu_packet(packet: &[u8]) -> EsResult<DecodedSpu> {
 }
 
 /// Evaluate the DVD display-control chain at a 90 kHz tick offset from the packet PTS.
+/// Decodes an SPU packet at `elapsed` 90 kHz ticks after the packet's PTS,
+/// returning `Ok(None)` if the subpicture is hidden at that time.
 pub fn decode_spu_at(packet: &[u8], elapsed: u64) -> EsResult<Option<DecodedSpu>> {
     decode_snapshot(packet, Some(elapsed))
+}
+
+/// Returns `(start_delay_ticks, stop_delay_ticks)` relative to an SPU packet's PTS
+/// by walking its DCSQ command chain (`STA_DSP` / `FSTA_DSP` and `STP_DSP`).
+#[must_use]
+pub fn spu_display_window_ticks(packet: &[u8]) -> (u64, Option<u64>) {
+    let word = |i: usize| u16::from_be_bytes([packet[i], packet[i + 1]]);
+    if packet.len() < 8 || usize::from(word(0)) != packet.len() {
+        return (0, None);
+    }
+    let mut pos = usize::from(word(2));
+    let mut visited = std::collections::BTreeSet::new();
+    let mut start_delay: Option<u64> = None;
+    let mut stop_delay: Option<u64> = None;
+
+    while pos >= 4 && pos + 4 < packet.len() && visited.insert(pos) {
+        let date = u64::from(word(pos)) * 1024;
+        let next = usize::from(word(pos + 2));
+        let end = if next > pos && next <= packet.len() {
+            next
+        } else {
+            packet.len()
+        };
+        if end > pos + 4 {
+            let mut r = quark_spec::io::Reader::new(&packet[pos + 4..end]);
+            if let Ok(cmds) = quark_spec::spu::parse_dcsq_commands(&mut r) {
+                for cmd in cmds {
+                    match cmd {
+                        SpuCommand::ForceStartDisplay | SpuCommand::StartDisplay => {
+                            start_delay.get_or_insert(date);
+                        }
+                        SpuCommand::StopDisplay => {
+                            stop_delay.get_or_insert(date);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if next == pos || next < 4 || next + 4 >= packet.len() {
+            break;
+        }
+        pos = next;
+    }
+
+    (start_delay.unwrap_or(0), stop_delay)
 }
 
 fn decode_snapshot(packet: &[u8], elapsed: Option<u64>) -> EsResult<Option<DecodedSpu>> {

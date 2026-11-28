@@ -24,6 +24,7 @@ import type {
   ScannedAssetEntry,
   SnapChaptersResult,
   SubtitlePreviewResult,
+  SubtitleTimelineEvent,
   VerifyReport,
   VerifyRuleMeta,
   VmSnapshot,
@@ -181,6 +182,14 @@ export const tauriClient: QuarkClient = {
       eventIndex,
       clut,
     });
+  },
+
+  subtitleTimeline: async (subPath) => {
+    if (!subPath.trim()) return [];
+    const { events } = await callBridge<{ events: SubtitleTimelineEvent[] }>("subtitle_timeline", {
+      subPath,
+    });
+    return events;
   },
 
   decodeDiscMenuPreview: async (discPath, vtsNr, vobId, cellId) => {

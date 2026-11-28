@@ -45,6 +45,7 @@ export const decodeChapterStill = quark.decodeChapterStill;
 export const decodeVideoFrame = quark.decodeVideoFrame;
 export const decodeMpeg2Preview = quark.decodeMpeg2Preview;
 export const decodeSubtitlePreview = quark.decodeSubtitlePreview;
+export const subtitleTimeline = quark.subtitleTimeline;
 export const decodeDiscMenuPreview = quark.decodeDiscMenuPreview;
 export const snapChapters = quark.snapChapters;
 export const planLayerBreak = quark.planLayerBreak;
