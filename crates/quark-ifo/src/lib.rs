@@ -925,16 +925,17 @@ pub fn compile_disc_with_progress(
     let mut any_parental = spec.parental_country.is_some();
     for (vts_idx, vts) in compiled_vts_list.iter().enumerate() {
         for (tt_idx, &nr_of_ptts) in vts.title_chapter_counts.iter().enumerate() {
-            let level = spec
+            let title_spec = spec
                 .title_sets
                 .get(vts_idx)
-                .and_then(|vs| vs.titles.get(tt_idx))
-                .map_or(0, |t| t.parental_level);
+                .and_then(|vs| vs.titles.get(tt_idx));
+            let level = title_spec.map_or(0, |t| t.parental_level);
+            let is_random_or_shuffle = title_spec.is_some_and(|t| t.pg_playback_mode != 0);
             if level > 0 {
                 any_parental = true;
             }
             titles.push(TitleInfo {
-                playback_type: 0x3C,
+                playback_type: if is_random_or_shuffle { 0x7C } else { 0x3C },
                 nr_of_angles: 1,
                 nr_of_ptts,
                 parental_id: if level > 0 {
