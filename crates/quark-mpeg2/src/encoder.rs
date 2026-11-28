@@ -2516,7 +2516,7 @@ fn encode_slice_row(
         // Perceptual Adaptive Quantization (spatial LumGain + MB-Tree temporal dependency)
         let anime_mode = cfg.tune == EncodeTune::Anime;
         let temporal_mult = mb_q_mult.map_or(1.0f64, |m| f64::from(m[mb_y * mb_w + mb_x]));
-        let target_q_code = if cfg.aq_strength > 0.01 || (temporal_mult - 1.0).abs() > 1e-4 {
+        let mut target_q_code = if cfg.aq_strength > 0.01 || (temporal_mult - 1.0).abs() > 1e-4 {
             compute_aq_q_code(
                 &src_y,
                 base_q_code,
@@ -2528,7 +2528,7 @@ fn encode_slice_row(
         } else {
             base_q_code.clamp(1, 31)
         };
-        let q_scale = NON_LINEAR_QSCALE[target_q_code];
+        let mut q_scale = NON_LINEAR_QSCALE[target_q_code];
 
         if pic.pic_type == 1 {
             // I-picture: always Intra
@@ -2582,8 +2582,10 @@ fn encode_slice_row(
             let rf = fwd_ref.expect("P-picture requires forward reference");
             let sp_fwd = single_row_mv_seeds(pmv_fwd[0]);
             let t_me = do_prof.then(Instant::now);
-            let (mv_f, frame_satd) = motion_estimate_mb(
+            let (mut mv_f, frame_satd) = motion_estimate_mb(
                 &src_y,
+                &src_cb,
+                &src_cr,
                 rf,
                 mx,
                 my,
@@ -2672,7 +2674,21 @@ fn encode_slice_row(
                     }
                 });
             let need_intra_rdo = cfg.trellis && intra_cost * 10 < inter_satd * 12;
-            let mut best_inter_rd = if alt_close || need_intra_rdo {
+            let check_p_skip_rd =
+                cfg.trellis && !use_field_mc && !is_slice_edge && (mv_f != [0, 0] || cbp != 0);
+            let check_q_rd = cfg.trellis
+                && cbp != 0
+                && target_q_code != cur_q_code
+                && target_q_code.abs_diff(cur_q_code) <= 2;
+            let q_hdr_bits = |qc: usize, cbp_val: u8| -> u32 {
+                if cbp_val != 0 && qc != cur_q_code {
+                    6
+                } else {
+                    0
+                }
+            };
+            let mut best_inter_rd = if alt_close || need_intra_rdo || check_p_skip_rd || check_q_rd
+            {
                 let mv_bits = if use_field_mc {
                     let fc = field_cand.as_ref().unwrap();
                     mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
@@ -2694,7 +2710,7 @@ fn encode_slice_row(
                     &qblocks,
                     &recon_blocks,
                     field_dct,
-                    mv_bits,
+                    mv_bits + q_hdr_bits(target_q_code, cbp),
                     q_scale,
                     cfg.psy_trellis,
                 )
@@ -2746,7 +2762,7 @@ fn encode_slice_row(
                     &aqb,
                     &arb,
                     afd,
-                    alt_bits,
+                    alt_bits + q_hdr_bits(target_q_code, acbp),
                     q_scale,
                     cfg.psy_trellis,
                 );
@@ -2760,6 +2776,97 @@ fn encode_slice_row(
                     qblocks = aqb;
                     recon_blocks = arb;
                     best_inter_rd = alt_rd;
+                }
+            }
+
+            // Per-MB mquant header-cost RD check: if keeping cur_q_code (0 header bits)
+            // beats target_q_code (+6 header bits) under the same Lagrangian multiplier, keep cur_q_code.
+            if cfg.trellis
+                && cbp != 0
+                && target_q_code != cur_q_code
+                && target_q_code.abs_diff(cur_q_code) <= 2
+            {
+                let cur_qs = NON_LINEAR_QSCALE[cur_q_code];
+                let (qcbp, qqb, qrb) = quantize_inter_mb(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &pred_y,
+                    &pred_cb,
+                    &pred_cr,
+                    non_intra_qm,
+                    scan,
+                    cur_qs,
+                    field_dct,
+                    true,
+                    cfg.psy_trellis,
+                    None,
+                );
+                let mv_bits = if use_field_mc {
+                    let fc = field_cand.as_ref().unwrap();
+                    mv_pair_bits(fc.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                        + mv_pair_bits(fc.mv_bot, pmv_fwd[1], f_codes.fwd, true)
+                        + 4
+                } else if qcbp == 0 && mv_f == [0, 0] && !is_slice_edge {
+                    0
+                } else {
+                    mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false) + 2
+                };
+                let keep_q_rd = inter_mb_rd_cost(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &pred_y,
+                    &pred_cb,
+                    &pred_cr,
+                    qcbp,
+                    &qqb,
+                    &qrb,
+                    field_dct,
+                    mv_bits,
+                    q_scale,
+                    cfg.psy_trellis,
+                );
+                if keep_q_rd < best_inter_rd {
+                    target_q_code = cur_q_code;
+                    q_scale = cur_qs;
+                    cbp = qcbp;
+                    qblocks = qqb;
+                    recon_blocks = qrb;
+                    best_inter_rd = keep_q_rd;
+                }
+            }
+
+            // Full-RD P-Skip check: evaluate zero-MV, zero-CBP skip (0 bits!) with full Y+Cb+Cr SSE.
+            if cfg.trellis && !use_field_mc && !is_slice_edge && (mv_f != [0, 0] || cbp != 0) {
+                let (zy, zcb, zcr) = mc_fetch_frame_mb(rf, mx, my, [0, 0]);
+                let empty_qb = [[0i32; 64]; 6];
+                let empty_rb = [[0i16; 64]; 6];
+                let skip_rd = inter_mb_rd_cost(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &zy,
+                    &zcb,
+                    &zcr,
+                    0,
+                    &empty_qb,
+                    &empty_rb,
+                    false,
+                    0,
+                    q_scale,
+                    cfg.psy_trellis,
+                );
+                if skip_rd < best_inter_rd {
+                    mv_f = [0, 0];
+                    pred_y = zy;
+                    pred_cb = zcb;
+                    pred_cr = zcr;
+                    field_dct = false;
+                    cbp = 0;
+                    qblocks = empty_qb;
+                    recon_blocks = empty_rb;
+                    best_inter_rd = skip_rd;
                 }
             }
 
@@ -2912,6 +3019,8 @@ fn encode_slice_row(
             let t_me = do_prof.then(Instant::now);
             let (mv_f, _sad_f) = motion_estimate_mb(
                 &src_y,
+                &src_cb,
+                &src_cr,
                 rf,
                 mx,
                 my,
@@ -2926,6 +3035,8 @@ fn encode_slice_row(
             );
             let (mv_b, _sad_b) = motion_estimate_mb(
                 &src_y,
+                &src_cb,
+                &src_cr,
                 rb,
                 mx,
                 my,
@@ -2999,21 +3110,34 @@ fn encode_slice_row(
 
             let intra_cost = mb_intra_satd(&src_y);
 
-            // Pick best Frame-MC inter mode
+            // Pick best Frame-MC inter mode by SATD first
+            let bi_mv_changed = bi_mv_f != mv_f || bi_mv_b != mv_b;
+            let bi_bits_f = if bi_mv_changed {
+                mv_pair_bits(bi_mv_f, pmv_fwd[0], f_codes.fwd, false)
+            } else {
+                bits_f
+            };
+            let bi_bits_b = if bi_mv_changed {
+                mv_pair_bits(bi_mv_b, pmv_bwd[0], f_codes.bwd, false)
+            } else {
+                bits_b
+            };
+            if bi_mv_changed {
+                let (rfy, rfcb, rfcr) = mc_fetch_frame_mb(rf, mx, my, bi_mv_f);
+                let (rby, rbcb, rbcr) = mc_fetch_frame_mb(rb, mx, my, bi_mv_b);
+                let (by, bcb, bcr) = avg_mb(&rfy, &rfcb, &rfcr, &rby, &rbcb, &rbcr);
+                pred_bi_y = by;
+                pred_bi_cb = bcb;
+                pred_bi_cr = bcr;
+            }
+            let fwd_mv_f = mv_f;
+            let bwd_mv_b = mv_b;
             let (mut use_f, mut use_b, mut best_inter_cost, mut pred_y, mut pred_cb, mut pred_cr) =
                 if satd_bi <= satd_f && satd_bi <= satd_b {
-                    if bi_mv_f != mv_f || bi_mv_b != mv_b {
-                        mv_f = bi_mv_f;
-                        mv_b = bi_mv_b;
-                        bits_f = mv_pair_bits(mv_f, pmv_fwd[0], f_codes.fwd, false);
-                        bits_b = mv_pair_bits(mv_b, pmv_bwd[0], f_codes.bwd, false);
-                        let (rfy, rfcb, rfcr) = mc_fetch_frame_mb(rf, mx, my, mv_f);
-                        let (rby, rbcb, rbcr) = mc_fetch_frame_mb(rb, mx, my, mv_b);
-                        let (by, bcb, bcr) = avg_mb(&rfy, &rfcb, &rfcr, &rby, &rbcb, &rbcr);
-                        pred_bi_y = by;
-                        pred_bi_cb = bcb;
-                        pred_bi_cr = bcr;
-                    }
+                    mv_f = bi_mv_f;
+                    mv_b = bi_mv_b;
+                    bits_f = bi_bits_f;
+                    bits_b = bi_bits_b;
                     (true, true, satd_bi, pred_bi_y, pred_bi_cb, pred_bi_cr)
                 } else if satd_f <= satd_b {
                     (true, false, satd_f, pred_f_y, pred_f_cb, pred_f_cr)
@@ -3095,9 +3219,9 @@ fn encode_slice_row(
                 field_b = Some(fb);
             }
 
-            let field_dct = is_interlaced && choose_field_dct_inter(&src_y, &pred_y);
+            let mut field_dct = is_interlaced && choose_field_dct_inter(&src_y, &pred_y);
             let t_q = do_prof.then(Instant::now);
-            let (cbp, qblocks, recon_blocks) = quantize_inter_mb(
+            let (mut cbp, mut qblocks, mut recon_blocks) = quantize_inter_mb(
                 &src_y,
                 &src_cb,
                 &src_cr,
@@ -3120,8 +3244,250 @@ fn encode_slice_row(
                 loc_qdct_ns += t.elapsed().as_nanos() as u64;
             }
             let t_rdo = do_prof.then(Instant::now);
-            let choose_b_intra = if cfg.trellis && intra_cost * 10 < best_inter_cost * 12 {
+
+            let b_mode_overhead = |uf: bool,
+                                   ub: bool,
+                                   mf: [i32; 2],
+                                   mb_v: [i32; 2],
+                                   bf: u32,
+                                   bb: u32,
+                                   cbp_val: u8,
+                                   qc: usize|
+             -> u32 {
+                let is_skip = cbp_val == 0
+                    && !is_slice_edge
+                    && !last_b_was_intra
+                    && last_b_was_frame_mc
+                    && (uf, ub) == last_b_dir
+                    && (!uf || mf == pmv_fwd[0])
+                    && (!ub || mb_v == pmv_bwd[0]);
+                if is_skip {
+                    0
+                } else {
+                    let q_hdr = if cbp_val != 0 && qc != cur_q_code {
+                        6
+                    } else {
+                        0
+                    };
+                    (if uf { bf } else { 0 }) + (if ub { bb } else { 0 }) + 2 + q_hdr
+                }
+            };
+
+            let mut best_inter_rd = if cfg.trellis {
                 let mv_bits = if use_field_mc {
+                    let mut b = 4u32;
+                    if use_f {
+                        let ff = field_f.as_ref().unwrap();
+                        b += mv_pair_bits(ff.mv_top, pmv_fwd[0], f_codes.fwd, true)
+                            + mv_pair_bits(ff.mv_bot, pmv_fwd[1], f_codes.fwd, true)
+                            + 2;
+                    }
+                    if use_b {
+                        let fb = field_b.as_ref().unwrap();
+                        b += mv_pair_bits(fb.mv_top, pmv_bwd[0], f_codes.bwd, true)
+                            + mv_pair_bits(fb.mv_bot, pmv_bwd[1], f_codes.bwd, true)
+                            + 2;
+                    }
+                    if cbp != 0 && target_q_code != cur_q_code {
+                        b += 6;
+                    }
+                    b
+                } else {
+                    b_mode_overhead(use_f, use_b, mv_f, mv_b, bits_f, bits_b, cbp, target_q_code)
+                };
+                inter_mb_rd_cost(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &pred_y,
+                    &pred_cb,
+                    &pred_cr,
+                    cbp,
+                    &qblocks,
+                    &recon_blocks,
+                    field_dct,
+                    mv_bits,
+                    q_scale,
+                    cfg.psy_trellis,
+                )
+            } else {
+                0.0
+            };
+
+            // Full-RD B-frame inter mode competition (Fwd vs Bwd vs Bi, including full Y+Cb+Cr SSE
+            // and exact AC/MV/skip bit cost) when competing Frame-MC modes are close in SATD.
+            if cfg.trellis && !use_field_mc {
+                let satd_thresh = (best_inter_cost * 12) / 10 + 256;
+                let cands: [(bool, bool, u32); 3] = [
+                    (true, true, satd_bi),
+                    (true, false, satd_f),
+                    (false, true, satd_b),
+                ];
+                for &(cf, cb, csatd) in &cands {
+                    if (cf, cb) == (use_f, use_b) || csatd > satd_thresh {
+                        continue;
+                    }
+                    let (cy, ccb, ccr, cmvf, cmvb, cbf, cbb) = match (cf, cb) {
+                        (true, true) => (
+                            &pred_bi_y,
+                            &pred_bi_cb,
+                            &pred_bi_cr,
+                            bi_mv_f,
+                            bi_mv_b,
+                            bi_bits_f,
+                            bi_bits_b,
+                        ),
+                        (true, false) => (
+                            &pred_f_y,
+                            &pred_f_cb,
+                            &pred_f_cr,
+                            fwd_mv_f,
+                            bwd_mv_b,
+                            mv_pair_bits(fwd_mv_f, pmv_fwd[0], f_codes.fwd, false),
+                            0,
+                        ),
+                        _ => (
+                            &pred_b_y,
+                            &pred_b_cb,
+                            &pred_b_cr,
+                            fwd_mv_f,
+                            bwd_mv_b,
+                            0,
+                            mv_pair_bits(bwd_mv_b, pmv_bwd[0], f_codes.bwd, false),
+                        ),
+                    };
+                    let cfd = is_interlaced && choose_field_dct_inter(&src_y, cy);
+                    let (ccbp, cqb, crb) = quantize_inter_mb(
+                        &src_y,
+                        &src_cb,
+                        &src_cr,
+                        cy,
+                        ccb,
+                        ccr,
+                        non_intra_qm,
+                        scan,
+                        q_scale,
+                        cfd,
+                        true,
+                        cfg.psy_trellis,
+                        None,
+                    );
+                    let cbits = b_mode_overhead(cf, cb, cmvf, cmvb, cbf, cbb, ccbp, target_q_code);
+                    let crd = inter_mb_rd_cost(
+                        &src_y,
+                        &src_cb,
+                        &src_cr,
+                        cy,
+                        ccb,
+                        ccr,
+                        ccbp,
+                        &cqb,
+                        &crb,
+                        cfd,
+                        cbits,
+                        q_scale,
+                        cfg.psy_trellis,
+                    );
+                    if crd < best_inter_rd {
+                        use_f = cf;
+                        use_b = cb;
+                        mv_f = cmvf;
+                        mv_b = cmvb;
+                        bits_f = cbf;
+                        bits_b = cbb;
+                        pred_y = *cy;
+                        pred_cb = *ccb;
+                        pred_cr = *ccr;
+                        field_dct = cfd;
+                        cbp = ccbp;
+                        qblocks = cqb;
+                        recon_blocks = crb;
+                        best_inter_rd = crd;
+                    }
+                }
+
+                // Full-RD B-Skip check: evaluate exact 0-bit B-skip (last_b_dir + PMV, cbp=0)
+                // using full Y+Cb+Cr SSE.
+                if !is_slice_edge && !last_b_was_intra && last_b_was_frame_mc {
+                    let (sf, sb) = last_b_dir;
+                    let already_skip = cbp == 0
+                        && (use_f, use_b) == last_b_dir
+                        && (!sf || mv_f == pmv_fwd[0])
+                        && (!sb || mv_b == pmv_bwd[0]);
+                    if !already_skip && (sf || sb) {
+                        let (sy, scb, scr) = match (sf, sb) {
+                            (true, true) => {
+                                let (fy, fcb, fcr) = mc_fetch_frame_mb(rf, mx, my, pmv_fwd[0]);
+                                let (by, bcb, bcr) = mc_fetch_frame_mb(rb, mx, my, pmv_bwd[0]);
+                                avg_mb(&fy, &fcb, &fcr, &by, &bcb, &bcr)
+                            }
+                            (true, false) => mc_fetch_frame_mb(rf, mx, my, pmv_fwd[0]),
+                            _ => mc_fetch_frame_mb(rb, mx, my, pmv_bwd[0]),
+                        };
+                        let empty_qb = [[0i32; 64]; 6];
+                        let empty_rb = [[0i16; 64]; 6];
+                        let skip_rd = inter_mb_rd_cost(
+                            &src_y,
+                            &src_cb,
+                            &src_cr,
+                            &sy,
+                            &scb,
+                            &scr,
+                            0,
+                            &empty_qb,
+                            &empty_rb,
+                            false,
+                            0,
+                            q_scale,
+                            cfg.psy_trellis,
+                        );
+                        if skip_rd < best_inter_rd {
+                            use_f = sf;
+                            use_b = sb;
+                            if sf {
+                                mv_f = pmv_fwd[0];
+                                bits_f = 0;
+                            }
+                            if sb {
+                                mv_b = pmv_bwd[0];
+                                bits_b = 0;
+                            }
+                            pred_y = sy;
+                            pred_cb = scb;
+                            pred_cr = scr;
+                            field_dct = false;
+                            cbp = 0;
+                            qblocks = empty_qb;
+                            recon_blocks = empty_rb;
+                            best_inter_rd = skip_rd;
+                        }
+                    }
+                }
+            }
+
+            // Per-MB mquant header-cost RD check for B-pictures
+            if cfg.trellis
+                && cbp != 0
+                && target_q_code != cur_q_code
+                && target_q_code.abs_diff(cur_q_code) <= 2
+            {
+                let cur_qs = NON_LINEAR_QSCALE[cur_q_code];
+                let (qcbp, qqb, qrb) = quantize_inter_mb(
+                    &src_y,
+                    &src_cb,
+                    &src_cr,
+                    &pred_y,
+                    &pred_cb,
+                    &pred_cr,
+                    non_intra_qm,
+                    scan,
+                    cur_qs,
+                    field_dct,
+                    true,
+                    cfg.psy_trellis,
+                    None,
+                );
+                let qbits = if use_field_mc {
                     let mut b = 4u32;
                     if use_f {
                         let ff = field_f.as_ref().unwrap();
@@ -3137,23 +3503,34 @@ fn encode_slice_row(
                     }
                     b
                 } else {
-                    (if use_f { bits_f } else { 0 }) + (if use_b { bits_b } else { 0 }) + 2
+                    b_mode_overhead(use_f, use_b, mv_f, mv_b, bits_f, bits_b, qcbp, cur_q_code)
                 };
-                let inter_rd = inter_mb_rd_cost(
+                let keep_q_rd = inter_mb_rd_cost(
                     &src_y,
                     &src_cb,
                     &src_cr,
                     &pred_y,
                     &pred_cb,
                     &pred_cr,
-                    cbp,
-                    &qblocks,
-                    &recon_blocks,
+                    qcbp,
+                    &qqb,
+                    &qrb,
                     field_dct,
-                    mv_bits,
+                    qbits,
                     q_scale,
                     cfg.psy_trellis,
                 );
+                if keep_q_rd < best_inter_rd {
+                    target_q_code = cur_q_code;
+                    q_scale = cur_qs;
+                    cbp = qcbp;
+                    qblocks = qqb;
+                    recon_blocks = qrb;
+                    best_inter_rd = keep_q_rd;
+                }
+            }
+
+            let choose_b_intra = if cfg.trellis && intra_cost * 10 < best_inter_cost * 12 {
                 let intra_fd = is_interlaced && choose_field_dct_intra(&src_y);
                 let intra_rd = intra_mb_rd_cost(
                     &src_y,
@@ -3169,7 +3546,7 @@ fn encode_slice_row(
                     intra_fd,
                     cfg.psy_trellis,
                 );
-                intra_rd < inter_rd
+                intra_rd < best_inter_rd
             } else {
                 intra_cost + 640 < best_inter_cost
             };
@@ -4939,6 +5316,8 @@ fn mc_fetch_field_mb(
 #[allow(clippy::too_many_arguments)]
 fn motion_estimate_mb(
     src_y: &[u8; 256],
+    src_cb: &[u8; 64],
+    src_cr: &[u8; 64],
     rf: &Yuv420Frame,
     mx: usize,
     my: usize,
@@ -5090,11 +5469,13 @@ fn motion_estimate_mb(
         return ([best_hx, best_hy], best_cost);
     }
 
-    // 5. Two-stage half-pel refinement using specialized branchless 4×4 Hadamard SATD:
+    // 5. Two-stage chroma-aware half-pel refinement using specialized branchless 4×4 Hadamard SATD
+    //    plus 4:2:0 chroma SAD (prevents chroma bleeding on flat-luma color boundaries):
     //    Stage A: center + 4 axial neighbors; Stage B: only the 2 diagonals adjacent to winning axis.
     let base_hx = best_hx;
     let base_hy = best_hy;
     let mut best_hcost = half_pel_satd(src_y, &rf.y, w, h, mx, my, base_hx, base_hy)
+        + half_pel_chroma_sad(src_cb, src_cr, rf, mx, my, base_hx, base_hy)
         + mv_pair_bits([base_hx, base_hy], pmv, f_code, false) * lambda_satd;
 
     if best_sad >= 64 {
@@ -5107,6 +5488,7 @@ fn motion_estimate_mb(
                 continue;
             }
             let c = half_pel_satd(src_y, &rf.y, w, h, mx, my, nx, ny)
+                + half_pel_chroma_sad(src_cb, src_cr, rf, mx, my, nx, ny)
                 + mv_pair_bits([nx, ny], pmv, f_code, false) * lambda_satd;
             if c < best_hcost {
                 best_hcost = c;
@@ -5134,6 +5516,7 @@ fn motion_estimate_mb(
             let nx = (base_hx + dx).clamp(bound_min_hx, bound_max_hx);
             let ny = (base_hy + dy).clamp(bound_min_hy, bound_max_hy);
             let c = half_pel_satd(src_y, &rf.y, w, h, mx, my, nx, ny)
+                + half_pel_chroma_sad(src_cb, src_cr, rf, mx, my, nx, ny)
                 + mv_pair_bits([nx, ny], pmv, f_code, false) * lambda_satd;
             if c < best_hcost {
                 best_hcost = c;
@@ -5144,6 +5527,36 @@ fn motion_estimate_mb(
     }
 
     ([best_hx, best_hy], best_hcost)
+}
+
+/// Fast 8×8 Cb + Cr half-pel SAD using MPEG-2 4:2:0 truncated-toward-zero chroma MVs
+/// (`ISO/IEC 13818-2 §7.6.3.7`).
+#[inline]
+fn half_pel_chroma_sad(
+    src_cb: &[u8; 64],
+    src_cr: &[u8; 64],
+    rf: &Yuv420Frame,
+    mx: usize,
+    my: usize,
+    mv_x: i32,
+    mv_y: i32,
+) -> u32 {
+    let cw = (rf.width as usize) / 2;
+    let ch = (rf.height as usize) / 2;
+    let cmx = mx / 2;
+    let cmy = my / 2;
+    let cmv_x = mv_x / 2;
+    let cmv_y = mv_y / 2;
+    let mut pred_cb = [0u8; 64];
+    let mut pred_cr = [0u8; 64];
+    fetch_half_pel_rect::<8, 8>(&rf.cb, cw, ch, cmx, cmy, cmv_x, cmv_y, &mut pred_cb);
+    fetch_half_pel_rect::<8, 8>(&rf.cr, cw, ch, cmx, cmy, cmv_x, cmv_y, &mut pred_cr);
+    let mut sad = 0u32;
+    for i in 0..64 {
+        sad +=
+            u32::from(src_cb[i].abs_diff(pred_cb[i])) + u32::from(src_cr[i].abs_diff(pred_cr[i]));
+    }
+    sad
 }
 
 /// Fast integer 4×4 Hadamard SATD over a 16×16 macroblock residual.
