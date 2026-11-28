@@ -220,7 +220,7 @@ fn import_menu_domain(
         let video_path = media.streams.video_path.map_or_else(String::new, |vp| {
             let path = rel_to_target(target_dir, &vp);
             assets.push(ProjectAsset {
-                id: prefix,
+                id: prefix.clone(),
                 name: format!("{domain} PGC {pgcn} video"),
                 category: "video".into(),
                 path: path.clone(),
@@ -229,6 +229,38 @@ fn import_menu_domain(
             });
             path
         });
+        let audio_path =
+            media
+                .streams
+                .audio_paths
+                .first()
+                .map_or_else(String::new, |(_, ext, p)| {
+                    let path = rel_to_target(target_dir, p);
+                    assets.push(ProjectAsset {
+                        id: format!("{prefix}_aud"),
+                        name: format!("{domain} PGC {pgcn} audio ({})", ext.to_ascii_uppercase()),
+                        category: "audio".into(),
+                        path: path.clone(),
+                        folder: "Menus".into(),
+                        notes: String::new(),
+                    });
+                    path
+                });
+        for (spu_idx, (spu_id, spu_p)) in media.streams.spu_paths.iter().enumerate() {
+            let path = rel_to_target(target_dir, spu_p);
+            assets.push(ProjectAsset {
+                id: format!("{prefix}_spu_{spu_idx}"),
+                name: format!(
+                    "{domain} PGC {pgcn} overlay #{} (stream {})",
+                    spu_idx + 1,
+                    spu_id & 31
+                ),
+                category: "spu_overlay".into(),
+                path,
+                folder: "Menus".into(),
+                notes: String::new(),
+            });
+        }
         let color_schemes = hli.map_or(
             [
                 [0x2130_FF00, 0x5120_FF00],
@@ -273,11 +305,7 @@ fn import_menu_domain(
             uop_mask: entry.pgc.prohibited_ops.0,
             video_path,
             navigation_path,
-            audio_path: media
-                .streams
-                .audio_paths
-                .first()
-                .map_or_else(String::new, |(_, _, path)| rel_to_target(target_dir, path)),
+            audio_path,
             background_image_path: String::new(),
             overlay_image_path: media
                 .streams

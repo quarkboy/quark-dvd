@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { quark } from "../api/quark";
+import { quark, subtitleTimeline, type SubtitleTimelineEvent } from "../api/quark";
 import type { ProjectMenu, QuarkProject } from "../api/types";
 import { OverlayRaster, type ProofFrame } from "./OverlayRaster";
 import "../views/Subpictures.css";
@@ -21,6 +21,7 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
   const [state, setState] = useState("selected");
   const [focus, setFocus] = useState(button || 1);
   const [ms, setMs] = useState(0);
+  const [overlayEvents, setOverlayEvents] = useState<SubtitleTimelineEvent[]>([]);
   const [compare, setCompare] = useState(false);
   const [path, setPath] = useState(disc);
   const [frame, setFrame] = useState<ProofFrame>();
@@ -58,6 +59,36 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
     button: focus,
     ticks: Math.round(ms * 90),
   };
+
+  // Discover SPU overlay cue timestamps so intro-animated menus auto-seek to when the overlay appears
+  useEffect(() => {
+    const ovPath = menu.overlayImagePath?.trim() ?? "";
+    if (!ovPath.toLowerCase().endsWith(".sup")) {
+      setOverlayEvents([]);
+      setMs(0);
+      return;
+    }
+    let live = true;
+    subtitleTimeline(ovPath)
+      .then((events) => {
+        if (!live) return;
+        setOverlayEvents(events);
+        if (events.length > 0 && events[0].startMs > 0) {
+          setMs(events[0].startMs + 50);
+        } else {
+          setMs(0);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setOverlayEvents([]);
+          setMs(0);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [menu.id, menu.overlayImagePath]);
   useEffect(() => {
     let current = true;
     setFrame(undefined);
@@ -586,6 +617,32 @@ export function MenuOverlayProof({ project, menu, button, background, disc, onPr
               />
             </label>
           </div>
+          {overlayEvents.length > 0 && (
+            <div
+              className="mono"
+              style={{
+                display: "flex",
+                gap: 6,
+                flexWrap: "wrap",
+                alignItems: "center",
+                fontSize: 11,
+              }}
+            >
+              <span style={{ color: "var(--muted)" }}>Overlay cues ({overlayEvents.length}):</span>
+              {overlayEvents.slice(0, 8).map((ev) => (
+                <button
+                  key={ev.index}
+                  type="button"
+                  className={ms >= ev.startMs && ms < ev.endMs ? "primary" : "secondary"}
+                  style={{ padding: "2px 6px", fontSize: 11 }}
+                  title={`Jump proof time to overlay cue #${ev.index + 1} (${(ev.startMs / 1000).toFixed(2)}s – ${(ev.endMs / 1000).toFixed(2)}s)`}
+                  onClick={() => setMs(ev.startMs + 50)}
+                >
+                  #{ev.index + 1} @ {(ev.startMs / 1000).toFixed(2)}s
+                </button>
+              ))}
+            </div>
+          )}
           <OverlayRaster frame={frame} height={height} background={background} />
           <label title="Compare the rendered menu overlay pixel-for-pixel against a built ISO or VIDEO_TS folder">
             <input
