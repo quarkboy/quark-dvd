@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "quark-audio"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "oxideav-ac3",
  "oxideav-core",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "quark-cli"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-audio",
  "quark-es",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "quark-es"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-mpeg2",
  "quark-spec",
@@ -156,14 +156,14 @@ dependencies = [
 
 [[package]]
 name = "quark-fixtures"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-spec",
 ]
 
 [[package]]
 name = "quark-fs"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-es",
  "quark-ifo",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "quark-ifo"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-es",
  "quark-mux",
@@ -185,15 +185,15 @@ dependencies = [
 
 [[package]]
 name = "quark-json"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "quark-mpeg2"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "quark-mux"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-es",
  "quark-spec",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "quark-project"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-es",
  "quark-fs",
@@ -216,11 +216,11 @@ dependencies = [
 
 [[package]]
 name = "quark-spec"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "quark-studio-bridge"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-audio",
  "quark-es",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "quark-verify"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-es",
  "quark-fixtures",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "quark-vm"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "quark-fixtures",
  "quark-spec",
