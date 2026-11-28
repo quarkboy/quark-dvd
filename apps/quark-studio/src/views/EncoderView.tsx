@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_VIDEO_FILTERS,
   EncodeRateZone,
@@ -14,6 +14,14 @@ import {
   getQuantMatrixPresets,
   probeAsset,
 } from "../api/quark";
+import {
+  loadSavedEncoderPresets,
+  normalizeEncoderPresetSettings,
+  parseImportedEncoderPresets,
+  persistEncoderPresets,
+  type EncoderPresetSettings,
+  type SavedEncoderPreset,
+} from "../domain/encoderPresets";
 import { ClosedCaptionsPanel } from "../components/encoder/ClosedCaptionsPanel";
 import { EncodeReportCard } from "../components/encoder/EncodeReportCard";
 import { QuantMatrixEditor } from "../components/encoder/QuantMatrixEditor";
@@ -103,6 +111,161 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
   const [errorMsg, setErrorMsg] = useState("");
   const [report, setReport] = useState<Mpeg2EncodeReport | null>(null);
   const [addedToAssets, setAddedToAssets] = useState(false);
+
+  // User-saved encoder presets (localStorage + JSON export/import)
+  const [savedPresets, setSavedPresets] = useState<SavedEncoderPreset[]>(() =>
+    loadSavedEncoderPresets()
+  );
+  const [selectedSavedId, setSelectedSavedId] = useState("");
+  const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetMsg, setPresetMsg] = useState("");
+  const importPresetRef = useRef<HTMLInputElement>(null);
+
+  const captureCurrentPresetSettings = (): EncoderPresetSettings => ({
+    standard,
+    aspect,
+    resolution,
+    scaleMode,
+    bt709ToBt601,
+    targetBitrateKbps,
+    maxBitrateKbps,
+    strictBuffer,
+    muxReserveKbps,
+    gopSize,
+    bFrames,
+    closedGop,
+    tune,
+    interlace,
+    matrixPreset,
+    useCustomMatrix,
+    customIntra: [...customIntra],
+    customNonIntra: [...customNonIntra],
+    aqStrength,
+    twoPass,
+    trellis,
+    psyTrellis,
+    mbtree,
+    jointBiMe,
+    spectralCqm,
+    intraVlc,
+    adaptiveBFrames,
+    adaptiveMatrix,
+    intraDcPrecision,
+    sceneChangeThreshold,
+    searchRange,
+    profile,
+    filters: { ...filters },
+  });
+
+  const applySavedPreset = (preset: SavedEncoderPreset) => {
+    const s = normalizeEncoderPresetSettings(preset.settings, captureCurrentPresetSettings());
+    setStandard(s.standard);
+    setAspect(s.aspect);
+    setResolution(s.resolution);
+    setScaleMode(s.scaleMode);
+    setBt709ToBt601(s.bt709ToBt601);
+    setTargetBitrateKbps(s.targetBitrateKbps);
+    setMaxBitrateKbps(s.maxBitrateKbps);
+    setStrictBuffer(s.strictBuffer);
+    setMuxReserveKbps(s.muxReserveKbps);
+    setGopSize(s.gopSize);
+    setBFrames(s.bFrames);
+    setClosedGop(s.closedGop);
+    setTune(s.tune);
+    setInterlace(s.interlace);
+    setMatrixPreset(s.matrixPreset);
+    setUseCustomMatrix(s.useCustomMatrix);
+    setCustomIntra([...s.customIntra]);
+    setCustomNonIntra([...s.customNonIntra]);
+    setAqStrength(s.aqStrength);
+    setTwoPass(s.twoPass);
+    setTrellis(s.trellis);
+    setPsyTrellis(s.psyTrellis);
+    setMbtree(s.mbtree);
+    setJointBiMe(s.jointBiMe);
+    setSpectralCqm(s.spectralCqm);
+    setIntraVlc(s.intraVlc);
+    setAdaptiveBFrames(s.adaptiveBFrames);
+    setAdaptiveMatrix(s.adaptiveMatrix);
+    setIntraDcPrecision(s.intraDcPrecision);
+    setSceneChangeThreshold(s.sceneChangeThreshold);
+    setSearchRange(s.searchRange);
+    setProfile(s.profile);
+    setFilters({ ...s.filters });
+    setSelectedSavedId(preset.id);
+    setPresetNameInput(preset.name);
+    setPresetMsg(`Loaded preset “${preset.name}”`);
+  };
+
+  const handleSavePreset = () => {
+    const name = presetNameInput.trim();
+    if (!name) return;
+    const settings = captureCurrentPresetSettings();
+    const existing = savedPresets.find((p) => p.name.toLowerCase() === name.toLowerCase());
+    const id = existing?.id ?? `preset-${Date.now()}`;
+    const entry: SavedEncoderPreset = {
+      id,
+      name,
+      savedAt: new Date().toISOString(),
+      settings,
+    };
+    const next = existing
+      ? savedPresets.map((p) => (p.id === id ? entry : p))
+      : [entry, ...savedPresets];
+    setSavedPresets(next);
+    persistEncoderPresets(next);
+    setSelectedSavedId(id);
+    setPresetMsg(existing ? `Updated preset “${name}”` : `Saved preset “${name}”`);
+  };
+
+  const handleDeletePreset = () => {
+    if (!selectedSavedId) return;
+    const victim = savedPresets.find((p) => p.id === selectedSavedId);
+    const next = savedPresets.filter((p) => p.id !== selectedSavedId);
+    setSavedPresets(next);
+    persistEncoderPresets(next);
+    setSelectedSavedId("");
+    setPresetMsg(victim ? `Deleted preset “${victim.name}”` : "");
+  };
+
+  const handleExportPreset = () => {
+    const active = savedPresets.find((p) => p.id === selectedSavedId);
+    const payload: SavedEncoderPreset = active ?? {
+      id: `preset-${Date.now()}`,
+      name: presetNameInput.trim() || "Custom DVD Preset",
+      savedAt: new Date().toISOString(),
+      settings: captureCurrentPresetSettings(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${payload.name.replace(/[^a-z0-9-_]+/gi, "_").toLowerCase()}.quark-preset.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setPresetMsg(`Exported “${payload.name}”`);
+  };
+
+  const handleImportPresetFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const imported = parseImportedEncoderPresets(text, captureCurrentPresetSettings());
+      if (imported.length === 0) {
+        setPresetMsg("No valid encoder preset found in file.");
+        return;
+      }
+      const next = [
+        ...imported,
+        ...savedPresets.filter((p) => !imported.some((i) => i.id === p.id)),
+      ];
+      setSavedPresets(next);
+      persistEncoderPresets(next);
+      applySavedPreset(imported[0]);
+      setPresetMsg(`Imported ${imported.length} preset(s) — loaded “${imported[0].name}”`);
+    } catch (e) {
+      setPresetMsg(`Import failed: ${String(e)}`);
+    }
+  };
 
   const refreshTools = (ff = customFfmpegPath, vs = customVspipePath) => {
     void detectEncoderTools(ff, vs)
@@ -346,6 +509,101 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </div>
         </div>
 
+        {/* Saved User Presets Bar (for batch episode encoding) */}
+        <div
+          className="mono"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+            padding: "7px 10px",
+            background: "var(--bg-0)",
+            borderRadius: 6,
+            border: "1px solid var(--border)",
+            fontSize: 11.5,
+          }}
+        >
+          <span style={{ color: "var(--muted)", fontWeight: 600 }}>Saved Presets:</span>
+          <select
+            style={{ minWidth: 170 }}
+            value={selectedSavedId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSelectedSavedId(id);
+              const found = savedPresets.find((p) => p.id === id);
+              if (found) applySavedPreset(found);
+            }}
+          >
+            <option value="">
+              {savedPresets.length === 0 ? "(no saved presets yet)" : "Select a saved preset…"}
+            </option>
+            {savedPresets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <input
+            style={{ width: 170 }}
+            placeholder="Preset name (e.g. Series Ep)"
+            value={presetNameInput}
+            onChange={(e) => setPresetNameInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleSavePreset();
+            }}
+          />
+          <button
+            type="button"
+            className="secondary"
+            style={{ fontSize: 11 }}
+            disabled={!presetNameInput.trim()}
+            onClick={handleSavePreset}
+          >
+            Save
+          </button>
+          {selectedSavedId && (
+            <button
+              type="button"
+              className="secondary"
+              style={{ fontSize: 11 }}
+              onClick={handleDeletePreset}
+            >
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            style={{ fontSize: 11 }}
+            onClick={handleExportPreset}
+          >
+            Export .json
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            style={{ fontSize: 11 }}
+            onClick={() => importPresetRef.current?.click()}
+          >
+            Import .json
+          </button>
+          <input
+            ref={importPresetRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportPresetFile(f);
+              e.target.value = "";
+            }}
+          />
+          {presetMsg && (
+            <span style={{ color: "var(--accent)", marginLeft: "auto" }}>{presetMsg}</span>
+          )}
+        </div>
+
         {/* Runtime Decoder Setup Strip */}
         <div
           className="mono"
@@ -577,44 +835,60 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
           </button>
         </div>
 
-        {/* Optional Line-21 Closed Captions (.scc) during encode */}
-        <div
-          style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, alignItems: "end" }}
-        >
-          <div style={{ display: "grid", gap: 4 }}>
-            <label style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
-              OPTIONAL LINE-21 CLOSED CAPTIONS (.scc — EIA-608 GOP User Data)
-            </label>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input
-                className="mono"
-                style={{ flex: 1 }}
-                value={sccPath}
-                onChange={(e) => setSccPath(e.target.value)}
-                placeholder="(Optional) /path/to/captions.scc — auto-injected into encoded .m2v"
-              />
-              <button
-                className="secondary"
-                onClick={() =>
-                  onBrowse(
-                    "Select Line-21 Closed Captions (.scc)",
-                    "file",
-                    sccPath || ".",
-                    (picked) => {
-                      setSccPath(picked);
-                    }
-                  )
-                }
-              >
-                Browse…
-              </button>
-              {sccPath && (
-                <button className="secondary" onClick={() => setSccPath("")}>
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
+        {/* Essential Format & Bitrate Row */}
+        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr", gap: 10 }}>
+          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+            <span style={{ color: "var(--muted)" }}>DVD Standard &amp; Cadence</span>
+            <select
+              value={standard}
+              onChange={(e) => {
+                const next = e.target.value as "ntsc" | "pal" | "film";
+                setStandard(next);
+                const cap = next === "ntsc" ? 18 : next === "pal" ? 15 : 12;
+                if (gopSize > cap) setGopSize(cap);
+              }}
+            >
+              <option value="film">NTSC Film (23.976p + 3:2 Pulldown)</option>
+              <option value="ntsc">NTSC (29.97 fps, 720×480)</option>
+              <option value="pal">PAL (25.00 fps, 720×576)</option>
+            </select>
+          </label>
+
+          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+            <span style={{ color: "var(--muted)" }}>Display Aspect Ratio</span>
+            <select value={aspect} onChange={(e) => setAspect(e.target.value as "16:9" | "4:3")}>
+              <option value="16:9">16:9 Anamorphic Widescreen</option>
+              <option value="4:3">4:3 Standard</option>
+            </select>
+          </label>
+
+          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+            <span style={{ color: "var(--muted)" }}>Target Bitrate (kbps)</span>
+            <input
+              type="number"
+              min={200}
+              max={maxBitrateKbps}
+              step={100}
+              value={targetBitrateKbps}
+              onChange={(e) => {
+                const next = Math.max(200, Math.min(9800, Number(e.target.value) || 4000));
+                setTargetBitrateKbps(next);
+                if (next > maxBitrateKbps) setMaxBitrateKbps(next);
+              }}
+            />
+          </label>
+
+          <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+            <span style={{ color: "var(--muted)" }}>Psychovisual Tuning</span>
+            <select
+              value={tune}
+              onChange={(e) => setTune(e.target.value as "standard" | "anime" | "film")}
+            >
+              <option value="standard">Standard (Live Action)</option>
+              <option value="film">Film (35mm Grain)</option>
+              <option value="anime">Anime / Cel-Shaded CG</option>
+            </select>
+          </label>
         </div>
 
         {/* FFmpeg Input Preprocessing Row (hidden for raw .y4m / .vpy) */}
@@ -678,38 +952,25 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         )}
       </div>
 
-      {/* Main 2-Column Settings Grid */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-        {/* Left: Rate Control & Format */}
-        <div className="card" style={{ display: "grid", gap: 12, alignContent: "start" }}>
-          <h3 style={{ margin: 0 }}>Format &amp; Rate Control</h3>
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>DVD Standard &amp; Cadence</span>
-              <select
-                value={standard}
-                onChange={(e) => {
-                  const next = e.target.value as "ntsc" | "pal" | "film";
-                  setStandard(next);
-                  const cap = next === "ntsc" ? 18 : next === "pal" ? 15 : 12;
-                  if (gopSize > cap) setGopSize(cap);
-                }}
-              >
-                <option value="film">NTSC Film (23.976p + 3:2 Pulldown)</option>
-                <option value="ntsc">NTSC (29.97 fps, 720×480)</option>
-                <option value="pal">PAL (25.00 fps, 720×576)</option>
-              </select>
-            </label>
-
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>Display Aspect Ratio</span>
-              <select value={aspect} onChange={(e) => setAspect(e.target.value as "16:9" | "4:3")}>
-                <option value="16:9">16:9 Anamorphic Widescreen</option>
-                <option value="4:3">4:3 Standard</option>
-              </select>
-            </label>
-
+      {/* Collapsible Advanced Drawers */}
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Advanced Rate Control, Resolution &amp; Quality —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            {resolution === "full"
+              ? "Full D1"
+              : resolution === "cropped"
+                ? "704 Cropped D1"
+                : resolution === "half_d1"
+                  ? "Half-D1"
+                  : "SIF"}{" "}
+            · Max {maxBitrateKbps} kb/s · {twoPass ? "2-Pass" : "1-Pass"}
+            {trellis ? " · Trellis" : ""}
+            {interlace !== "progressive" ? ` · ${interlace.toUpperCase()}` : ""}
+          </span>
+        </summary>
+        <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>DVD Resolution</span>
               <select
@@ -728,22 +989,6 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </label>
 
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>Target Bitrate (kbps)</span>
-              <input
-                type="number"
-                min={200}
-                max={maxBitrateKbps}
-                step={100}
-                value={targetBitrateKbps}
-                onChange={(e) => {
-                  const next = Math.max(200, Math.min(9800, Number(e.target.value) || 4000));
-                  setTargetBitrateKbps(next);
-                  if (next > maxBitrateKbps) setMaxBitrateKbps(next);
-                }}
-              />
-            </label>
-
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>Max Bitrate (kbps, ≤ 9800)</span>
               <input
                 type="number"
@@ -757,6 +1002,18 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                   if (targetBitrateKbps > next) setTargetBitrateKbps(next);
                 }}
               />
+            </label>
+
+            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
+              <span style={{ color: "var(--muted)" }}>Interlacing / Scan Mode</span>
+              <select
+                value={interlace}
+                onChange={(e) => setInterlace(e.target.value as "progressive" | "tff" | "bff")}
+              >
+                <option value="progressive">Progressive (Zig-Zag Scan)</option>
+                <option value="tff">Interlaced TFF (Field MC + Alt Scan)</option>
+                <option value="bff">Interlaced BFF (DV / Field MC + Alt Scan)</option>
+              </select>
             </label>
 
             <div style={{ display: "grid", gap: 4, gridColumn: "1 / -1" }}>
@@ -792,33 +1049,9 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
                 </>
               )}
             </div>
-
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>Interlacing / Scan Mode</span>
-              <select
-                value={interlace}
-                onChange={(e) => setInterlace(e.target.value as "progressive" | "tff" | "bff")}
-              >
-                <option value="progressive">Progressive (Zig-Zag Scan)</option>
-                <option value="tff">Interlaced TFF (Field MC + Alt Scan)</option>
-                <option value="bff">Interlaced BFF (DV / Field MC + Alt Scan)</option>
-              </select>
-            </label>
-
-            <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)" }}>Psychovisual Tuning</span>
-              <select
-                value={tune}
-                onChange={(e) => setTune(e.target.value as "standard" | "anime" | "film")}
-              >
-                <option value="standard">Standard (Live Action / Broadcast)</option>
-                <option value="film">Film (35mm Grain Retention)</option>
-                <option value="anime">Anime / Cel-Shaded CG</option>
-              </select>
-            </label>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, paddingTop: 4 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
               <input
                 type="checkbox"
@@ -898,11 +1131,17 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             />
           </div>
         </div>
+      </details>
 
-        {/* Right: GOP, Motion & Psychovisual */}
-        <div className="card" style={{ display: "grid", gap: 12, alignContent: "start" }}>
-          <h3 style={{ margin: 0 }}>GOP, Motion &amp; Psychovisual</h3>
-
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          GOP, Motion &amp; Adaptive Quantization —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            GOP {gopSize} · {bFrames} B · AQ {aqStrength.toFixed(2)} ·{" "}
+            {closedGop ? "Closed GOP" : "Open GOP"}
+          </span>
+        </summary>
+        <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <label style={{ display: "grid", gap: 4, fontSize: 11.5 }}>
               <span style={{ color: "var(--muted)" }}>GOP Size (≤ {maxGopForStandard})</span>
@@ -1036,7 +1275,170 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
             </div>
           </div>
         </div>
-      </div>
+      </details>
+
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Chapters, VBR Zones &amp; Closed Captions (.scc) —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            {parseFrameList(chapterText).length} chapter(s) · {zones.length} zone(s)
+            {sccPath.trim() ? " · .scc attached" : ""}
+          </span>
+        </summary>
+        <div style={{ display: "grid", gap: 12, marginTop: 10 }}>
+          <div style={{ display: "grid", gap: 4 }}>
+            <label style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600 }}>
+              OPTIONAL LINE-21 CLOSED CAPTIONS (.scc — EIA-608 GOP User Data)
+            </label>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="mono"
+                style={{ flex: 1 }}
+                value={sccPath}
+                onChange={(e) => setSccPath(e.target.value)}
+                placeholder="(Optional) /path/to/captions.scc — auto-injected into encoded .m2v"
+              />
+              <button
+                className="secondary"
+                onClick={() =>
+                  onBrowse(
+                    "Select Line-21 Closed Captions (.scc)",
+                    "file",
+                    sccPath || ".",
+                    (picked) => {
+                      setSccPath(picked);
+                    }
+                  )
+                }
+              >
+                Browse…
+              </button>
+              {sccPath && (
+                <button className="secondary" onClick={() => setSccPath("")}>
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+            <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
+              <div
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
+              >
+                <h4 style={{ margin: 0 }}>Forced Chapter I-Frames</h4>
+                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
+                  {parseFrameList(chapterText).length} point(s)
+                </span>
+              </div>
+              <textarea
+                rows={4}
+                className="mono"
+                placeholder="0&#10;3600&#10;7200&#10;10800"
+                value={chapterText}
+                onChange={(e) => setChapterText(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: "grid", gap: 8, alignContent: "start" }}>
+              <div
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
+              >
+                <h4 style={{ margin: 0 }}>VBR Bitrate Zones</h4>
+                <button
+                  className="secondary"
+                  style={{ padding: "3px 9px", fontSize: 11 }}
+                  onClick={() =>
+                    setZones([...zones, { startFrame: 0, endFrame: 1000, bitrateFactor: 0.6 }])
+                  }
+                >
+                  + Add Zone
+                </button>
+              </div>
+              {zones.length === 0 ? (
+                <div
+                  className="mono"
+                  style={{
+                    padding: 12,
+                    background: "var(--bg-0)",
+                    borderRadius: 6,
+                    border: "1px dashed var(--border)",
+                    color: "var(--muted)",
+                    fontSize: 11,
+                    textAlign: "center",
+                  }}
+                >
+                  No bitrate zones configured (uniform global 2-pass allocation).
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 6 }}>
+                  {zones.map((z, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr 1fr auto",
+                        gap: 6,
+                        alignItems: "center",
+                      }}
+                    >
+                      <input
+                        type="number"
+                        min={0}
+                        value={z.startFrame}
+                        onChange={(e) => {
+                          const next = [...zones];
+                          next[idx] = {
+                            ...z,
+                            startFrame: Math.max(0, Number(e.target.value) || 0),
+                          };
+                          setZones(next);
+                        }}
+                        placeholder="Start"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        value={z.endFrame}
+                        onChange={(e) => {
+                          const next = [...zones];
+                          next[idx] = { ...z, endFrame: Math.max(0, Number(e.target.value) || 0) };
+                          setZones(next);
+                        }}
+                        placeholder="End"
+                      />
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={4.0}
+                        step={0.1}
+                        value={z.bitrateFactor}
+                        onChange={(e) => {
+                          const next = [...zones];
+                          next[idx] = {
+                            ...z,
+                            bitrateFactor: Math.max(
+                              0.1,
+                              Math.min(4.0, Number(e.target.value) || 1)
+                            ),
+                          };
+                          setZones(next);
+                        }}
+                        placeholder="Factor"
+                      />
+                      <button
+                        className="secondary"
+                        onClick={() => setZones(zones.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </details>
 
       <details className="card" style={{ padding: "10px 14px" }}>
         <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
@@ -1081,129 +1483,19 @@ export function EncoderView({ project, onChangeProject, onBrowse, onStatus }: Pr
         </div>
       </details>
 
-      {/* Chapters & VBR Rate Zones */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-        <div className="card" style={{ display: "grid", gap: 8, alignContent: "start" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ margin: 0 }}>Forced Chapter I-Frames</h3>
-            <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-              {parseFrameList(chapterText).length} chapter point(s)
-            </span>
-          </div>
-          <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-            Display-order frame indices (CellTimes format, newline or comma separated). Forces clean
-            closed-GOP I-frames.
-          </div>
-          <textarea
-            rows={4}
-            className="mono"
-            placeholder="0&#10;3600&#10;7200&#10;10800"
-            value={chapterText}
-            onChange={(e) => setChapterText(e.target.value)}
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Standalone Line-21 Closed Captions Tool (.m2v + .scc)
+        </summary>
+        <div style={{ marginTop: 10 }}>
+          <ClosedCaptionsPanel
+            existingAssets={project.assets}
+            onBrowse={onBrowse}
+            onAddVideo={addVideo}
+            onStatus={onStatus}
           />
         </div>
-
-        <div className="card" style={{ display: "grid", gap: 8, alignContent: "start" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ margin: 0 }}>VBR Bitrate Zones</h3>
-            <button
-              className="secondary"
-              style={{ padding: "3px 9px", fontSize: 11 }}
-              onClick={() =>
-                setZones([...zones, { startFrame: 0, endFrame: 1000, bitrateFactor: 0.6 }])
-              }
-            >
-              + Add Zone
-            </button>
-          </div>
-          <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-            Weight specific frame ranges (e.g. 0.5× for end credits, 1.3× for high-action climax).
-          </div>
-          {zones.length === 0 ? (
-            <div
-              className="mono"
-              style={{
-                padding: 12,
-                background: "var(--bg-0)",
-                borderRadius: 6,
-                border: "1px dashed var(--border)",
-                color: "var(--muted)",
-                fontSize: 11,
-                textAlign: "center",
-              }}
-            >
-              No bitrate zones configured (uniform global 2-pass allocation).
-            </div>
-          ) : (
-            <div style={{ display: "grid", gap: 6 }}>
-              {zones.map((z, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr 1fr auto",
-                    gap: 6,
-                    alignItems: "center",
-                  }}
-                >
-                  <input
-                    type="number"
-                    min={0}
-                    value={z.startFrame}
-                    onChange={(e) => {
-                      const next = [...zones];
-                      next[idx] = { ...z, startFrame: Math.max(0, Number(e.target.value) || 0) };
-                      setZones(next);
-                    }}
-                    placeholder="Start"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={z.endFrame}
-                    onChange={(e) => {
-                      const next = [...zones];
-                      next[idx] = { ...z, endFrame: Math.max(0, Number(e.target.value) || 0) };
-                      setZones(next);
-                    }}
-                    placeholder="End"
-                  />
-                  <input
-                    type="number"
-                    min={0.2}
-                    max={3.0}
-                    step={0.05}
-                    value={z.bitrateFactor}
-                    onChange={(e) => {
-                      const next = [...zones];
-                      next[idx] = {
-                        ...z,
-                        bitrateFactor: Math.max(0.2, Math.min(3.0, Number(e.target.value) || 1.0)),
-                      };
-                      setZones(next);
-                    }}
-                    placeholder="Factor"
-                  />
-                  <button
-                    className="secondary"
-                    style={{ padding: "4px 8px", fontSize: 11, color: "var(--err)" }}
-                    onClick={() => setZones(zones.filter((_, i) => i !== idx))}
-                  >
-                    ✕
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <ClosedCaptionsPanel
-        existingAssets={project.assets}
-        onBrowse={onBrowse}
-        onAddVideo={addVideo}
-        onStatus={onStatus}
-      />
+      </details>
 
       {report && (
         <EncodeReportCard

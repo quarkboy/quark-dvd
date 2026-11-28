@@ -420,41 +420,56 @@ export function BuildTestView({
                 <button onClick={() => onAnalyze("vm", built.report.isoPath ? "iso" : "folder")}>
                   Open output in VM
                 </button>
-                {built.report.isoPath && (
-                  <button
-                    onClick={() =>
-                      onBrowse(
-                        "Choose DDP 2.00 Replication Master Folder",
-                        "dir",
-                        project.settings.outputDir || ".",
-                        async (ddpDir) => {
-                          setPhase("Exporting DDP 2.00 replication master…");
-                          try {
-                            const sep = ddpDir.includes("\\") ? "\\" : "/";
-                            const cleanDir = ddpDir.replace(/[\\/]+$/, "");
-                            const mdsPath = `${cleanDir}${sep}${project.settings.volumeId || "QUARK_DVD"}.mds`;
-                            const res = await quark.exportDdp({
-                              isoPath: built.report.isoPath!,
-                              outputDir: cleanDir,
-                              volumeId: project.settings.volumeId || "QUARK_DVD",
-                              trackPath: project.settings.layerBreakPath ?? "otp",
-                              layer0Sectors: 0,
-                              mdsPath,
-                            });
-                            setPhase(
-                              `Exported DDP 2.00 (${res.totalSectors} sectors, ${res.trackPath.toUpperCase()}) -> ${res.outputDir}`
-                            );
-                          } catch (e) {
-                            setPhase(`DDP export failed: ${String(e)}`);
-                          }
-                        }
-                      )
-                    }
-                  >
-                    Export DDP 2.00…
-                  </button>
-                )}
               </div>
+              {built.report.isoPath && (
+                <details
+                  style={{
+                    marginTop: 6,
+                    padding: "6px 10px",
+                    background: "var(--panel-alt)",
+                    borderRadius: 6,
+                    fontSize: 12,
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                    Replication Mastering (DDP 2.00 + .mds)
+                  </summary>
+                  <div style={{ marginTop: 8 }}>
+                    <button
+                      onClick={() =>
+                        onBrowse(
+                          "Choose DDP 2.00 Replication Master Folder",
+                          "dir",
+                          project.settings.outputDir || ".",
+                          async (ddpDir) => {
+                            setPhase("Exporting DDP 2.00 replication master…");
+                            try {
+                              const sep = ddpDir.includes("\\") ? "\\" : "/";
+                              const cleanDir = ddpDir.replace(/[\\/]+$/, "");
+                              const mdsPath = `${cleanDir}${sep}${project.settings.volumeId || "QUARK_DVD"}.mds`;
+                              const res = await quark.exportDdp({
+                                isoPath: built.report.isoPath!,
+                                outputDir: cleanDir,
+                                volumeId: project.settings.volumeId || "QUARK_DVD",
+                                trackPath: project.settings.layerBreakPath ?? "otp",
+                                layer0Sectors: 0,
+                                mdsPath,
+                              });
+                              setPhase(
+                                `Exported DDP 2.00 (${res.totalSectors} sectors, ${res.trackPath.toUpperCase()}) -> ${res.outputDir}`
+                              );
+                            } catch (e) {
+                              setPhase(`DDP export failed: ${String(e)}`);
+                            }
+                          }
+                        )
+                      }
+                    >
+                      Export DDP 2.00…
+                    </button>
+                  </div>
+                </details>
+              )}
             </>
           ) : (
             <p>No recorded build for this project.</p>

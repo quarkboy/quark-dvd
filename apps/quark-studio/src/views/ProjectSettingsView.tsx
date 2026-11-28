@@ -61,23 +61,15 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
         <h1>Project settings</h1>
       </header>
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Disc properties</h3>
+        <h3 style={{ marginTop: 0 }}>Disc essentials</h3>
         <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1.5fr", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr 0.8fr", gap: 8 }}>
             <label>
               Project Name (Studio Only)
               <input
                 style={{ width: "100%", marginTop: 3 }}
                 value={project.meta.name}
                 onChange={(e) => patchMeta({ name: e.target.value })}
-              />
-            </label>
-            <label>
-              Author
-              <input
-                style={{ width: "100%", marginTop: 3 }}
-                value={project.meta.author}
-                onChange={(e) => patchMeta({ author: e.target.value })}
               />
             </label>
             <label>
@@ -88,9 +80,19 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 onChange={(e) => patchSettings({ volumeId: e.target.value })}
               />
             </label>
+            <label>
+              Default Language
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                maxLength={2}
+                value={project.settings.defaultLanguage}
+                onChange={(e) => patchSettings({ defaultLanguage: e.target.value.toLowerCase() })}
+                placeholder="en"
+              />
+            </label>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 2fr", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
             <label>
               TV Standard
               <select
@@ -126,10 +128,29 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 <option value="DVD-9">DVD-9 (8.5 GB DL)</option>
               </select>
             </label>
-            <EditQvm owner={{ kind: "firstPlay" }} label="Edit First Play QVM…" />
           </div>
+        </div>
+      </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr 1.5fr", gap: 8 }}>
+      {/* Collapsible Metadata & Notes */}
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Metadata, Provider ID &amp; Project Notes —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            {project.settings.providerId || "QUARK-DVD STUDIO"}
+            {project.meta.author ? ` · ${project.meta.author}` : ""}
+          </span>
+        </summary>
+        <div className="mono" style={{ display: "grid", gap: 10, fontSize: 12, marginTop: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr 1.5fr", gap: 8 }}>
+            <label>
+              Author
+              <input
+                style={{ width: "100%", marginTop: 3 }}
+                value={project.meta.author}
+                onChange={(e) => patchMeta({ author: e.target.value })}
+              />
+            </label>
             <label>
               Provider ID (IFO Header)
               <input
@@ -138,16 +159,6 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
                 value={project.settings.providerId}
                 onChange={(e) => patchSettings({ providerId: e.target.value })}
                 placeholder="QUARK-DVD STUDIO"
-              />
-            </label>
-            <label>
-              Default Menu Language (ISO 639-1)
-              <input
-                style={{ width: "100%", marginTop: 3 }}
-                maxLength={2}
-                value={project.settings.defaultLanguage}
-                onChange={(e) => patchSettings({ defaultLanguage: e.target.value.toLowerCase() })}
-                placeholder="en"
               />
             </label>
             <label>
@@ -160,7 +171,6 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               />
             </label>
           </div>
-
           <label>
             Project Notes (Studio Only)
             <textarea
@@ -172,12 +182,27 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
             />
           </label>
         </div>
-      </div>
+      </details>
 
-      {/* Commercial DVD-Video Mastering: Region Mask, Multi-Disc, Parental, Hybrid Content */}
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>Mastering, Regions &amp; Hybrid Content</h3>
-        <div className="mono" style={{ display: "grid", gap: 12, fontSize: 12 }}>
+      {/* Collapsible Commercial Mastering, Regions & Boot Script */}
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Commercial Mastering, Regions &amp; First-Play Script —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            {(project.settings.regionMask ?? 0) === 0
+              ? "Region-Free"
+              : `Mask 0x${(project.settings.regionMask ?? 0).toString(16).toUpperCase().padStart(2, "0")}`}{" "}
+            · Vol {project.settings.volumeNumber ?? 1}/{project.settings.nbrOfVolumes ?? 1}
+            {project.settings.parentalCountry ? ` · PTL ${project.settings.parentalCountry}` : ""}
+          </span>
+        </summary>
+        <div className="mono" style={{ display: "grid", gap: 12, fontSize: 12, marginTop: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ color: "var(--muted)" }}>
+              Customize disc startup navigation (First-Play PGC):
+            </span>
+            <EditQvm owner={{ kind: "firstPlay" }} label="Edit First Play QVM…" />
+          </div>
           <div>
             <div
               style={{
@@ -335,59 +360,82 @@ export function ProjectSettingsView({ project, discPath, onChangeProject }: Prop
               </label>
             </div>
           )}
-
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <label>
-              JACKET_P Folder (Optional DVD-Video Stills)
-              <div className="path-field" style={{ marginTop: 3 }}>
-                <input
-                  value={project.settings.jacketPDir ?? ""}
-                  onChange={(e) => patchSettings({ jacketPDir: e.target.value })}
-                  placeholder="Optional folder with J00___5L/M/S.MP2"
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={async () => {
-                    const dir = await pick({
-                      title: "Select JACKET_P Folder",
-                      mode: "dir",
-                      initialPath: project.settings.jacketPDir || project.settings.outputDir || ".",
-                    });
-                    if (dir) patchSettings({ jacketPDir: dir });
-                  }}
-                >
-                  Browse…
-                </button>
-              </div>
-            </label>
-            <label>
-              DVD-ROM Hybrid Folder (Optional Bonus Files)
-              <div className="path-field" style={{ marginTop: 3 }}>
-                <input
-                  value={project.settings.dvdRomDir ?? ""}
-                  onChange={(e) => patchSettings({ dvdRomDir: e.target.value })}
-                  placeholder="Optional PC/Mac bonus files folder"
-                />
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={async () => {
-                    const dir = await pick({
-                      title: "Select DVD-ROM Hybrid Folder",
-                      mode: "dir",
-                      initialPath: project.settings.dvdRomDir || project.settings.outputDir || ".",
-                    });
-                    if (dir) patchSettings({ dvdRomDir: dir });
-                  }}
-                >
-                  Browse…
-                </button>
-              </div>
-            </label>
-          </div>
         </div>
-      </div>
+      </details>
+
+      {/* Collapsible Hybrid Disc Content (JACKET_P & DVD-ROM) */}
+      <details className="card" style={{ padding: "10px 14px" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
+          Hybrid Disc Content (JACKET_P &amp; DVD-ROM) —{" "}
+          <span className="mono" style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11.5 }}>
+            {[
+              project.settings.jacketPDir ? "JACKET_P" : null,
+              project.settings.dvdRomDir ? "DVD-ROM" : null,
+            ]
+              .filter(Boolean)
+              .join(" + ") || "None"}
+          </span>
+        </summary>
+        <div
+          className="mono"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 8,
+            fontSize: 12,
+            marginTop: 12,
+          }}
+        >
+          <label>
+            JACKET_P Folder (Optional DVD-Video Stills)
+            <div className="path-field" style={{ marginTop: 3 }}>
+              <input
+                value={project.settings.jacketPDir ?? ""}
+                onChange={(e) => patchSettings({ jacketPDir: e.target.value })}
+                placeholder="Optional folder with J00___5L/M/S.MP2"
+              />
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  const dir = await pick({
+                    title: "Select JACKET_P Folder",
+                    mode: "dir",
+                    initialPath: project.settings.jacketPDir || project.settings.outputDir || ".",
+                  });
+                  if (dir) patchSettings({ jacketPDir: dir });
+                }}
+              >
+                Browse…
+              </button>
+            </div>
+          </label>
+          <label>
+            DVD-ROM Hybrid Folder (Optional Bonus Files)
+            <div className="path-field" style={{ marginTop: 3 }}>
+              <input
+                value={project.settings.dvdRomDir ?? ""}
+                onChange={(e) => patchSettings({ dvdRomDir: e.target.value })}
+                placeholder="Optional PC/Mac bonus files folder"
+              />
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  const dir = await pick({
+                    title: "Select DVD-ROM Hybrid Folder",
+                    mode: "dir",
+                    initialPath: project.settings.dvdRomDir || project.settings.outputDir || ".",
+                  });
+                  if (dir) patchSettings({ dvdRomDir: dir });
+                }}
+              >
+                Browse…
+              </button>
+            </div>
+          </label>
+        </div>
+      </details>
       {activeDisc && activeDisc.titles.length > 0 && (
         <div className="card">
           <div

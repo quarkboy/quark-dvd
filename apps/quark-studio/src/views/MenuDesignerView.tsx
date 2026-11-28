@@ -1809,120 +1809,6 @@ export function MenuDesignerView({
                     </label>
                   </div>
 
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-                    <label>
-                      Domain
-                      <select
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeProjMenu.domain}
-                        onChange={(e) =>
-                          patchProjMenu({ domain: e.target.value as "VMGM" | "VTSM" })
-                        }
-                      >
-                        <option value="VTSM">VTSM</option>
-                        <option value="VMGM">VMGM</option>
-                      </select>
-                    </label>
-                    <label>
-                      VTS #
-                      <input
-                        type="number"
-                        min={1}
-                        max={99}
-                        disabled={activeProjMenu.domain === "VMGM"}
-                        title={
-                          activeProjMenu.domain === "VMGM"
-                            ? "VMGM menus belong to the Video Manager, not a VTS"
-                            : undefined
-                        }
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeProjMenu.vts}
-                        onChange={(e) =>
-                          patchProjMenu({ vts: Math.max(1, Number(e.target.value) || 1) })
-                        }
-                      />
-                    </label>
-                    <label>
-                      Still Time (255=∞)
-                      <input
-                        type="number"
-                        min={0}
-                        max={255}
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeProjMenu.stillTime}
-                        onChange={(e) =>
-                          patchProjMenu({
-                            stillTime: Math.max(0, Math.min(255, Number(e.target.value) || 0)),
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                    <label>
-                      Forced Selected Button (0=auto)
-                      <input
-                        type="number"
-                        min={0}
-                        max={36}
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeProjMenu.forcedSelectedBtn ?? 0}
-                        onChange={(e) =>
-                          patchProjMenu({
-                            forcedSelectedBtn: Math.max(
-                              0,
-                              Math.min(36, Number(e.target.value) || 0)
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                    <label>
-                      Forced Activated Button (0=none)
-                      <input
-                        type="number"
-                        min={0}
-                        max={36}
-                        style={{ width: "100%", marginTop: 3 }}
-                        value={activeProjMenu.forcedActivatedBtn ?? 0}
-                        onChange={(e) =>
-                          patchProjMenu({
-                            forcedActivatedBtn: Math.max(
-                              0,
-                              Math.min(36, Number(e.target.value) || 0)
-                            ),
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  <label>
-                    Display Mode Button Groups (16:9 / 4:3 Projection)
-                    <select
-                      style={{ width: "100%", marginTop: 3 }}
-                      value={activeProjMenu.displayModes ?? "single"}
-                      onChange={(e) =>
-                        patchProjMenu({
-                          displayModes: e.target.value as
-                            "single" | "wide_lb" | "wide_ps" | "wide_lb_ps",
-                        })
-                      }
-                    >
-                      <option value="single">Single Mode (up to 36 buttons)</option>
-                      <option value="wide_lb">
-                        2-Mode: 16:9 Wide + 4:3 Letterbox (up to 18 buttons)
-                      </option>
-                      <option value="wide_ps">
-                        2-Mode: 16:9 Wide + 4:3 Pan &amp; Scan (up to 18 buttons)
-                      </option>
-                      <option value="wide_lb_ps">
-                        3-Mode: 16:9 Wide + 4:3 LB + 4:3 P&amp;S (up to 12 buttons)
-                      </option>
-                    </select>
-                  </label>
-
                   <div>
                     <div className="section-label">Menu video (.m2v)</div>
                     <p>
@@ -2111,65 +1997,205 @@ export function MenuDesignerView({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="section-label">SPU Highlight Overlay (PNG/BMP)</div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <select
-                        style={{ flex: 1 }}
-                        value={activeProjMenu.overlayImagePath}
-                        onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
+                  <details
+                    style={{
+                      padding: "8px 10px",
+                      background: "var(--panel-alt)",
+                      borderRadius: 6,
+                    }}
+                  >
+                    <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                      Advanced Menu Timing, Display Modes &amp; Hardware Flags —{" "}
+                      <span
+                        className="mono"
+                        style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11 }}
                       >
-                        <option value="">(auto-generated button boxes on build)</option>
-                        {activeProjMenu.overlayImagePath &&
-                          !imageAssets.some((a) => a.path === activeProjMenu.overlayImagePath) && (
-                            <option value={activeProjMenu.overlayImagePath}>
-                              {activeProjMenu.overlayImagePath}
-                            </option>
-                          )}
-                        {imageAssets.map((a) => (
-                          <option key={a.id} value={a.path}>
-                            {a.name}
+                        {activeProjMenu.domain}
+                        {activeProjMenu.domain === "VTSM" ? ` ${activeProjMenu.vts}` : ""} · Still{" "}
+                        {activeProjMenu.stillTime === 255 ? "∞" : `${activeProjMenu.stillTime}s`} ·{" "}
+                        {(activeProjMenu.displayModes ?? "single") === "single"
+                          ? "Single-Mode"
+                          : activeProjMenu.displayModes}
+                      </span>
+                    </summary>
+                    <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                        <label>
+                          Domain
+                          <select
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={activeProjMenu.domain}
+                            onChange={(e) =>
+                              patchProjMenu({ domain: e.target.value as "VMGM" | "VTSM" })
+                            }
+                          >
+                            <option value="VTSM">VTSM</option>
+                            <option value="VMGM">VMGM</option>
+                          </select>
+                        </label>
+                        <label>
+                          VTS #
+                          <input
+                            type="number"
+                            min={1}
+                            max={99}
+                            disabled={activeProjMenu.domain === "VMGM"}
+                            title={
+                              activeProjMenu.domain === "VMGM"
+                                ? "VMGM menus belong to the Video Manager, not a VTS"
+                                : undefined
+                            }
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={activeProjMenu.vts}
+                            onChange={(e) =>
+                              patchProjMenu({ vts: Math.max(1, Number(e.target.value) || 1) })
+                            }
+                          />
+                        </label>
+                        <label>
+                          Still Time (255=∞)
+                          <input
+                            type="number"
+                            min={0}
+                            max={255}
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={activeProjMenu.stillTime}
+                            onChange={(e) =>
+                              patchProjMenu({
+                                stillTime: Math.max(0, Math.min(255, Number(e.target.value) || 0)),
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                        <label>
+                          Forced Selected Button (0=auto)
+                          <input
+                            type="number"
+                            min={0}
+                            max={36}
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={activeProjMenu.forcedSelectedBtn ?? 0}
+                            onChange={(e) =>
+                              patchProjMenu({
+                                forcedSelectedBtn: Math.max(
+                                  0,
+                                  Math.min(36, Number(e.target.value) || 0)
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                        <label>
+                          Forced Activated Button (0=none)
+                          <input
+                            type="number"
+                            min={0}
+                            max={36}
+                            style={{ width: "100%", marginTop: 3 }}
+                            value={activeProjMenu.forcedActivatedBtn ?? 0}
+                            onChange={(e) =>
+                              patchProjMenu({
+                                forcedActivatedBtn: Math.max(
+                                  0,
+                                  Math.min(36, Number(e.target.value) || 0)
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <label>
+                        Display Mode Button Groups (16:9 / 4:3 Projection)
+                        <select
+                          style={{ width: "100%", marginTop: 3 }}
+                          value={activeProjMenu.displayModes ?? "single"}
+                          onChange={(e) =>
+                            patchProjMenu({
+                              displayModes: e.target.value as
+                                "single" | "wide_lb" | "wide_ps" | "wide_lb_ps",
+                            })
+                          }
+                        >
+                          <option value="single">Single Mode (up to 36 buttons)</option>
+                          <option value="wide_lb">
+                            2-Mode: 16:9 Wide + 4:3 Letterbox (up to 18 buttons)
                           </option>
-                        ))}
-                      </select>
-                      <button
-                        className="secondary"
-                        onClick={() =>
-                          onBrowse(
-                            "Select SPU Overlay",
-                            "file",
-                            activeProjMenu.overlayImagePath || project.settings.outputDir,
-                            (p) => patchProjMenu({ overlayImagePath: p })
-                          )
-                        }
-                      >
-                        Browse…
-                      </button>
+                          <option value="wide_ps">
+                            2-Mode: 16:9 Wide + 4:3 Pan &amp; Scan (up to 18 buttons)
+                          </option>
+                          <option value="wide_lb_ps">
+                            3-Mode: 16:9 Wide + 4:3 LB + 4:3 P&amp;S (up to 12 buttons)
+                          </option>
+                        </select>
+                      </label>
+
+                      <div>
+                        <div className="section-label">SPU Highlight Overlay (PNG/BMP/.sup)</div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <select
+                            style={{ flex: 1 }}
+                            value={activeProjMenu.overlayImagePath}
+                            onChange={(e) => patchProjMenu({ overlayImagePath: e.target.value })}
+                          >
+                            <option value="">(auto-generated button boxes on build)</option>
+                            {activeProjMenu.overlayImagePath &&
+                              !imageAssets.some(
+                                (a) => a.path === activeProjMenu.overlayImagePath
+                              ) && (
+                                <option value={activeProjMenu.overlayImagePath}>
+                                  {activeProjMenu.overlayImagePath}
+                                </option>
+                              )}
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.path}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            className="secondary"
+                            onClick={() =>
+                              onBrowse(
+                                "Select SPU Overlay",
+                                "file",
+                                activeProjMenu.overlayImagePath || project.settings.outputDir,
+                                (p) => patchProjMenu({ overlayImagePath: p })
+                              )
+                            }
+                          >
+                            Browse…
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                        {!activeDiscMenu && (
+                          <>
+                            <EditQvm
+                              owner={{ kind: "menu", id: activeProjMenu.id, slot: "preScript" }}
+                              label="Edit menu entry QVM…"
+                            />
+                            <EditQvm
+                              owner={{ kind: "menu", id: activeProjMenu.id, slot: "postScript" }}
+                              label="Edit menu end QVM…"
+                            />
+                          </>
+                        )}
+                      </div>
+
+                      {!activeDiscMenu && (
+                        <PuoMaskEditor
+                          value={activeProjMenu.uopMask ?? 0}
+                          onChange={(uopMask) => patchProjMenu({ uopMask })}
+                          title="Menu UOP / PUO"
+                        />
+                      )}
                     </div>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                    {!activeDiscMenu && (
-                      <>
-                        <EditQvm
-                          owner={{ kind: "menu", id: activeProjMenu.id, slot: "preScript" }}
-                          label="Edit menu entry QVM…"
-                        />
-                        <EditQvm
-                          owner={{ kind: "menu", id: activeProjMenu.id, slot: "postScript" }}
-                          label="Edit menu end QVM…"
-                        />
-                      </>
-                    )}
-                  </div>
-
-                  {!activeDiscMenu && (
-                    <PuoMaskEditor
-                      value={activeProjMenu.uopMask ?? 0}
-                      onChange={(uopMask) => patchProjMenu({ uopMask })}
-                      title="Menu UOP / PUO"
-                    />
-                  )}
+                  </details>
                 </div>
               )}
 

@@ -395,17 +395,6 @@ export function TimelineView({
                 })()}
             </div>
           </div>
-          {/* Title Pre/Post Scripts */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <EditQvm
-              owner={{ kind: "title", id: activeTitle.id, slot: "preScript" }}
-              label="Edit title entry QVM…"
-            />
-            <EditQvm
-              owner={{ kind: "title", id: activeTitle.id, slot: "postScript" }}
-              label="Edit title end QVM…"
-            />
-          </div>
           <TitleEndEditor
             key={JSON.stringify([activeTitle.id, activeTitle.postScript])}
             project={project}
@@ -413,116 +402,154 @@ export function TimelineView({
             onChange={onChangeProject}
             onTest={onTestEnd}
           />
-          <div
+          <details
             style={{
-              padding: 10,
+              padding: "8px 10px",
               background: "var(--panel-alt)",
               borderRadius: 6,
-              display: "grid",
-              gap: 8,
               fontSize: 12,
             }}
           >
-            <strong>PGC Playback, Flow &amp; Parental Rating</strong>
-            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1.2fr", gap: 8 }}>
-              <label>
-                PG Playback Mode
-                <select
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.pgPlaybackMode ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, { pgPlaybackMode: Number(e.target.value) })
-                  }
-                >
-                  <option value={0}>Sequential (Normal)</option>
-                  <option value={2}>Random (2+ programs)</option>
-                  <option value={130}>Shuffle (2+ programs)</option>
-                </select>
-              </label>
-              <label>
-                PGC Still Time (s, 255=∞)
-                <input
-                  type="number"
-                  min={0}
-                  max={255}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.stillTime ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, {
-                      stillTime: Math.max(0, Math.min(255, parseInt(e.target.value, 10) || 0)),
-                    })
-                  }
-                />
-              </label>
-              <label>
-                Parental Level (PTL_MAIT)
-                <select
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.parentalLevel ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, { parentalLevel: Number(e.target.value) })
-                  }
-                >
-                  <option value={0}>0 — Unrated / None</option>
-                  <option value={1}>1 — G (All Ages)</option>
-                  <option value={2}>2 — PG</option>
-                  <option value={3}>3 — PG-13</option>
-                  <option value={4}>4 — R</option>
-                  <option value={5}>5 — NC-17</option>
-                  <option value={6}>6 — Level 6</option>
-                  <option value={7}>7 — Level 7</option>
-                  <option value={8}>8 — Level 8 (Adult)</option>
-                </select>
-              </label>
+            <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+              PGC Playback, Flow &amp; Parental Rating —{" "}
+              <span
+                className="mono"
+                style={{ fontWeight: 400, color: "var(--muted)", fontSize: 11 }}
+              >
+                {(activeTitle.pgPlaybackMode ?? 0) === 0
+                  ? "Sequential"
+                  : (activeTitle.pgPlaybackMode ?? 0) >= 128
+                    ? "Shuffle"
+                    : "Random"}
+                {(activeTitle.stillTime ?? 0) > 0 ? ` · Still ${activeTitle.stillTime}s` : ""}
+                {(activeTitle.parentalLevel ?? 0) > 0
+                  ? ` · Level ${activeTitle.parentalLevel}`
+                  : " · Unrated"}
+              </span>
+            </summary>
+            <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1.2fr", gap: 8 }}>
+                <label>
+                  PG Playback Mode
+                  <select
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.pgPlaybackMode ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, { pgPlaybackMode: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>Sequential (Normal)</option>
+                    <option value={2}>Random (2+ programs)</option>
+                    <option value={130}>Shuffle (2+ programs)</option>
+                  </select>
+                </label>
+                <label>
+                  PGC Still Time (s, 255=∞)
+                  <input
+                    type="number"
+                    min={0}
+                    max={255}
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.stillTime ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, {
+                        stillTime: Math.max(0, Math.min(255, parseInt(e.target.value, 10) || 0)),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Parental Level (PTL_MAIT)
+                  <select
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.parentalLevel ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, { parentalLevel: Number(e.target.value) })
+                    }
+                  >
+                    <option value={0}>0 — Unrated / None</option>
+                    <option value={1}>1 — G (All Ages)</option>
+                    <option value={2}>2 — PG</option>
+                    <option value={3}>3 — PG-13</option>
+                    <option value={4}>4 — R</option>
+                    <option value={5}>5 — NC-17</option>
+                    <option value={6}>6 — Level 6</option>
+                    <option value={7}>7 — Level 7</option>
+                    <option value={8}>8 — Level 8 (Adult)</option>
+                  </select>
+                </label>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                <label>
+                  Next PGC # (0=none)
+                  <input
+                    type="number"
+                    min={0}
+                    max={65535}
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.nextPgcNr ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, {
+                        nextPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Prev PGC # (0=none)
+                  <input
+                    type="number"
+                    min={0}
+                    max={65535}
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.prevPgcNr ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, {
+                        prevPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  GoUp PGC # (0=none)
+                  <input
+                    type="number"
+                    min={0}
+                    max={65535}
+                    style={{ width: "100%", marginTop: 3 }}
+                    value={activeTitle.goupPgcNr ?? 0}
+                    onChange={(e) =>
+                      patchTitle(activeTitle.id, {
+                        goupPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
+                      })
+                    }
+                  />
+                </label>
+              </div>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-              <label>
-                Next PGC # (0=none)
-                <input
-                  type="number"
-                  min={0}
-                  max={65535}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.nextPgcNr ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, {
-                      nextPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
-                    })
-                  }
-                />
-              </label>
-              <label>
-                Prev PGC # (0=none)
-                <input
-                  type="number"
-                  min={0}
-                  max={65535}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.prevPgcNr ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, {
-                      prevPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
-                    })
-                  }
-                />
-              </label>
-              <label>
-                GoUp PGC # (0=none)
-                <input
-                  type="number"
-                  min={0}
-                  max={65535}
-                  style={{ width: "100%", marginTop: 3 }}
-                  value={activeTitle.goupPgcNr ?? 0}
-                  onChange={(e) =>
-                    patchTitle(activeTitle.id, {
-                      goupPgcNr: Math.max(0, parseInt(e.target.value, 10) || 0),
-                    })
-                  }
-                />
-              </label>
+          </details>
+          <details
+            style={{
+              padding: "8px 10px",
+              background: "var(--panel-alt)",
+              borderRadius: 6,
+              fontSize: 12,
+            }}
+          >
+            <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+              Advanced Title VM Scripts (.qvm)
+            </summary>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 8 }}>
+              <EditQvm
+                owner={{ kind: "title", id: activeTitle.id, slot: "preScript" }}
+                label="Edit title entry QVM…"
+              />
+              <EditQvm
+                owner={{ kind: "title", id: activeTitle.id, slot: "postScript" }}
+                label="Edit title end QVM…"
+              />
             </div>
-          </div>
+          </details>
           <PuoMaskEditor
             value={activeTitle.uopMask ?? 0}
             onChange={(uopMask) => patchTitle(activeTitle.id, { uopMask })}
