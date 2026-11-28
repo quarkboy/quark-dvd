@@ -1939,18 +1939,45 @@ fn inter_mb_rd_cost(
     q_scale: i32,
     psy_trellis: f32,
 ) -> f64 {
-    let (ry, rcb, rcr) = apply_residuals(pred_y, pred_cb, pred_cr, cbp, field_dct, recon_blocks);
-    let mut sse_y = 0u64;
-    for i in 0..256 {
-        let d = i32::from(src_y[i]) - i32::from(ry[i]);
-        sse_y += (d * d) as u64;
-    }
-    let mut sse_c = 0u64;
-    for i in 0..64 {
-        let db = i32::from(src_cb[i]) - i32::from(rcb[i]);
-        let dr = i32::from(src_cr[i]) - i32::from(rcr[i]);
-        sse_c += (db * db + dr * dr) as u64;
-    }
+    let (sse_y, sse_c, recon_energy) = if cbp == 0 {
+        let mut sy = 0u32;
+        for i in 0..256 {
+            let d = i32::from(src_y[i]) - i32::from(pred_y[i]);
+            sy += (d * d) as u32;
+        }
+        let mut sc = 0u32;
+        for i in 0..64 {
+            let db = i32::from(src_cb[i]) - i32::from(pred_cb[i]);
+            let dr = i32::from(src_cr[i]) - i32::from(pred_cr[i]);
+            sc += (db * db + dr * dr) as u32;
+        }
+        let re = if psy_trellis > 0.0 {
+            mb_luma_ac_energy(pred_y)
+        } else {
+            0.0
+        };
+        (u64::from(sy), u64::from(sc), re)
+    } else {
+        let (ry, rcb, rcr) =
+            apply_residuals(pred_y, pred_cb, pred_cr, cbp, field_dct, recon_blocks);
+        let mut sy = 0u32;
+        for i in 0..256 {
+            let d = i32::from(src_y[i]) - i32::from(ry[i]);
+            sy += (d * d) as u32;
+        }
+        let mut sc = 0u32;
+        for i in 0..64 {
+            let db = i32::from(src_cb[i]) - i32::from(rcb[i]);
+            let dr = i32::from(src_cr[i]) - i32::from(rcr[i]);
+            sc += (db * db + dr * dr) as u32;
+        }
+        let re = if psy_trellis > 0.0 {
+            mb_luma_ac_energy(&ry)
+        } else {
+            0.0
+        };
+        (u64::from(sy), u64::from(sc), re)
+    };
     let mut bits = overhead_bits;
     if cbp != 0 {
         bits += 5; // Approximate CBP VLC length
@@ -1976,7 +2003,7 @@ fn inter_mb_rd_cost(
     let qs_f = f64::from(q_scale);
     let lambda = (0.15 * qs_f * qs_f).max(2.5);
     let psy_cost = if psy_trellis > 0.0 {
-        let energy_loss = (mb_luma_ac_energy(src_y) - mb_luma_ac_energy(&ry)).max(0.0);
+        let energy_loss = (mb_luma_ac_energy(src_y) - recon_energy).max(0.0);
         f64::from(psy_trellis) * 0.45 * qs_f * energy_loss
     } else {
         0.0
@@ -4422,15 +4449,20 @@ fn trellis_quantize_block(
         zero_dist[k + 1] = zero_dist[k] + c * c * (1.0 + psy_weight(idx));
     }
 
-    // Viterbi DP: state index `k + 1` (0 = before `start_k`, i.e., no non-zero coded yet)
+    // Viterbi DP: state index `k + 1` (0 = before `start_k`, i.e., no non-zero coded yet).
+    // Maintain a compact list of finite active states so sparse blocks skip all infinite gaps.
     let mut dp_cost = [f32::INFINITY; 65];
     let mut dp_prev = [0u8; 65];
     let mut dp_lvl = [0i16; 65];
+    let mut active_states = [0u8; 65];
+    let mut active_len = 1usize;
     dp_cost[start_k] = 0.0;
+    active_states[0] = start_k as u8;
 
     // Running minimum of `dp_cost[s] - zero_dist[s]` for states with `run >= 32` (always Escape = 24 bits)
     let mut best_esc_base = f32::INFINITY;
     let mut best_esc_state = start_k;
+    let use_b15_ac = is_intra && use_b15;
 
     for k in start_k..=last_nz {
         if k >= start_k + 32 {
@@ -4452,6 +4484,7 @@ fn trellis_quantize_block(
         let qv = i32::from(qm[idx]);
         let c_abs = dct[idx].abs();
         let pw = psy_weight(idx);
+        let zk = zero_dist[k];
 
         // Candidate levels: `b_lvl` and `b_lvl - 1` (if >= 1)
         let cand_count = if b_lvl > 1 { 2 } else { 1 };
@@ -4470,7 +4503,7 @@ fn trellis_quantize_block(
 
             // Check optimal Escape predecessor (`run >= 32`) in O(1)
             if best_esc_base.is_finite() {
-                let total = best_esc_base + zero_dist[k] + dist_k + lambda * 24.0;
+                let total = best_esc_base + zk + dist_k + lambda * 24.0;
                 if total < best_c {
                     best_c = total;
                     best_p = best_esc_state;
@@ -4478,24 +4511,23 @@ fn trellis_quantize_block(
                 }
             }
 
-            // Iterate backward from `k` down to `min_lut_state` with exact monotonic skip-dist pruning
-            for prev_state in (min_lut_state..=k).rev() {
-                let skip_dist = zero_dist[k] - zero_dist[prev_state];
+            // Iterate backward over ONLY finite active states with exact monotonic skip-dist pruning
+            for ai in (0..active_len).rev() {
+                let prev_state = usize::from(active_states[ai]);
+                if prev_state < min_lut_state {
+                    break;
+                }
+                let skip_dist = zk - zero_dist[prev_state];
                 if skip_dist + dist_k >= best_c {
                     break;
                 }
-                let prev_cost = dp_cost[prev_state];
-                if !prev_cost.is_finite() {
-                    continue;
-                }
                 let run = k - prev_state;
-                let first_ni = !is_intra && prev_state == start_k;
-                let bits = if is_intra && use_b15 {
+                let bits = if use_b15_ac {
                     ac_bit_len_b15(run, lvl)
                 } else {
-                    ac_bit_len_b14(run, lvl, first_ni)
+                    ac_bit_len_b14(run, lvl, !is_intra && prev_state == start_k)
                 };
-                let total = prev_cost + skip_dist + dist_k + lambda * (bits as f32);
+                let total = dp_cost[prev_state] + skip_dist + dist_k + lambda * (bits as f32);
                 if total < best_c {
                     best_c = total;
                     best_p = prev_state;
@@ -4506,6 +4538,8 @@ fn trellis_quantize_block(
         dp_cost[k + 1] = best_c;
         dp_prev[k + 1] = best_p as u8;
         dp_lvl[k + 1] = best_l as i16;
+        active_states[active_len] = (k + 1) as u8;
+        active_len += 1;
     }
 
     // Choose optimal termination (including all-zero block, which saves EOB + CBP overhead)
@@ -4515,11 +4549,8 @@ fn trellis_quantize_block(
         best_total += lambda * eob_bits;
     }
 
-    for k in start_k..=last_nz {
-        let state = k + 1;
-        if !dp_cost[state].is_finite() {
-            continue;
-        }
+    for &st_u8 in &active_states[1..active_len] {
+        let state = usize::from(st_u8);
         let tail_dist = zero_dist[end_state] - zero_dist[state];
         let total = dp_cost[state] + tail_dist + lambda * eob_bits;
         if total < best_total {
@@ -5924,38 +5955,48 @@ fn half_pel_chroma_sad(
     sad
 }
 
-/// Fast integer 4×4 Hadamard SATD over a 16×16 macroblock residual.
+/// Fast 16-wide auto-vectorized integer 4×4 Hadamard SATD over a 16×16 macroblock residual.
 fn satd_16x16(a: &[u8; 256], b: &[u8; 256]) -> u32 {
     let mut total = 0u32;
     for by in (0..16).step_by(4) {
-        for bx in (0..16).step_by(4) {
-            let mut m = [[0i32; 4]; 4];
-            for r in 0..4 {
-                let row = (by + r) * 16 + bx;
-                let d0 = i32::from(a[row]) - i32::from(b[row]);
-                let d1 = i32::from(a[row + 1]) - i32::from(b[row + 1]);
-                let d2 = i32::from(a[row + 2]) - i32::from(b[row + 2]);
-                let d3 = i32::from(a[row + 3]) - i32::from(b[row + 3]);
+        // Compute 4×16 residual strip in i16 (16-wide SIMD subtract)
+        let mut m = [[0i16; 16]; 4];
+        for r in 0..4 {
+            let row = (by + r) * 16;
+            let ar = &a[row..row + 16];
+            let br = &b[row..row + 16];
+            for bx in (0..16).step_by(4) {
+                let d0 = i16::from(ar[bx]) - i16::from(br[bx]);
+                let d1 = i16::from(ar[bx + 1]) - i16::from(br[bx + 1]);
+                let d2 = i16::from(ar[bx + 2]) - i16::from(br[bx + 2]);
+                let d3 = i16::from(ar[bx + 3]) - i16::from(br[bx + 3]);
                 let s0 = d0 + d2;
                 let s1 = d1 + d3;
                 let s2 = d0 - d2;
                 let s3 = d1 - d3;
-                m[r][0] = s0 + s1;
-                m[r][1] = s2 + s3;
-                m[r][2] = s0 - s1;
-                m[r][3] = s2 - s3;
-            }
-            for c in 0..4 {
-                let s0 = m[0][c] + m[2][c];
-                let s1 = m[1][c] + m[3][c];
-                let s2 = m[0][c] - m[2][c];
-                let s3 = m[1][c] - m[3][c];
-                total += (s0 + s1).unsigned_abs()
-                    + (s2 + s3).unsigned_abs()
-                    + (s0 - s1).unsigned_abs()
-                    + (s2 - s3).unsigned_abs();
+                m[r][bx] = s0 + s1;
+                m[r][bx + 1] = s2 + s3;
+                m[r][bx + 2] = s0 - s1;
+                m[r][bx + 3] = s2 - s3;
             }
         }
+        // Vertical 4-point Hadamard across all 16 columns at once (16-wide AVX2 i16 vector ops)
+        let r0 = &m[0];
+        let r1 = &m[1];
+        let r2 = &m[2];
+        let r3 = &m[3];
+        let mut strip_sum = 0u32;
+        for c in 0..16 {
+            let s0 = r0[c] + r2[c];
+            let s1 = r1[c] + r3[c];
+            let s2 = r0[c] - r2[c];
+            let s3 = r1[c] - r3[c];
+            strip_sum += u32::from((s0 + s1).unsigned_abs())
+                + u32::from((s2 + s3).unsigned_abs())
+                + u32::from((s0 - s1).unsigned_abs())
+                + u32::from((s2 - s3).unsigned_abs());
+        }
+        total += strip_sum;
     }
     (total + 1) >> 1
 }

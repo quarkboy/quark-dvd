@@ -17,40 +17,53 @@ const C5: i32 = 9102; // round(cos(5*pi/16) * 16384)
 const C6: i32 = 6270; // round(cos(6*pi/16) * 16384)
 const C7: i32 = 3196; // round(cos(7*pi/16) * 16384)
 
-/// Rounded arithmetic right shift for signed `i32` (matches `f64::round` on half-integers).
+/// Branchless rounded arithmetic right shift for signed `i32` (matches `f64::round` on
+/// half-integers and auto-vectorizes cleanly to AVX2/NEON vector shifts).
 #[inline]
 fn round_shift_i32(v: i32, bits: u32) -> i32 {
     let half = 1i32 << (bits - 1);
-    if v >= 0 {
-        (v + half) >> bits
-    } else {
-        -((-v + half) >> bits)
-    }
+    let mask = v >> 31;
+    let abs_v = (v ^ mask).wrapping_sub(mask);
+    let shifted = (abs_v + half) >> bits;
+    (shifted ^ mask).wrapping_sub(mask)
 }
 
 /// Fast integer separable 2D 8×8 Forward DCT (`spatial[y*8 + x]` -> `coeffs[v*8 + u]`).
+/// Both Pass 1 and Pass 2 run as 8-wide contiguous `i32` butterfly loops for LLVM auto-vectorization.
 pub fn fdct_8x8(spatial: &[i16; 64]) -> [i32; 64] {
-    // Pass 1: 1D FDCT across 8 rows (output scaled by `2 * sqrt(2)` -> shifted by 13 bits)
-    let mut tmp = [0i32; 64];
+    // Transpose 8×8 input into 8 contiguous 8-lane rows so Pass 1 vectorizes 8 rows in parallel.
+    let mut x0 = [0i32; 8];
+    let mut x1 = [0i32; 8];
+    let mut x2 = [0i32; 8];
+    let mut x3 = [0i32; 8];
+    let mut x4 = [0i32; 8];
+    let mut x5 = [0i32; 8];
+    let mut x6 = [0i32; 8];
+    let mut x7 = [0i32; 8];
     for y in 0..8 {
         let r = y * 8;
-        let x0 = i32::from(spatial[r]);
-        let x1 = i32::from(spatial[r + 1]);
-        let x2 = i32::from(spatial[r + 2]);
-        let x3 = i32::from(spatial[r + 3]);
-        let x4 = i32::from(spatial[r + 4]);
-        let x5 = i32::from(spatial[r + 5]);
-        let x6 = i32::from(spatial[r + 6]);
-        let x7 = i32::from(spatial[r + 7]);
+        x0[y] = i32::from(spatial[r]);
+        x1[y] = i32::from(spatial[r + 1]);
+        x2[y] = i32::from(spatial[r + 2]);
+        x3[y] = i32::from(spatial[r + 3]);
+        x4[y] = i32::from(spatial[r + 4]);
+        x5[y] = i32::from(spatial[r + 5]);
+        x6[y] = i32::from(spatial[r + 6]);
+        x7[y] = i32::from(spatial[r + 7]);
+    }
 
-        let s0 = x0 + x7;
-        let s7 = x0 - x7;
-        let s1 = x1 + x6;
-        let s6 = x1 - x6;
-        let s2 = x2 + x5;
-        let s5 = x2 - x5;
-        let s3 = x3 + x4;
-        let s4 = x3 - x4;
+    // Pass 1: 1D FDCT across all 8 rows simultaneously (8-wide SIMD-friendly loop).
+    // Results are stored in `t_col[u][y]` (transposed relative to row-major `tmp[y][u]`).
+    let mut tmp = [[0i32; 8]; 8];
+    for y in 0..8 {
+        let s0 = x0[y] + x7[y];
+        let s7 = x0[y] - x7[y];
+        let s1 = x1[y] + x6[y];
+        let s6 = x1[y] - x6[y];
+        let s2 = x2[y] + x5[y];
+        let s5 = x2[y] - x5[y];
+        let s3 = x3[y] + x4[y];
+        let s4 = x3[y] - x4[y];
 
         let t0 = s0 + s3;
         let t3 = s0 - s3;
@@ -58,53 +71,80 @@ pub fn fdct_8x8(spatial: &[i16; 64]) -> [i32; 64] {
         let t2 = s1 - s2;
 
         // Pass 1: `>> 13` keeps 2 fractional bits (`tmp = 4 * 1D_orthonormal`)
-        tmp[r] = round_shift_i32((t0 + t1) * C4, 13);
-        tmp[r + 4] = round_shift_i32((t0 - t1) * C4, 13);
-        tmp[r + 2] = round_shift_i32(t3 * C2 + t2 * C6, 13);
-        tmp[r + 6] = round_shift_i32(t3 * C6 - t2 * C2, 13);
+        tmp[0][y] = round_shift_i32((t0 + t1) * C4, 13);
+        tmp[4][y] = round_shift_i32((t0 - t1) * C4, 13);
+        tmp[2][y] = round_shift_i32(t3 * C2 + t2 * C6, 13);
+        tmp[6][y] = round_shift_i32(t3 * C6 - t2 * C2, 13);
 
-        tmp[r + 1] = round_shift_i32(s7 * C1 + s6 * C3 + s5 * C5 + s4 * C7, 13);
-        tmp[r + 3] = round_shift_i32(s7 * C3 - s6 * C7 - s5 * C1 - s4 * C5, 13);
-        tmp[r + 5] = round_shift_i32(s7 * C5 - s6 * C1 + s5 * C7 + s4 * C3, 13);
-        tmp[r + 7] = round_shift_i32(s7 * C7 - s6 * C5 + s5 * C3 - s4 * C1, 13);
+        tmp[1][y] = round_shift_i32(s7 * C1 + s6 * C3 + s5 * C5 + s4 * C7, 13);
+        tmp[3][y] = round_shift_i32(s7 * C3 - s6 * C7 - s5 * C1 - s4 * C5, 13);
+        tmp[5][y] = round_shift_i32(s7 * C5 - s6 * C1 + s5 * C7 + s4 * C3, 13);
+        tmp[7][y] = round_shift_i32(s7 * C7 - s6 * C5 + s5 * C3 - s4 * C1, 13);
     }
 
-    // Pass 2: 1D FDCT across 8 columns (`>> 17` -> exact 1x 2D orthonormal DCT)
-    let mut out = [0i32; 64];
+    // Transpose `tmp[u][y]` -> `col[y][u]` so Pass 2 vectorizes all 8 frequency columns in parallel.
+    let mut r0 = [0i32; 8];
+    let mut r1 = [0i32; 8];
+    let mut r2 = [0i32; 8];
+    let mut r3 = [0i32; 8];
+    let mut r4 = [0i32; 8];
+    let mut r5 = [0i32; 8];
+    let mut r6 = [0i32; 8];
+    let mut r7 = [0i32; 8];
     for u in 0..8 {
-        let x0 = tmp[u];
-        let x1 = tmp[8 + u];
-        let x2 = tmp[16 + u];
-        let x3 = tmp[24 + u];
-        let x4 = tmp[32 + u];
-        let x5 = tmp[40 + u];
-        let x6 = tmp[48 + u];
-        let x7 = tmp[56 + u];
+        r0[u] = tmp[u][0];
+        r1[u] = tmp[u][1];
+        r2[u] = tmp[u][2];
+        r3[u] = tmp[u][3];
+        r4[u] = tmp[u][4];
+        r5[u] = tmp[u][5];
+        r6[u] = tmp[u][6];
+        r7[u] = tmp[u][7];
+    }
 
-        let s0 = x0 + x7;
-        let s7 = x0 - x7;
-        let s1 = x1 + x6;
-        let s6 = x1 - x6;
-        let s2 = x2 + x5;
-        let s5 = x2 - x5;
-        let s3 = x3 + x4;
-        let s4 = x3 - x4;
+    // Pass 2: 1D FDCT across all 8 columns simultaneously (`>> 17` -> exact 1x 2D orthonormal DCT)
+    let mut out = [0i32; 64];
+    let mut o0 = [0i32; 8];
+    let mut o1 = [0i32; 8];
+    let mut o2 = [0i32; 8];
+    let mut o3 = [0i32; 8];
+    let mut o4 = [0i32; 8];
+    let mut o5 = [0i32; 8];
+    let mut o6 = [0i32; 8];
+    let mut o7 = [0i32; 8];
+    for u in 0..8 {
+        let s0 = r0[u] + r7[u];
+        let s7 = r0[u] - r7[u];
+        let s1 = r1[u] + r6[u];
+        let s6 = r1[u] - r6[u];
+        let s2 = r2[u] + r5[u];
+        let s5 = r2[u] - r5[u];
+        let s3 = r3[u] + r4[u];
+        let s4 = r3[u] - r4[u];
 
         let t0 = s0 + s3;
         let t3 = s0 - s3;
         let t1 = s1 + s2;
         let t2 = s1 - s2;
 
-        out[u] = round_shift_i32((t0 + t1) * C4, 17);
-        out[32 + u] = round_shift_i32((t0 - t1) * C4, 17);
-        out[16 + u] = round_shift_i32(t3 * C2 + t2 * C6, 17);
-        out[48 + u] = round_shift_i32(t3 * C6 - t2 * C2, 17);
+        o0[u] = round_shift_i32((t0 + t1) * C4, 17);
+        o4[u] = round_shift_i32((t0 - t1) * C4, 17);
+        o2[u] = round_shift_i32(t3 * C2 + t2 * C6, 17);
+        o6[u] = round_shift_i32(t3 * C6 - t2 * C2, 17);
 
-        out[8 + u] = round_shift_i32(s7 * C1 + s6 * C3 + s5 * C5 + s4 * C7, 17);
-        out[24 + u] = round_shift_i32(s7 * C3 - s6 * C7 - s5 * C1 - s4 * C5, 17);
-        out[40 + u] = round_shift_i32(s7 * C5 - s6 * C1 + s5 * C7 + s4 * C3, 17);
-        out[56 + u] = round_shift_i32(s7 * C7 - s6 * C5 + s5 * C3 - s4 * C1, 17);
+        o1[u] = round_shift_i32(s7 * C1 + s6 * C3 + s5 * C5 + s4 * C7, 17);
+        o3[u] = round_shift_i32(s7 * C3 - s6 * C7 - s5 * C1 - s4 * C5, 17);
+        o5[u] = round_shift_i32(s7 * C5 - s6 * C1 + s5 * C7 + s4 * C3, 17);
+        o7[u] = round_shift_i32(s7 * C7 - s6 * C5 + s5 * C3 - s4 * C1, 17);
     }
+    out[0..8].copy_from_slice(&o0);
+    out[8..16].copy_from_slice(&o1);
+    out[16..24].copy_from_slice(&o2);
+    out[24..32].copy_from_slice(&o3);
+    out[32..40].copy_from_slice(&o4);
+    out[40..48].copy_from_slice(&o5);
+    out[48..56].copy_from_slice(&o6);
+    out[56..64].copy_from_slice(&o7);
     out
 }
 
@@ -173,17 +213,32 @@ pub fn idct_8x8_signed(coeffs: &[i32; 64]) -> [i16; 64] {
         tmp[r + 4] = round_shift_i32(a3 - b3, 13);
     }
 
-    // Pass 2: 1D IDCT across 8 columns (`>> 17`)
-    let mut out = [0i16; 64];
+    // Pass 2: 1D IDCT across all 8 columns simultaneously (8-wide SIMD-friendly slices, `>> 17`)
+    let r0 = &tmp[0..8];
+    let r1 = &tmp[8..16];
+    let r2 = &tmp[16..24];
+    let r3 = &tmp[24..32];
+    let r4 = &tmp[32..40];
+    let r5 = &tmp[40..48];
+    let r6 = &tmp[48..56];
+    let r7 = &tmp[56..64];
+    let mut o0 = [0i16; 8];
+    let mut o1 = [0i16; 8];
+    let mut o2 = [0i16; 8];
+    let mut o3 = [0i16; 8];
+    let mut o4 = [0i16; 8];
+    let mut o5 = [0i16; 8];
+    let mut o6 = [0i16; 8];
+    let mut o7 = [0i16; 8];
     for x in 0..8 {
-        let c0 = tmp[x];
-        let c1 = tmp[8 + x];
-        let c2 = tmp[16 + x];
-        let c3 = tmp[24 + x];
-        let c4 = tmp[32 + x];
-        let c5 = tmp[40 + x];
-        let c6 = tmp[48 + x];
-        let c7 = tmp[56 + x];
+        let c0 = r0[x];
+        let c1 = r1[x];
+        let c2 = r2[x];
+        let c3 = r3[x];
+        let c4 = r4[x];
+        let c5 = r5[x];
+        let c6 = r6[x];
+        let c7 = r7[x];
 
         let e0 = (c0 + c4) * C4;
         let e1 = (c0 - c4) * C4;
@@ -200,15 +255,24 @@ pub fn idct_8x8_signed(coeffs: &[i32; 64]) -> [i16; 64] {
         let b2 = c1 * C5 - c3 * C1 + c5 * C7 + c7 * C3;
         let b3 = c1 * C7 - c3 * C5 + c5 * C3 - c7 * C1;
 
-        out[x] = round_shift_i32(a0 + b0, 17).clamp(-256, 255) as i16;
-        out[56 + x] = round_shift_i32(a0 - b0, 17).clamp(-256, 255) as i16;
-        out[8 + x] = round_shift_i32(a1 + b1, 17).clamp(-256, 255) as i16;
-        out[48 + x] = round_shift_i32(a1 - b1, 17).clamp(-256, 255) as i16;
-        out[16 + x] = round_shift_i32(a2 + b2, 17).clamp(-256, 255) as i16;
-        out[40 + x] = round_shift_i32(a2 - b2, 17).clamp(-256, 255) as i16;
-        out[24 + x] = round_shift_i32(a3 + b3, 17).clamp(-256, 255) as i16;
-        out[32 + x] = round_shift_i32(a3 - b3, 17).clamp(-256, 255) as i16;
+        o0[x] = round_shift_i32(a0 + b0, 17).clamp(-256, 255) as i16;
+        o7[x] = round_shift_i32(a0 - b0, 17).clamp(-256, 255) as i16;
+        o1[x] = round_shift_i32(a1 + b1, 17).clamp(-256, 255) as i16;
+        o6[x] = round_shift_i32(a1 - b1, 17).clamp(-256, 255) as i16;
+        o2[x] = round_shift_i32(a2 + b2, 17).clamp(-256, 255) as i16;
+        o5[x] = round_shift_i32(a2 - b2, 17).clamp(-256, 255) as i16;
+        o3[x] = round_shift_i32(a3 + b3, 17).clamp(-256, 255) as i16;
+        o4[x] = round_shift_i32(a3 - b3, 17).clamp(-256, 255) as i16;
     }
+    let mut out = [0i16; 64];
+    out[0..8].copy_from_slice(&o0);
+    out[8..16].copy_from_slice(&o1);
+    out[16..24].copy_from_slice(&o2);
+    out[24..32].copy_from_slice(&o3);
+    out[32..40].copy_from_slice(&o4);
+    out[40..48].copy_from_slice(&o5);
+    out[48..56].copy_from_slice(&o6);
+    out[56..64].copy_from_slice(&o7);
     out
 }
 
