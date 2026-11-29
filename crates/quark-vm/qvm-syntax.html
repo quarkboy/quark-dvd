@@ -4,7 +4,7 @@
 :root{color-scheme:light dark;font:15px/1.55 system-ui,sans-serif}body{max-width:56rem;margin:auto;padding:1.2rem 1.4rem 2rem}h1,h2,h3{line-height:1.2}h1{margin-top:0}h2{margin-top:1.8rem}code,pre{font:0.94em/1.5 ui-monospace,monospace}pre{padding:.8rem 1rem;overflow:auto;background:rgba(125,135,150,.14);border-radius:.4rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.42rem .55rem;border-bottom:1px solid #8886}td:first-child{width:37%}nav{display:flex;gap:.65rem;flex-wrap:wrap}a{color:LinkText}@media(prefers-color-scheme:dark){body{color:#e2e6ec;background:#141820}a{color:#a7c8ff}}
 </style></head><body>
 <h1>QVM syntax reference</h1>
-<nav aria-label="Sections"><a href="#source">Source lines</a><a href="#registers">Registers</a><a href="#flow">Branches</a><a href="#jumps">Jumps and calls</a><a href="#links">Links</a><a href="#player">Player settings</a><a href="#raw">Raw DVD commands</a></nav>
+<nav aria-label="Sections"><a href="#source">Source lines</a><a href="#registers">Registers</a><a href="#flow">Branches</a><a href="#jumps">Jumps and calls</a><a href="#links">Links</a><a href="#player">Player settings</a><a href="#compound">Compound links</a><a href="#sprm">SPRM table</a><a href="#raw">Raw DVD commands</a></nav>
 <h2 id="source">Source lines</h2>
 <p>Write one statement per line. A trailing semicolon is optional. Keywords and register names use lowercase. Start a comment with <code>//</code> or <code>#</code>. Labels and aliases occupy their own lines and emit no instructions. A menu button holds one DVD instruction. The compiler accepts up to 128 instructions in a script.</p>
 <pre>let choice = g15;
@@ -16,12 +16,18 @@ captions:
 link_pgn(2);</pre>
 <p>This menu entry script selects program 2 when the subtitle display bit is set. Both programs must exist in the current program chain (PGC).</p>
 <h2 id="registers">Registers and operands</h2>
-<p><code>g0</code> through <code>g15</code> are writable general-purpose registers. <code>s0</code> through <code>s23</code> are system registers. Use <code>let name = register;</code> to give either kind an alias. A register value is an unsigned 16-bit word. Write constants in decimal or hexadecimal with <code>0x</code>, for example <code>64</code> or <code>0x0040</code>.</p>
+<p><code>g0</code> through <code>g15</code> are writable general-purpose registers (GPRMs). <code>s0</code> through <code>s23</code> are read-only system parameter registers (SPRMs; see the <a href="#sprm">SPRM table</a> below). Use <code>let name = register;</code> to give either kind an alias. A register value is an unsigned 16-bit word. Write constants in decimal or hexadecimal with <code>0x</code>, for example <code>64</code> or <code>0x0040</code>.</p>
 <p>Use <code>g0 = operand;</code> to copy a constant or register. Compound assignments are <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>%=</code>, <code>&amp;=</code>, <code>|=</code>, and <code>^=</code>. Each statement takes one right-hand operand. For example, <code>g0 = s1;</code> followed by <code>g0 += 2;</code> takes two lines.</p>
+<table><thead><tr><th>Form</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>gA = operand;</code></td><td>Copy a constant, GPRM, or SPRM into <code>gA</code>.</td></tr>
+<tr><td><code>gA op= operand;</code></td><td>Apply <code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>%=</code>, <code>&amp;=</code>, <code>|=</code>, or <code>^=</code>.</td></tr>
+<tr><td><code>gA &lt;-&gt; gB;</code> or <code>swp(gA, gB);</code></td><td>Swap the values of two GPRMs (<code>SWP</code>).</td></tr>
+<tr><td><code>gA = rnd(operand);</code></td><td>Store a random integer in <code>1..=operand</code> (<code>RND</code>).</td></tr></tbody></table>
 <h2 id="flow">Branches and local control</h2>
 <p><code>if (register operator operand) action;</code> guards one instruction. Comparisons are <code>==</code>, <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&gt;=</code>. The <code>&amp;</code> test succeeds when the operands have a set bit in common. Conditional jumps, calls, and player-setting commands require a register on each side of the comparison. Load a constant into a spare GPRM first. The compiler reports combinations that do not fit one DVD instruction.</p>
 <table><thead><tr><th>Form</th><th>Effect</th></tr></thead><tbody>
 <tr><td><code>name:</code> and <code>goto name;</code></td><td>Branch to a label in this script. Forward and backward references are supported.</td></tr>
+<tr><td><code>set_tmp_pml(level, name);</code></td><td>Temporarily set parental level (<code>0..=15</code>, <code>s13</code>) and branch to <code>name</code> (<code>SetTmpPML</code>).</td></tr>
 <tr><td><code>nop;</code></td><td>Advance by one instruction.</td></tr>
 <tr><td><code>break;</code></td><td>Leave the current command list.</td></tr>
 <tr><td><code>exit;</code></td><td>Stop playback.</td></tr></tbody></table>
@@ -33,28 +39,68 @@ link_pgn(2);</pre>
 <tr><td><code>jump_vts_ptt(title, part)</code></td><td>Chapter in a local title</td><td>VTSM, VTST</td></tr>
 <tr><td><code>jump_ss_fp;</code></td><td>First Play</td><td>FP, VMGM, VTSM</td></tr>
 <tr><td><code>jump_ss_vmgm(menu)</code></td><td>VMGM menu entry ID</td><td>FP, VMGM, VTSM</td></tr>
+<tr><td><code>jump_ss_vmgm_pgc(pgc)</code></td><td>Numbered VMGM PGC</td><td>FP, VMGM, VTSM</td></tr>
 <tr><td><code>jump_ss_vtsm(vts, title, menu)</code></td><td>Menu entry ID in the specified title set and title context</td><td>FP, VMGM</td></tr>
+<tr><td><code>call_ss_fp([cell])</code></td><td>Save a resume point and call First Play (bare <code>call_ss_fp;</code> uses cell 0)</td><td>VTST</td></tr>
 <tr><td><code>call_ss_vmgm(menu[, cell])</code></td><td>Save a resume point and call a VMGM menu</td><td>VTST</td></tr>
+<tr><td><code>call_ss_vmgm_pgc(pgc[, cell])</code></td><td>Save a resume point and call a numbered VMGM PGC</td><td>VTST</td></tr>
 <tr><td><code>call_ss_vtsm(menu[, cell])</code></td><td>Save a resume point and call a menu in this title set</td><td>VTST</td></tr>
-<tr><td><code>rsm;</code></td><td>Return to saved title playback</td><td>Menu with a saved resume point</td></tr></tbody></table>
+<tr><td><code>rsm;</code> or <code>rsm(button);</code></td><td>Return to saved title playback (with optional highlight button)</td><td>Menu with a saved resume point</td></tr></tbody></table>
 <p>Titles and parts start at 1. Common menu IDs are 2 (title), 3 (root), 4 (subpicture), 5 (audio), 6 (angle), and 7 (chapter). For calls, an omitted or zero resume cell selects the current cell.</p>
 <h2 id="links">Links within the current domain</h2>
 <table><thead><tr><th>Form</th><th>Destination</th></tr></thead><tbody>
 <tr><td><code>link_pgcn(pgc)</code></td><td>Enter a numbered program chain.</td></tr>
 <tr><td><code>link_pgn(program[, button])</code></td><td>Enter a numbered program in this PGC.</td></tr>
 <tr><td><code>link_cn(cell[, button])</code></td><td>Enter a numbered cell in this PGC.</td></tr>
-<tr><td><code>link_ptt(part[, button])</code></td><td>Enter a part (chapter) of the current title.</td></tr></tbody></table>
-<p>Destination numbers start at 1. An optional nonzero button operand sets the highlight as part of the link.</p>
+<tr><td><code>link_ptt(part[, button])</code></td><td>Enter a part (chapter) of the current title.</td></tr>
+<tr><td><code>link_nolink([button])</code></td><td>Stay in place while optionally updating the highlighted button (<code>LinkNoLink</code>).</td></tr>
+<tr><td><code>link_top_c([button])</code> / <code>link_next_c([button])</code> / <code>link_prev_c([button])</code></td><td>Restart the current cell, or jump to the next or previous cell.</td></tr>
+<tr><td><code>link_top_pg([button])</code> / <code>link_next_pg([button])</code> / <code>link_prev_pg([button])</code></td><td>Restart the current program, or jump to the next or previous program.</td></tr>
+<tr><td><code>link_top_pgc([button])</code> / <code>link_next_pgc([button])</code> / <code>link_prev_pgc([button])</code></td><td>Restart the current PGC, or follow <code>next_pgc_nr</code> / <code>prev_pgc_nr</code>.</td></tr>
+<tr><td><code>link_goup_pgc([button])</code> / <code>link_tail_pgc([button])</code></td><td>Follow <code>goup_pgc_nr</code>, or jump straight to this PGC's post-commands.</td></tr></tbody></table>
+<p>Destination numbers start at 1. An optional nonzero button operand sets the highlight as part of the link. Any link subset form with no button argument may omit parentheses, for example <code>link_tail_pgc;</code>.</p>
 <h2 id="player">Player settings</h2>
 <table><thead><tr><th>Form</th><th>Effect</th></tr></thead><tbody>
-<tr><td><code>set_hl_btn(button)</code></td><td>Select a button by its one-based number. The encoded highlight is stored in <code>s8</code>.</td></tr>
-<tr><td><code>set_audio(stream)</code></td><td>Select a zero-based logical audio stream (<code>s1</code>).</td></tr>
-<tr><td><code>set_subp(stream[, on])</code></td><td>Select a zero-based subpicture stream (<code>s2</code>). Use <code>on</code> or <code>1</code> to display it, <code>off</code> or <code>0</code> to hide it. Omitting the flag also hides it.</td></tr>
-<tr><td><code>set_angle(angle)</code></td><td>Select a one-based angle (<code>s3</code>).</td></tr></tbody></table>
+<tr><td><code>set_hl_btn(button_or_gprm)</code></td><td>Select a button by its one-based literal number (encoded as <code>button * 1024</code> in <code>s8</code>) or indirectly from a GPRM already holding <code>button * 1024</code>.</td></tr>
+<tr><td><code>set_audio(stream_or_gprm)</code></td><td>Select a zero-based logical audio stream (<code>s1</code>) by literal or GPRM.</td></tr>
+<tr><td><code>set_subp(stream[, on|off])</code> or <code>set_subp(gprm)</code></td><td>Select a zero-based subpicture stream (<code>s2</code>). For literals, use <code>on</code>/<code>1</code> to display or <code>off</code>/<code>0</code> (or omit) to hide. For a GPRM, bit 6 controls display.</td></tr>
+<tr><td><code>set_angle(angle_or_gprm)</code></td><td>Select a one-based angle (<code>s3</code>) by literal or GPRM.</td></tr>
+<tr><td><code>set_stn(audio=..., subp=..., angle=...)</code></td><td>Set any combination of audio, subpicture (<code>stream:on</code>, <code>stream:off</code>, or GPRM), and angle in one <code>SetSTN</code> instruction. All operands in a single <code>set_stn</code> must be either literals or GPRMs.</td></tr>
+<tr><td><code>set_nvt_timer(seconds_or_reg, pgcn)</code></td><td>Start the navigation timer (<code>s9</code> seconds, <code>s10</code> target PGC).</td></tr>
+<tr><td><code>set_gprm_mode(gN, value_or_reg, counter|register)</code></td><td>Load <code>gN</code> and switch it to 1-second counter mode or normal register mode (<code>SetGPRMMD</code>).</td></tr>
+<tr><td><code>set_amxmd(value_or_gprm)</code></td><td>Set karaoke audio mixing mode (<code>s11</code>, <code>SetAMXMD</code>).</td></tr></tbody></table>
+<h2 id="compound">Compound Set / SetSystem + Link instructions</h2>
+<p>DVD-Video allows a single 8-byte instruction to perform a GPRM assignment or player setting <em>and</em> immediately execute a same-domain link — essential for menu buttons, which hold only one instruction. Join the two halves with <code>-&gt;</code>:</p>
+<pre>set_stn(audio=1, subp=0:off) -&gt; link_pgn(3);
+set_hl_btn(3) -&gt; link_pgcn(2);
+g0 = 1 -&gt; link_pgn(2);
+g1 = rnd(4) -&gt; link_tail_pgc;</pre>
+<p>Per the DVD-VM encoding, a single Type 2 (<code>SetSystem</code>) or Type 3 (<code>Set</code>) instruction may carry either an <code>if (...)</code> condition <em>or</em> a <code>-&gt;</code> link, not both.</p>
+<h2 id="sprm">System Parameter Registers (SPRMs)</h2>
+<p>SPRMs <code>s0</code> through <code>s23</code> are read-only in expressions and conditions; player-setting commands update the writable subset.</p>
+<table><thead><tr><th>Register</th><th>Meaning</th></tr></thead><tbody>
+<tr><td><code>s0</code></td><td>Preferred menu language code (two ASCII bytes, e.g. <code>0x656E</code> = <code>"en"</code>).</td></tr>
+<tr><td><code>s1</code></td><td>Current audio stream number (<code>ASTN</code>, 0–7; 15 = none).</td></tr>
+<tr><td><code>s2</code></td><td>Current subpicture stream number (<code>SPSTN</code>, bits 0–5 = stream, bit 6 <code>0x40</code> = display on).</td></tr>
+<tr><td><code>s3</code></td><td>Current angle number (<code>AGLN</code>, 1–9).</td></tr>
+<tr><td><code>s4</code></td><td>Current global title number in volume (<code>TTN</code>, 1–99).</td></tr>
+<tr><td><code>s5</code></td><td>Current title number in VTS (<code>VTS_TTN</code>, 1–99).</td></tr>
+<tr><td><code>s6</code></td><td>Current title PGC number (<code>TT_PGCN</code>).</td></tr>
+<tr><td><code>s7</code></td><td>Current part/chapter number (<code>PTTN</code>).</td></tr>
+<tr><td><code>s8</code></td><td>Highlighted button number (<code>HL_BTNN</code>, stored as <code>button &lt;&lt; 10</code>).</td></tr>
+<tr><td><code>s9</code> / <code>s10</code></td><td>Navigation timer seconds (<code>NV_TMR</code>) and target PGC number.</td></tr>
+<tr><td><code>s11</code></td><td>Player audio mixing mode for karaoke (<code>P_AMXMD</code>).</td></tr>
+<tr><td><code>s12</code></td><td>Country code for parental management (<code>PTL_CD</code>).</td></tr>
+<tr><td><code>s13</code></td><td>Parental management level (<code>PTL_LVL</code>, 1–8; 15 = off).</td></tr>
+<tr><td><code>s14</code></td><td>Player video configuration (aspect ratio / display mode).</td></tr>
+<tr><td><code>s15</code></td><td>Player audio configuration (supported codecs / channels).</td></tr>
+<tr><td><code>s16</code> / <code>s17</code></td><td>Initial preferred audio language code and extension.</td></tr>
+<tr><td><code>s18</code> / <code>s19</code></td><td>Initial preferred subpicture language code and extension.</td></tr>
+<tr><td><code>s20</code></td><td>Player region code bitmask (bit 0 = Region 1 … bit 7 = Region 8).</td></tr>
+<tr><td><code>s21</code>–<code>s23</code></td><td>Reserved.</td></tr></tbody></table>
 <h2 id="raw">Raw DVD commands</h2>
-<p><code>dvd_command(XXXXXXXXXXXXXXXX);</code> emits one exact eight-byte DVD command. Supply 16 hexadecimal digits in disc byte order, without spaces or a prefix. This form preserves instructions and combined operations that have no QVM mnemonic. Any condition is encoded in the word itself.</p>
-<pre>dvd_command(5106008180000003); // Love Hina setup button</pre>
-<p>This single button command selects audio stream 1, selects subpicture stream 0 with display off, and links to program 3.</p>
+<p><code>dvd_command(XXXXXXXXXXXXXXXX);</code> emits one exact eight-byte DVD command. Supply 16 hexadecimal digits in disc byte order, without spaces or a prefix. This escape hatch preserves reserved operand bits or non-standard encodings byte-for-byte. Any condition is encoded in the word itself.</p>
+<pre>dvd_command(5106008180000003); // equivalent to: set_stn(audio=1, subp=0:off) -&gt; link_pgn(3);</pre>
 <h2>Legacy Studio button fields</h2>
 <p>A single menu button field also accepts the older case-insensitive spellings <code>JumpVTS_TT n</code>, <code>JumpTT n</code>, <code>LinkPGCN n</code>, <code>LinkCN n</code>, <code>LinkPGN n</code>, <code>SetHL_BTN n</code>, <code>RSM</code>, and <code>NOP</code>. Enter these forms on one line without a trailing semicolon. Studio translates them into the QVM forms above.</p>
 </body></html>

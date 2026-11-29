@@ -16,13 +16,26 @@ fn bundled_syntax_reference_examples_compile_as_menu_scripts() {
     let examples: Vec<_> = reference
         .split("<pre>")
         .skip(1)
-        .map(|block| block.split_once("</pre>").unwrap().0.replace("&amp;", "&"))
+        .map(|block| {
+            block
+                .split_once("</pre>")
+                .unwrap()
+                .0
+                .replace("&amp;", "&")
+                .replace("&gt;", ">")
+                .replace("&lt;", "<")
+        })
         .map(|source| compile_script(&source, VmDomain::Vtsm).unwrap())
         .collect();
-    assert_eq!(examples.len(), 2);
+    assert_eq!(examples.len(), 3);
     assert_eq!(examples[0].len(), 5);
+    assert_eq!(examples[1].len(), 4);
     assert_eq!(
-        examples[1],
+        examples[1][0],
+        quark_spec::vm::VmCommand(0x5106_0081_8000_0003_u64.to_be_bytes())
+    );
+    assert_eq!(
+        examples[2],
         [quark_spec::vm::VmCommand(
             0x5106_0081_8000_0003_u64.to_be_bytes()
         )]
@@ -289,9 +302,66 @@ fn imported_compound_menu_instructions_keep_their_link_and_line_number() {
     .map(|v| VmCommand(v.to_be_bytes()));
     for command in cmds {
         let script = quark_vm::decompile::decompile_to_qvm(&[command], None);
+        assert!(
+            !script.contains("dvd_command("),
+            "expected native QVM for compound command, got: {script}"
+        );
         assert_eq!(compile_script(&script, VmDomain::Vtsm).unwrap(), [command]);
     }
     assert!(compile_script("dvd_command(123);", VmDomain::Vtsm).is_err());
+}
+
+#[test]
+fn all_dvd_vm_instructions_roundtrip_through_qvm_and_decompiler() {
+    let cases: &[(VmDomain, &str)] = &[
+        (
+            VmDomain::Vtsm,
+            "set_tmp_pml(4, target);\nnop;\ntarget:\nbreak;\n",
+        ),
+        (
+            VmDomain::Vtsm,
+            "link_nolink;\nlink_nolink(2);\nlink_top_c;\nlink_top_c(3);\nlink_next_c;\nlink_prev_c(4);\nlink_top_pg;\nlink_next_pg(5);\nlink_prev_pg;\nlink_top_pgc;\nlink_next_pgc(6);\nlink_prev_pgc;\nlink_goup_pgc;\nlink_tail_pgc;\nlink_tail_pgc(7);\nrsm;\nrsm(8);\n",
+        ),
+        (VmDomain::Vmgm, "jump_ss_vmgm_pgc(5);\n"),
+        (
+            VmDomain::VtsTitle,
+            "call_ss_fp;\ncall_ss_fp(2);\ncall_ss_vmgm_pgc(4, 1);\n",
+        ),
+        (
+            VmDomain::Vtsm,
+            "set_hl_btn(g2);\nset_audio(g3);\nset_subp(g4);\nset_angle(2);\nset_angle(g5);\nset_stn(audio=1, subp=0:off);\nset_stn(audio=0, subp=2:on, angle=3);\nset_stn(audio=g0, subp=g1, angle=g2);\nset_nvt_timer(30, 4);\nset_nvt_timer(g6, 5);\nset_gprm_mode(g2, 10, counter);\nset_gprm_mode(g2, g0, register);\nset_amxmd(0x0015);\nset_amxmd(g7);\n",
+        ),
+        (VmDomain::Vtsm, "g0 <-> g1;\ng2 = rnd(6);\ng3 = rnd(g4);\n"),
+        (
+            VmDomain::Vtsm,
+            "set_stn(audio=1, subp=0:off) -> link_pgn(3);\nset_hl_btn(3) -> link_pgcn(2);\ng0 = 1 -> link_pgn(2);\ng1 += 2 -> link_tail_pgc;\ng2 <-> g3 -> link_cn(4, 1);\ng4 = rnd(5) -> link_next_pg(2);\n",
+        ),
+    ];
+    for &(domain, src) in cases {
+        let compiled = compile_script(src, domain)
+            .unwrap_or_else(|e| panic!("failed to compile:\n{src}\nerror: {e}"));
+        let decompiled = quark_vm::decompile::decompile_to_qvm(&compiled, None);
+        assert!(
+            !decompiled.contains("dvd_command("),
+            "unexpected dvd_command fallback for:\n{src}\ngot:\n{decompiled}"
+        );
+        let recompiled = compile_script(&decompiled, domain)
+            .unwrap_or_else(|e| panic!("failed to recompile:\n{decompiled}\nerror: {e}"));
+        assert_eq!(
+            compiled, recompiled,
+            "byte mismatch on roundtrip:\noriginal:\n{src}\ndecompiled:\n{decompiled}"
+        );
+    }
+
+    // Alias `swp(g0, g1)` matches `g0 <-> g1`
+    assert_eq!(
+        compile_script("swp(g0, g1);", VmDomain::Vtsm).unwrap(),
+        compile_script("g0 <-> g1;", VmDomain::Vtsm).unwrap()
+    );
+    // Mixing immediate and GPRM in one set_stn must be rejected
+    assert!(compile_script("set_stn(audio=1, subp=g0);", VmDomain::Vtsm).is_err());
+    // Combining both if (...) and -> link in one instruction must be rejected
+    assert!(compile_script("if (g0 == 1) g1 = 2 -> link_pgcn(3);", VmDomain::Vtsm).is_err());
 }
 
 #[test]

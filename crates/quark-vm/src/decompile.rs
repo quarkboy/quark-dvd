@@ -64,7 +64,7 @@ pub fn decompile_to_qvm(cmds: &[VmCommand], header_comment: Option<&str>) -> Str
 // the readable form only when compiling it yields exactly this one instruction.
 fn roundtrips(stmt: &str, inst: Instruction, raw: VmCommand, lines: usize) -> bool {
     use crate::VmDomain::{FirstPlay, Vmgm, VtsTitle, Vtsm};
-    if let Instruction::Goto { line, .. } = inst {
+    if let Instruction::Goto { line, .. } | Instruction::SetTmpPml { line, .. } = inst {
         // Labels resolve in the enclosing command table.
         return line != 0 && usize::from(line) <= lines && crate::isa::encode(inst) == Ok(raw);
     }
@@ -104,18 +104,58 @@ fn format_link_qvm(link: LinkOp) -> String {
                 format!("link_ptt({pttn})")
             }
         }
-        LinkOp::Sub {
-            op: LinkSubOp::Rsm, ..
-        } => "rsm".to_string(),
-        LinkOp::Sub {
-            op: LinkSubOp::Nop, ..
-        } => "nop".to_string(),
         LinkOp::Sub { op, button } => {
+            let name = match op {
+                LinkSubOp::Nop => "link_nolink",
+                LinkSubOp::LinkTopCell => "link_top_c",
+                LinkSubOp::LinkNextCell => "link_next_c",
+                LinkSubOp::LinkPrevCell => "link_prev_c",
+                LinkSubOp::LinkTopPg => "link_top_pg",
+                LinkSubOp::LinkNextPg => "link_next_pg",
+                LinkSubOp::LinkPrevPg => "link_prev_pg",
+                LinkSubOp::LinkTopPgc => "link_top_pgc",
+                LinkSubOp::LinkNextPgc => "link_next_pgc",
+                LinkSubOp::LinkPrevPgc => "link_prev_pgc",
+                LinkSubOp::LinkGoUpPgc => "link_goup_pgc",
+                LinkSubOp::LinkTailPgc => "link_tail_pgc",
+                LinkSubOp::Rsm => "rsm",
+            };
             if button > 0 {
-                format!("// {op:?} (btn={button})")
+                format!("{name}({button})")
             } else {
-                format!("// {op:?}")
+                name.to_string()
             }
+        }
+    }
+}
+
+fn format_stn_qvm(audio: Option<Operand>, subp: Option<Operand>, angle: Option<Operand>) -> String {
+    match (audio, subp, angle) {
+        (Some(a), None, None) => format!("set_audio({a})"),
+        (None, Some(Operand::Imm(s)), None) => {
+            let on = if (s & 0x40) != 0 { "on" } else { "off" };
+            format!("set_subp({}, {on})", s & 0x3F)
+        }
+        (None, Some(Operand::Reg(r)), None) => format!("set_subp({r})"),
+        (None, None, Some(n)) => format!("set_angle({n})"),
+        _ => {
+            let mut parts = Vec::new();
+            if let Some(a) = audio {
+                parts.push(format!("audio={a}"));
+            }
+            if let Some(s) = subp {
+                match s {
+                    Operand::Imm(v) => {
+                        let on = if (v & 0x40) != 0 { "on" } else { "off" };
+                        parts.push(format!("subp={}:{on}", v & 0x3F));
+                    }
+                    Operand::Reg(r) => parts.push(format!("subp={r}")),
+                }
+            }
+            if let Some(n) = angle {
+                parts.push(format!("angle={n}"));
+            }
+            format!("set_stn({})", parts.join(", "))
         }
     }
 }
@@ -133,18 +173,15 @@ fn format_instruction_qvm(inst: Instruction, total_lines: usize) -> String {
         }
         Instruction::Break { cond } => format!("{}break;", format_cond_prefix(cond)),
         Instruction::SetTmpPml { level, line, cond } => {
-            format!(
-                "// {}SetTmpPML(level={level}, goto line_{line:02})",
-                format_cond_prefix(cond)
-            )
+            let pfx = format_cond_prefix(cond);
+            if line >= 1 && usize::from(line) <= total_lines {
+                format!("{pfx}set_tmp_pml({level}, line_{line:02});")
+            } else {
+                format!("{pfx}set_tmp_pml({level}, line_{line:02}); // out-of-range target")
+            }
         }
         Instruction::Link { link, cond } => {
-            let body = format_link_qvm(link);
-            if body.starts_with("//") {
-                format!("{} {body}", format_cond_prefix(cond))
-            } else {
-                format!("{}{body};", format_cond_prefix(cond))
-            }
+            format!("{}{};", format_cond_prefix(cond), format_link_qvm(link))
         }
         Instruction::JumpCall { op, cond } => {
             let pfx = format_cond_prefix(cond);
@@ -157,16 +194,22 @@ fn format_instruction_qvm(inst: Instruction, total_lines: usize) -> String {
                 }
                 JumpCallOp::JumpSsFp => format!("{pfx}jump_ss_fp;"),
                 JumpCallOp::JumpSsVmgmMenu(m) => format!("{pfx}jump_ss_vmgm({m});"),
-                JumpCallOp::JumpSsVmgmPgc(p) => format!("// {pfx}JumpSS VMGM pgc={p}"),
+                JumpCallOp::JumpSsVmgmPgc(p) => format!("{pfx}jump_ss_vmgm_pgc({p});"),
                 JumpCallOp::JumpSsVtsm { vts, ttn, menu_id } => {
                     format!("{pfx}jump_ss_vtsm({vts}, {ttn}, {menu_id});")
                 }
-                JumpCallOp::CallSsFp { rsm_cell } => format!("// {pfx}CallSS FP (rsm={rsm_cell})"),
+                JumpCallOp::CallSsFp { rsm_cell } => {
+                    if rsm_cell == 0 {
+                        format!("{pfx}call_ss_fp;")
+                    } else {
+                        format!("{pfx}call_ss_fp({rsm_cell});")
+                    }
+                }
                 JumpCallOp::CallSsVmgmMenu { menu_id, rsm_cell } => {
                     format!("{pfx}call_ss_vmgm({menu_id}, {rsm_cell});")
                 }
                 JumpCallOp::CallSsVmgmPgc { pgcn, rsm_cell } => {
-                    format!("// {pfx}CallSS VMGM pgc={pgcn} (rsm={rsm_cell})")
+                    format!("{pfx}call_ss_vmgm_pgc({pgcn}, {rsm_cell});")
                 }
                 JumpCallOp::CallSsVtsmMenu { menu_id, rsm_cell } => {
                     format!("{pfx}call_ss_vtsm({menu_id}, {rsm_cell});")
@@ -175,27 +218,25 @@ fn format_instruction_qvm(inst: Instruction, total_lines: usize) -> String {
         }
         Instruction::SetSystem { op, cond, link } => {
             let pfx = format_cond_prefix(cond);
-            let link_note =
-                link.map_or_else(String::new, |l| format!(" // + {}", format_link_qvm(l)));
-            match op {
-                SetSystemOp::SetHlBtn(Operand::Imm(v)) => {
-                    format!("{pfx}set_hl_btn({});{link_note}", v >> 10)
+            let link_sfx = link.map_or_else(String::new, |l| format!(" -> {}", format_link_qvm(l)));
+            let body = match op {
+                SetSystemOp::SetHlBtn(Operand::Imm(v)) => format!("set_hl_btn({})", v >> 10),
+                SetSystemOp::SetHlBtn(Operand::Reg(r)) => format!("set_hl_btn({r})"),
+                SetSystemOp::SetStn { audio, subp, angle } => format_stn_qvm(audio, subp, angle),
+                SetSystemOp::SetNvtTimer { seconds, pgcn } => {
+                    format!("set_nvt_timer({seconds}, {pgcn})")
                 }
-                SetSystemOp::SetStn {
-                    audio: Some(Operand::Imm(a)),
-                    subp: None,
-                    angle: None,
-                } => format!("{pfx}set_audio({a});{link_note}"),
-                SetSystemOp::SetStn {
-                    audio: None,
-                    subp: Some(Operand::Imm(s)),
-                    angle: None,
+                SetSystemOp::SetGprmMode {
+                    dst_gprm,
+                    src,
+                    counter_mode,
                 } => {
-                    let on = if (s & 0x40) != 0 { "on" } else { "off" };
-                    format!("{pfx}set_subp({}, {on});{link_note}", s & 0x3F)
+                    let mode = if counter_mode { "counter" } else { "register" };
+                    format!("set_gprm_mode(g{dst_gprm}, {src}, {mode})")
                 }
-                other => format!("// {pfx}{other}{link_note}"),
-            }
+                SetSystemOp::SetAmxmd(val) => format!("set_amxmd({val})"),
+            };
+            format!("{pfx}{body}{link_sfx};")
         }
         Instruction::Set {
             dst_gprm,
@@ -205,20 +246,21 @@ fn format_instruction_qvm(inst: Instruction, total_lines: usize) -> String {
             link,
         } => {
             let pfx = format_cond_prefix(cond);
-            let link_note =
-                link.map_or_else(String::new, |l| format!(" // + {}", format_link_qvm(l)));
-            match op {
-                SetOp::Mov => format!("{pfx}g{dst_gprm} = {src};{link_note}"),
-                SetOp::Add => format!("{pfx}g{dst_gprm} += {src};{link_note}"),
-                SetOp::Sub => format!("{pfx}g{dst_gprm} -= {src};{link_note}"),
-                SetOp::Mul => format!("{pfx}g{dst_gprm} *= {src};{link_note}"),
-                SetOp::Div => format!("{pfx}g{dst_gprm} /= {src};{link_note}"),
-                SetOp::Mod => format!("{pfx}g{dst_gprm} %= {src};{link_note}"),
-                SetOp::And => format!("{pfx}g{dst_gprm} &= {src};{link_note}"),
-                SetOp::Or => format!("{pfx}g{dst_gprm} |= {src};{link_note}"),
-                SetOp::Xor => format!("{pfx}g{dst_gprm} ^= {src};{link_note}"),
-                SetOp::Swp | SetOp::Rnd => format!("// {pfx}g{dst_gprm} {op} {src}{link_note}"),
-            }
+            let link_sfx = link.map_or_else(String::new, |l| format!(" -> {}", format_link_qvm(l)));
+            let body = match op {
+                SetOp::Mov => format!("g{dst_gprm} = {src}"),
+                SetOp::Swp => format!("g{dst_gprm} <-> {src}"),
+                SetOp::Add => format!("g{dst_gprm} += {src}"),
+                SetOp::Sub => format!("g{dst_gprm} -= {src}"),
+                SetOp::Mul => format!("g{dst_gprm} *= {src}"),
+                SetOp::Div => format!("g{dst_gprm} /= {src}"),
+                SetOp::Mod => format!("g{dst_gprm} %= {src}"),
+                SetOp::Rnd => format!("g{dst_gprm} = rnd({src})"),
+                SetOp::And => format!("g{dst_gprm} &= {src}"),
+                SetOp::Or => format!("g{dst_gprm} |= {src}"),
+                SetOp::Xor => format!("g{dst_gprm} ^= {src}"),
+            };
+            format!("{pfx}{body}{link_sfx};")
         }
     }
 }
