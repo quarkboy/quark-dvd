@@ -16,6 +16,7 @@ type EncodeResult = {
 
 interface Props {
   project: QuarkProject;
+  standalone?: boolean;
   onBrowse: (
     title: string,
     mode: "file" | "dir",
@@ -27,7 +28,7 @@ interface Props {
 const AC3_BITRATES = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448];
 const MP2_BITRATES = [96, 128, 160, 192, 224, 256, 320, 384];
 
-export function AudioEncoderView({ project, onBrowse }: Props) {
+export function AudioEncoderView({ project, standalone, onBrowse }: Props) {
   const { updateProject } = useProject();
   const [source, setSource] = useState("");
   const [destination, setDestination] = useState<string>();
@@ -233,9 +234,11 @@ export function AudioEncoderView({ project, onBrowse }: Props) {
             {result.channels === 6 ? "5.1" : result.channels === 2 ? "Stereo" : "Mono"} ·{" "}
             {result.bitrateKbps} kb/s
           </p>
-          <button type="button" className="secondary" disabled={hasAsset} onClick={addAsset}>
-            {hasAsset ? "In Asset Library" : "Add to Asset Library"}
-          </button>
+          {!standalone && (
+            <button type="button" className="secondary" disabled={hasAsset} onClick={addAsset}>
+              {hasAsset ? "In Asset Library" : "Add to Asset Library"}
+            </button>
+          )}
         </div>
       )}
     </section>

@@ -12,6 +12,12 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\"",
     "preview": "vite preview",
     "tauri": "tauri",
+    "tauri:encoder": "tauri dev --config src-tauri/tauri.encoder.conf.json",
+    "tauri:subtitles": "tauri dev --config src-tauri/tauri.subtitles.conf.json",
+    "tauri:inspector": "tauri dev --config src-tauri/tauri.inspector.conf.json",
+    "build:encoder": "tauri build --config src-tauri/tauri.encoder.conf.json",
+    "build:subtitles": "tauri build --config src-tauri/tauri.subtitles.conf.json",
+    "build:inspector": "tauri build --config src-tauri/tauri.inspector.conf.json",
     "capture-ui": "node scripts/capture-ui.mjs"
   },
   "dependencies": {

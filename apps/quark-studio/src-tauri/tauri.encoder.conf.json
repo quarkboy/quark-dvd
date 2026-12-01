@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quark Encoder",
+  "version": "0.5.2",
+  "identifier": "org.quarkdvd.encoder",
+  "build": {
+    "devUrl": "http://localhost:1420/encoder.html"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Quark Encoder — MPEG-2 & DVD Audio",
+        "url": "encoder.html",
+        "width": 1160,
+        "height": 840,
+        "minWidth": 900,
+        "minHeight": 640
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "Open-source pure-Rust DVD-Video MPEG-2 and Audio encoder",
+    "longDescription": "Quark Encoder is a focused, cross-platform DVD-Video encoder for MPEG-2 video (.m2v) and DVD audio (AC-3, LPCM, MP2) with strict VBV compliance.",
+    "resources": {}
+  }
+}

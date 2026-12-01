@@ -3,7 +3,7 @@ import type { Mpeg2EncodeReport } from "../../api/quark";
 interface EncodeReportCardProps {
   report: Mpeg2EncodeReport;
   addedToAssets: boolean;
-  onAddToAssets: () => void;
+  onAddToAssets?: () => void;
 }
 
 export function EncodeReportCard({ report, addedToAssets, onAddToAssets }: EncodeReportCardProps) {
@@ -30,14 +30,16 @@ export function EncodeReportCard({ report, addedToAssets, onAddToAssets }: Encod
           <span className={`badge ${report.vbvUnderflows === 0 ? "ok" : "err"}`}>
             VBV: {report.vbvUnderflows} underflow(s) · {report.vbvReencodes} re-encode(s)
           </span>
-          <button
-            className="primary"
-            style={{ fontSize: 11.5 }}
-            disabled={addedToAssets}
-            onClick={onAddToAssets}
-          >
-            {addedToAssets ? "Added to Asset Library ✓" : "+ Add to Asset Library"}
-          </button>
+          {onAddToAssets && (
+            <button
+              className="primary"
+              style={{ fontSize: 11.5 }}
+              disabled={addedToAssets}
+              onClick={onAddToAssets}
+            >
+              {addedToAssets ? "Added to Asset Library ✓" : "+ Add to Asset Library"}
+            </button>
+          )}
         </div>
       </div>
 

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quark Disc Inspector",
+  "version": "0.5.2",
+  "identifier": "org.quarkdvd.inspector",
+  "build": {
+    "devUrl": "http://localhost:1420/inspector.html"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Quark Disc Inspector — Verifier, VM Debugger & IFO Flow",
+        "url": "inspector.html",
+        "width": 1320,
+        "height": 880,
+        "minWidth": 1000,
+        "minHeight": 680
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "Open-source DVD-Video disc verifier, VM debugger, and IFO inspector",
+    "longDescription": "Quark Disc Inspector opens any DVD-Video ISO or VIDEO_TS folder to run spec compliance verification, P-STD buffer analysis, VM debugging, and IFO flow inspection.",
+    "resources": {}
+  }
+}

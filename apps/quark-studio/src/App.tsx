@@ -60,7 +60,7 @@ type TabId =
 interface NavDef {
   id: TabId;
   label: string;
-  section: "Author" | "Analyze";
+  section: "Author" | "Tools" | "Analyze";
   icon: JSX.Element;
 }
 
@@ -125,7 +125,7 @@ const NAV_ITEMS: NavDef[] = [
   {
     id: "encoder",
     label: "MPEG-2 Encoder",
-    section: "Author",
+    section: "Tools",
     icon: (
       <svg
         width="16"
@@ -143,7 +143,7 @@ const NAV_ITEMS: NavDef[] = [
   {
     id: "subpictures",
     label: "Subtitle preparation",
-    section: "Author",
+    section: "Tools",
     icon: (
       <svg
         width="16"
@@ -161,7 +161,7 @@ const NAV_ITEMS: NavDef[] = [
   {
     id: "audio-encoder",
     label: "Audio Encoder",
-    section: "Author",
+    section: "Tools",
     icon: (
       <svg
         width="16"
@@ -605,6 +605,12 @@ function StudioShell() {
         onSaveAs={handleSaveProjectAs}
         onUndo={undo}
         onOpenBuild={() => setActiveTab("build")}
+        activeTool={
+          activeTab === "encoder" || activeTab === "audio-encoder" || activeTab === "subpictures"
+            ? activeTab
+            : null
+        }
+        onOpenTool={(tool) => setActiveTab(tool)}
         onDiscPathDraftChange={setDiscPathDraft}
         onCommitDiscPath={commitDiscPath}
         onOpenIso={handleOpenIso}

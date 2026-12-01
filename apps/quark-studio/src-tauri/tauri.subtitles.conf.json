@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Quark Subtitles",
+  "version": "0.5.2",
+  "identifier": "org.quarkdvd.subtitles",
+  "build": {
+    "devUrl": "http://localhost:1420/subtitles.html"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Quark Subtitles — DVD .sup Rasterizer & Editor",
+        "url": "subtitles.html",
+        "width": 1220,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 660
+      }
+    ]
+  },
+  "bundle": {
+    "shortDescription": "Open-source DVD-Video subtitle (.sup) rasterizer and editor",
+    "longDescription": "Quark Subtitles is a standalone DVD-Video subpicture tool for authoring, styling, previewing, and exporting .sup subtitle streams from .srt, .ass, and .sup sources.",
+    "resources": {}
+  }
+}
